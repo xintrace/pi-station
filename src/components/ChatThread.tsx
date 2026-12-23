@@ -1,5 +1,31 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef } from "react";
+import { Marked } from "marked";
+import DOMPurify from "dompurify";
 import type { Message, ToolPart } from "../types";
+
+const md = new Marked({
+  gfm: true,
+  breaks: true,
+  renderer: {
+    // 外部链接新窗口打开，且不把 opener 交出去
+    link({ href, title, tokens }) {
+      const text = this.parser.parseInline(tokens);
+      const safe = /^(https?:|mailto:|#)/i.test(href ?? "") ? href : "#";
+      return `<a href="${safe}"${title ? ` title="${title}"` : ""} target="_blank" rel="noreferrer noopener">${text}</a>`;
+    },
+  },
+});
+
+/** 把助手文本渲染为安全 HTML（截断流式时未闭合的代码块会自动补全由 marked 处理） */
+export function renderMarkdown(text: string): string {
+  const raw = md.parse(text, { async: false }) as string;
+  return DOMPurify.sanitize(raw, { ADD_ATTR: ["target"] });
+}
+
+function Markdown({ text }: { text: string }) {
+  const html = useMemo(() => renderMarkdown(text), [text]);
+  return <div className="md" dangerouslySetInnerHTML={{ __html: html }} />;
+}
 
 function UserMessage({ text }: { text: string }) {
   return (
@@ -10,15 +36,9 @@ function UserMessage({ text }: { text: string }) {
 }
 
 function ToolRow({ tool }: { tool: ToolPart }) {
-  const [open, setOpen] = useState(Boolean(tool.open));
-
   return (
-    <div className={`tool ${open ? "open" : ""}`}>
-      <button
-        className="tool-head"
-        aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
-      >
+    <details className="tool" open={Boolean(tool.open)}>
+      <summary className="tool-head">
         <span className="arrow">▸</span>
         <span className="name">{tool.name}</span>
         <span className="arg">{tool.arg}</span>
@@ -26,9 +46,9 @@ function ToolRow({ tool }: { tool: ToolPart }) {
           {tool.status === "run" && <span className="spinner" />}
           {tool.statusText}
         </span>
-      </button>
+      </summary>
       {tool.body && <div className="tool-body">{tool.body}</div>}
-    </div>
+    </details>
   );
 }
 
@@ -63,7 +83,7 @@ export function ChatThread({ messages }: ChatThreadProps) {
             <div key={index} className="assistant">
               {m.parts.map((part, partIndex) => {
                 if (part.kind === "text") {
-                  return <p key={partIndex}>{part.text}</p>;
+                  return <Markdown key={partIndex} text={part.text} />;
                 }
                 return <ToolRow key={partIndex} tool={part} />;
               })}
