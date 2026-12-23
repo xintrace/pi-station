@@ -221,6 +221,8 @@ export interface RpcLive {
   host: boolean;
   key?: string;
   sessionFile?: string;
+  model?: string;
+  thinkingLevel?: string;
 }
 
 export async function rpcLive(sessionFile: string): Promise<RpcLive> {
@@ -272,4 +274,16 @@ export async function rpcAvailableThinking(cwd: string, sessionFile: string): Pr
   });
   const data = (rec.data ?? {}) as { levels?: string[] };
   return Array.isArray(data.levels) ? data.levels : [];
+}
+
+export interface CommandInfo {
+  name: string;
+  description?: string;
+  source?: string;
+}
+
+export async function rpcCommands(cwd: string, sessionFile: string): Promise<CommandInfo[]> {
+  const rec = await rpcCommand(cwd, sessionFile, { id: "cmds-" + Date.now(), type: "get_commands" });
+  const data = (rec.data ?? {}) as { commands?: CommandInfo[] };
+  return Array.isArray(data.commands) ? data.commands : [];
 }

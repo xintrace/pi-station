@@ -197,7 +197,10 @@ export function App() {
     if (!s.cwd || !s.file) return;
     void rpcLive(s.file)
       .then((lv) => {
-        if (lv.running && activeRef.current?.file === s.file) setStreaming(true);
+        if (activeRef.current?.file !== s.file) return;
+        if (lv.running) setStreaming(true);
+        if (lv.model) setStateModel(lv.model);
+        if (lv.thinkingLevel) setThinkingLevel(lv.thinkingLevel);
       })
       .catch(() => {});
   }
@@ -475,6 +478,7 @@ export function App() {
           disabled={!current}
           running={streaming}
           queue={queue}
+          commandsSource={current?.cwd ? { cwd: current.cwd, sessionFile: current.file } : null}
           controls={
             current?.cwd ? (
               <>

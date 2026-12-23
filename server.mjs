@@ -454,11 +454,16 @@ server.on("request", async (req, res) => {
       const sessionFile = url.searchParams.get("sessionFile") ?? "";
       const host = sessionFile ? rpcHosts.get(sessionFile) : null;
       if (!host) return json(res, 200, { running: false, host: false });
+      // 有 host 时顺手取一次状态，顺带把真实 sessionFile 别名补上
+      const st = await rpcSend(host.cwd, host.key, { id: "live-" + Date.now(), type: "get_state" }).catch(() => null);
+      const d = (st?.data ?? {});
       return json(res, 200, {
         running: Boolean(host.running),
         host: true,
         key: host.key,
         sessionFile: host.sessionFile,
+        model: d.model?.id ?? "",
+        thinkingLevel: d.thinkingLevel ?? "",
       });
     } catch (e) {
       return json(res, 500, { error: String(e) });

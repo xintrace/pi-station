@@ -422,3 +422,22 @@ button:focus-visible, textarea:focus-visible {
 .queue-item { display: flex; gap: 8px; padding: 2px 0; color: var(--muted); }
 .queue-kind { flex: none; font: 10px var(--mono); color: var(--faint); padding-top: 2px; }
 .queue-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ===== 斜杠命令补全 ===== */
+.composer { position: relative; }
+.slash-pop {
+  position: absolute; left: 8px; right: 8px; bottom: calc(100% + 6px); z-index: 30;
+  max-height: 260px; overflow-y: auto;
+  display: flex; flex-direction: column; gap: 1px;
+  background: #fff; border: 1px solid var(--line); border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .08);
+  padding: 4px;
+}
+.slash-item {
+  display: flex; align-items: baseline; gap: 8px;
+  width: 100%; text-align: left; padding: 5px 8px; border-radius: 5px;
+  white-space: nowrap; overflow: hidden;
+}
+.slash-item.on, .slash-item:hover { background: #f0f0f2; }
+.slash-name { flex: none; font: 12px var(--mono); color: var(--text); }
+.slash-desc { font-size: 11px; color: var(--faint); overflow: hidden; text-overflow: ellipsis; }
