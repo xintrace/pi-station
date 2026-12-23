@@ -2,7 +2,7 @@ import { createServer } from "node:http";
 import { readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { existsSync, watch } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve, extname } from "node:path";
+import { join, resolve, extname, relative, sep } from "node:path";
 import { execFile, spawn } from "node:child_process";
 
 const PORT = Number(process.env.PI_STATION_PORT ?? 30142);
@@ -10,6 +10,24 @@ const HOST = process.env.PI_STATION_HOST ?? "127.0.0.1";
 const SESSIONS_ROOT = process.env.PI_STATION_SESSIONS ?? join(homedir(), ".pi", "agent", "sessions");
 const DIST = resolve(import.meta.dirname, "dist");
 const MIME = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".json": "application/json" };
+
+function realpathSafe(p) {
+  return import("node:fs/promises").then((m) => m.realpath(p));
+}
+
+function isWithin(root, target) {
+  const rel = relative(root, target);
+  return rel === "" || (!rel.startsWith("..") && !rel.startsWith(sep) && !/^[a-zA-Z]:/.test(rel));
+}
+
+function runGit(cwd, args) {
+  return new Promise((resolvePromise, reject) => {
+    execFile("git", args, { cwd, maxBuffer: 4 * 1024 * 1024 }, (err, stdout) => {
+      if (err && !stdout) return reject(err);
+      resolvePromise(String(stdout ?? ""));
+    });
+  });
+}
 
 // 内存缓存：文件 mtime/size -> 解析结果
 const cache = new Map();
@@ -44,13 +62,14 @@ async function parseSessionFile(file) {
     let e;
     try { e = JSON.parse(line); } catch { continue; }
     if (e.type === "session") { header = e; continue; }
-    if (e.type === "session_info") { name = e.name ?? name; continue; }
-    if (e.type === "model_change") { model = `${e.provider}/${e.modelId}`; continue; }
-    if (e.type === "message" && e.message?.role === "user") messageCount++;
+    // 先登记 id/parentId，再做类型分支（session_info 也有 id，跳过后会断链）
     if (e.id) {
       entries.set(e.id, e);
       lastId = e.id;
     }
+    if (e.type === "session_info") { name = e.name ?? name; continue; }
+    if (e.type === "model_change") { model = `${e.provider}/${e.modelId}`; continue; }
+    if (e.type === "message" && e.message?.role === "user") messageCount++;
   }
 
   // 沿 parentId 从 leaf 回溯，得到当前分支；再正序恢复
@@ -194,19 +213,47 @@ function emitRpc(event, payload) {
   for (const res of rpcClients) res.write(frame);
 }
 
+// 记录 host 当前实际对应的 sessionFile，并登记别名；新会话落盘前后的路径变化都能命中同一个 host
+function observeSessionFile(host, rec) {
+  const sf = rec?.data?.sessionFile ?? rec?.sessionFile;
+  if (typeof sf !== "string" || !sf.endsWith(".jsonl")) return;
+  host.sessionFile = sf;
+  const cur = rpcHosts.get(sf);
+  if (!cur || cur === host) rpcHosts.set(sf, host);
+}
+
+function closeHost(host) {
+  for (const [k, v] of rpcHosts) if (v === host) rpcHosts.delete(k);
+  try { host.child.stdin.end(); } catch {}
+  const timer = setTimeout(() => {
+    if (host.child.exitCode === null && !host.child.killed) host.child.kill();
+  }, 1500);
+  timer.unref?.();
+}
+
 function startHost(cwd, sessionFile) {
   const key = sessionFile ?? cwd;
   const existing = rpcHosts.get(key);
   if (existing && !existing.child.killed) return existing;
 
+  // `new:...` 是新建会话的占位 key，不是磁盘文件；只有真实 .jsonl 才传给 --session
+  const isSessionFile = typeof sessionFile === "string" && sessionFile.endsWith(".jsonl");
   const args = ["--mode", "rpc"];
-  if (sessionFile) args.push("--session", sessionFile);
+  if (isSessionFile) args.push("--session", sessionFile);
   const child = spawn(PI_BIN, args, {
     cwd,
     env: process.env,
     stdio: ["pipe", "pipe", "pipe"],
   });
-  const host = { key, child, cwd, nextId: 1, pending: new Map(), buffer: "" };
+  const host = {
+    key,
+    child,
+    cwd,
+    sessionFile: isSessionFile ? sessionFile : null,
+    nextId: 1,
+    pending: new Map(),
+    buffer: "",
+  };
   rpcHosts.set(key, host);
 
   let buf = "";
@@ -220,6 +267,7 @@ function startHost(cwd, sessionFile) {
       if (!line) continue;
       let rec;
       try { rec = JSON.parse(line); } catch { continue; }
+      observeSessionFile(host, rec);
       if (rec.type === "response" && rec.id && host.pending.has(rec.id)) {
         const { resolve } = host.pending.get(rec.id);
         host.pending.delete(rec.id);
@@ -227,20 +275,22 @@ function startHost(cwd, sessionFile) {
         continue;
       }
       if (rec.type === "extension_ui_request" && (rec.method === "select" || rec.method === "confirm" || rec.method === "input" || rec.method === "editor")) {
-        emitRpc("ui_request", { ...rec, _key: host.key });
+        emitRpc("ui_request", { ...rec, _key: host.key, _sessionFile: host.sessionFile });
         continue;
       }
-      if (rec.type !== "response") emitRpc("rpc", { ...rec, _key: host.key });
+      if (rec.type !== "response") {
+        emitRpc("rpc", { ...rec, _key: host.key, _sessionFile: host.sessionFile });
+      }
     }
   });
   child.stderr.on("data", (d) => process.stderr.write(`[pi ${cwd}] ${d}`));
   child.on("exit", (code, signal) => {
-    rpcHosts.delete(key);
-    emitRpc("rpc", { type: "host_exit", key, code, signal });
+    for (const [k, v] of rpcHosts) if (v === host) rpcHosts.delete(k);
+    emitRpc("rpc", { type: "host_exit", key: host.key, _key: host.key, _sessionFile: host.sessionFile, code, signal });
   });
   child.on("error", (e) => {
-    rpcHosts.delete(key);
-    emitRpc("rpc", { type: "host_error", key, message: String(e) });
+    for (const [k, v] of rpcHosts) if (v === host) rpcHosts.delete(k);
+    emitRpc("rpc", { type: "host_error", key: host.key, message: String(e) });
   });
   return host;
 }
@@ -262,15 +312,28 @@ function rpcSend(cwd, sessionFile, command) {
   });
 }
 
-async function readJsonBody(req, limit = 512 * 1024) {
-  const chunks = [];
-  let size = 0;
-  for await (const chunk of req) {
-    size += chunk.length;
-    if (size > limit) throw new Error("body too large");
-    chunks.push(chunk);
-  }
-  return JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+function readJsonBody(req, limit = 512 * 1024) {
+  return new Promise((resolvePromise, reject) => {
+    const chunks = [];
+    let size = 0;
+    req.on("data", (chunk) => {
+      size += chunk.length;
+      if (size > limit) {
+        req.destroy();
+        reject(new Error("body too large"));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => {
+      try {
+        resolvePromise(JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}"));
+      } catch (e) {
+        reject(e);
+      }
+    });
+    req.on("error", reject);
+  });
 }
 
 // RPC 路由（放在静态文件之前）
@@ -300,6 +363,115 @@ server.on("request", async (req, res) => {
       return json(res, 200, rec);
     } catch (e) {
       return json(res, 502, { error: String(e) });
+    }
+  }
+
+  // 新建会话：启动一个不带 --session 的独立 host，占位 key 为 new:<cwd>:<ts>
+  if (path === "/api/sessions/new" && req.method === "POST") {
+    try {
+      const body = await readJsonBody(req);
+      const cwd = String(body.cwd ?? "");
+      if (!cwd || !existsSync(cwd)) return json(res, 400, { error: "cwd required" });
+      const key = `new:${cwd}:${Date.now()}`;
+      const host = startHost(cwd, key);
+      const created = await rpcSend(cwd, key, { id: "new-" + Date.now(), type: "new_session" });
+      if (created.success === false) return json(res, 502, { error: String(created.error ?? "new_session failed") });
+      if (created.data?.cancelled) {
+        closeHost(host);
+        return json(res, 200, { cancelled: true });
+      }
+      const st = await rpcSend(cwd, key, { id: "state-" + Date.now(), type: "get_state" });
+      const d = st.data ?? {};
+      return json(res, 200, {
+        key,
+        cwd,
+        cancelled: false,
+        model: d.model?.id ?? "",
+        modelName: d.model?.name ?? "",
+        thinkingLevel: d.thinkingLevel ?? "",
+      });
+    } catch (e) {
+      return json(res, 502, { error: String(e) });
+    }
+  }
+
+  // 关闭某个 host（例如放弃的新会话）
+  if (path === "/api/rpc/close" && req.method === "POST") {
+    try {
+      const body = await readJsonBody(req);
+      const host = body.key ? rpcHosts.get(body.key) : null;
+      if (host) closeHost(host);
+      return json(res, 200, { ok: true });
+    } catch (e) {
+      return json(res, 502, { error: String(e) });
+    }
+  }
+
+  // ---- 文件系统 / Git（只读，限制在 cwd 内） ----
+  if (path.startsWith("/api/fs/") && req.method === "GET") {
+    try {
+      const cwd = url.searchParams.get("cwd") ?? "";
+      const rel = url.searchParams.get("path") ?? "";
+      if (!cwd || !existsSync(cwd)) return json(res, 400, { error: "cwd required" });
+      const root = await realpathSafe(cwd);
+      const target = await realpathSafe(resolve(cwd, rel));
+      if (!isWithin(root, target)) return json(res, 403, { error: "path outside cwd" });
+
+      if (path === "/api/fs/list") {
+        const st = await stat(target);
+        if (!st.isDirectory()) return json(res, 400, { error: "not a directory" });
+        const dirEntries = await readdir(target, { withFileTypes: true });
+        const entries = dirEntries
+          .filter((e) => e.name !== ".git" && e.name !== "node_modules")
+          .map((e) => ({ name: e.name, dir: e.isDirectory() }))
+          .sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name));
+        return json(res, 200, { path: rel, entries });
+      }
+
+      if (path === "/api/fs/file") {
+        const st = await stat(target);
+        if (!st.isFile()) return json(res, 400, { error: "not a file" });
+        const LIMIT = 256 * 1024;
+        const buf = await readFile(target);
+        const truncated = buf.length > LIMIT;
+        const slice = truncated ? buf.subarray(0, LIMIT) : buf;
+        if (slice.includes(0)) return json(res, 200, { path: rel, binary: true, size: st.size });
+        return json(res, 200, { path: rel, size: st.size, truncated, content: slice.toString("utf8") });
+      }
+      return json(res, 404, { error: "unknown fs route" });
+    } catch (e) {
+      return json(res, 404, { error: String(e) });
+    }
+  }
+
+  if (path.startsWith("/api/git/") && req.method === "GET") {
+    try {
+      const cwd = url.searchParams.get("cwd") ?? "";
+      const rel = url.searchParams.get("path") ?? "";
+      if (!cwd || !existsSync(cwd)) return json(res, 400, { error: "cwd required" });
+      if (path === "/api/git/status") {
+        const out = await runGit(cwd, ["status", "--porcelain=v1", "-b"]);
+        const lines = out.split("\n").filter(Boolean);
+        let branch = "";
+        const files = {};
+        for (const line of lines) {
+          if (line.startsWith("## ")) { branch = line.slice(3).split("...")[0].trim(); continue; }
+          const code = line.slice(0, 2);
+          const rest = line.slice(3);
+          const file = rest.includes(" -> ") ? rest.split(" -> ")[1] : rest;
+          files[file] = code.trim() === "??" ? "?" : code.trim()[0] ?? code.trim();
+        }
+        return json(res, 200, { branch, files });
+      }
+      if (path === "/api/git/diff") {
+        if (!rel) return json(res, 400, { error: "path required" });
+        let out = await runGit(cwd, ["diff", "--no-color", "-U3", "--", rel]);
+        if (!out.trim()) out = await runGit(cwd, ["diff", "--no-color", "--cached", "-U3", "--", rel]);
+        return json(res, 200, { path: rel, diff: out });
+      }
+      return json(res, 404, { error: "unknown git route" });
+    } catch (e) {
+      return json(res, 500, { error: String(e) });
     }
   }
 

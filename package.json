@@ -9,8 +9,9 @@
   },
   "scripts": {
     "dev": "vite",
+    "dev:api": "node server.mjs",
     "build": "vite build",
-    "preview": "vite preview",
+    "start": "node server.mjs",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

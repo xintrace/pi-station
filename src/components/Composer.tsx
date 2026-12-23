@@ -2,11 +2,23 @@ import { useRef, useEffect, useState } from "react";
 
 interface ComposerProps {
   onSend: (text: string) => void | Promise<void>;
+  onAbort?: () => void | Promise<void>;
   disabled?: boolean;
   running?: boolean;
+  model?: string;
+  thinking?: string;
+  queueCount?: number;
 }
 
-export function Composer({ onSend, disabled = false, running = false }: ComposerProps) {
+export function Composer({
+  onSend,
+  onAbort,
+  disabled = false,
+  running = false,
+  model = "",
+  thinking = "",
+  queueCount = 0,
+}: ComposerProps) {
   const [value, setValue] = useState("");
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
@@ -38,23 +50,33 @@ export function Composer({ onSend, disabled = false, running = false }: Composer
             if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault();
               void submit();
+            } else if (e.key === "Escape" && running && onAbort) {
+              e.preventDefault();
+              void onAbort();
             }
           }}
         />
-        <button
-          className="send-btn"
-          aria-label="发送"
-          disabled={disabled || !value.trim()}
-          onClick={() => void submit()}
-        >
-          ↑
-        </button>
+        {running && onAbort ? (
+          <button className="send-btn abort" aria-label="中断" title="中断 (Esc)" onClick={() => void onAbort()}>
+            ■
+          </button>
+        ) : (
+          <button
+            className="send-btn"
+            aria-label="发送"
+            disabled={disabled || !value.trim()}
+            onClick={() => void submit()}
+          >
+            ↑
+          </button>
+        )}
       </div>
       <div className="hint">
-        <span>gpt-5.2</span>
-        <span>ctx 41%</span>
+        {model && <span>{model}</span>}
+        {thinking && <span>思考 {thinking}</span>}
+        {queueCount > 0 && <span className="queue-badge">排队 ×{queueCount}</span>}
         <span className="grow" />
-        <span>{running ? "运行中 · Enter 排队" : "Enter 发送 · Shift+Enter 换行"}</span>
+        <span>{running ? "运行中 · Enter 排队 · Esc 中断" : "Enter 发送 · Shift+Enter 换行"}</span>
       </div>
     </div>
   );

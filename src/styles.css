@@ -274,3 +274,83 @@ button:focus-visible, textarea:focus-visible {
   padding: 4px 8px; font: 13px var(--sans);
   background: #fff; color: var(--text);
 }
+
+/* 文件浏览器 / Diff */
+.path-bar {
+  display: flex; align-items: center; gap: 6px;
+  padding: 0 2px 8px; font: 11.5px var(--mono); color: var(--faint);
+}
+.path-up {
+  width: 18px; height: 18px; border-radius: 4px;
+  display: grid; place-items: center; color: var(--muted);
+  border: 1px solid var(--line); background: var(--panel);
+}
+.path-up:hover { color: var(--text); }
+.path-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.file-row .file-name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tab-count {
+  margin-left: 4px; font-family: var(--mono); font-size: 10px;
+  color: var(--faint);
+}
+.change-list { display: flex; flex-direction: column; gap: 1px; margin-bottom: 10px; }
+.change-row {
+  display: flex; align-items: center; gap: 8px;
+  padding: 3px 6px; border-radius: 5px; text-align: left;
+  font: 12px var(--mono); color: var(--muted);
+}
+.change-row:hover { background: #f5f5f7; color: var(--text); }
+.change-row.active { background: #f0f0f2; color: var(--text); }
+.change-code { width: 12px; flex: none; color: var(--amber); }
+.change-path { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.diff-view {
+  font: 11px/1.6 var(--mono);
+  border: 1px solid var(--line-soft); border-radius: 6px;
+  overflow: auto; max-height: 60vh;
+}
+.diff-line { padding: 0 8px; white-space: pre; color: #5b6470; }
+.diff-line.add { background: var(--green-soft); color: #1c6b3a; }
+.diff-line.del { background: var(--red-soft); color: #a13a3a; }
+.diff-line.ctx { color: #5b6470; }
+
+/* 文件查看器 */
+.viewer { margin-top: 10px; border-top: 1px solid var(--line-soft); padding-top: 8px; }
+.viewer-head { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
+.viewer-path { flex: 1; font: 11px var(--mono); color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.viewer-tab { font-size: 11px; color: var(--faint); padding: 2px 6px; border-radius: 4px; }
+.viewer-tab:hover { color: var(--text); }
+.viewer-tab.active { color: var(--text); background: #f0f0f2; }
+.viewer-body { font: 11px/1.6 var(--mono); max-height: 50vh; overflow: auto; border: 1px solid var(--line-soft); border-radius: 6px; background: #fbfbfc; }
+.file-line { display: flex; padding: 0 8px; white-space: pre; color: #4b5563; }
+.file-line .n { width: 28px; flex: none; color: var(--faint); user-select: none; text-align: right; margin-right: 8px; }
+.file-line.add { background: var(--green-soft); color: #1c6b3a; }
+.file-line.del { background: var(--red-soft); color: #a13a3a; }
+
+/* 会话头操作与控制 */
+.rename-input {
+  font: inherit; font-size: 13px; font-weight: 600;
+  border: 1px solid #c9d3e6; border-radius: 5px;
+  padding: 1px 6px; color: var(--text); background: #fff;
+  min-width: 180px;
+}
+.notice {
+  max-width: 860px; margin: 0 auto; padding: 2px 32px 6px;
+  font: 11.5px var(--mono); color: var(--green);
+}
+.send-btn.abort { background: #b91c1c; color: #fff; }
+.send-btn.abort:hover { opacity: .9; }
+.queue-badge { color: var(--amber); font-family: var(--mono); }
+
+/* ===== 侧栏项目分组 ===== */
+.repo { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
+.repo-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.repo-add {
+  flex: none;
+  visibility: hidden;
+  font-size: 12px; line-height: 1;
+  color: var(--faint);
+  padding: 2px 4px; border-radius: 4px;
+}
+.repo:hover .repo-add,
+.repo-add:focus-visible { visibility: visible; }
+.repo-add:hover { background: #f0f0f2; color: var(--text); }
+.new-btn:disabled { opacity: .5; cursor: default; }

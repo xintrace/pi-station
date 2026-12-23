@@ -1,40 +1,54 @@
 # Pi Station
 
-浅色、简洁的 pi coding agent 本地 Web 客户端（当前为界面骨架 / 可点击 Demo）。
+浅色、简洁的 pi coding agent 本地 Web 客户端：直接读取 `~/.pi/agent/sessions` 的会话 JSONL，通过 `pi --mode rpc` 发送消息、中断、切换思考等级与管理会话。
 
 ## 运行
 
 ```bash
-pnpm install        # 或 npm install
-pnpm dev            # http://127.0.0.1:30142
-pnpm build          # 产物在 dist/
-pnpm typecheck
+npm install
+npm run build && npm start   # 打开 http://127.0.0.1:30142
 ```
+
+开发模式（两个终端）：
+
+```bash
+npm run dev:api   # 后端 + 静态托管：30142
+npm run dev       # Vite dev server：30143，/api 代理到 30142
+```
+
+环境变量：`PI_STATION_PORT`（默认 30142）、`PI_STATION_HOST`（默认 127.0.0.1）、`PI_STATION_SESSIONS`（默认 `~/.pi/agent/sessions`）、`PI_STATION_PI_BIN`（默认 `pi`）。
 
 ## 现状
 
-- 三栏布局：侧栏会话列表 / 中间消息流（860px 居中）/ 右侧可折叠上下文面板
-- 侧栏只有仓库名（小灰字）与会话标题，状态用小圆点表示
-- 工具调用默认一行等宽字，点击展开输出块；扩展审批内联在时间线里
-- 输入框自动增高，空输入时发送按钮禁用
-- 数据全部来自 `src/demo-data.ts`，尚未接入 daemon / pi RPC
+- 三栏布局：侧栏会话列表（按项目分组）/ 中间消息流（860px 居中）/ 右侧可折叠上下文面板
+- 会话列表通过 SSE 实时刷新；读取 session JSONL 的 active 分支（沿 `parentId` 回溯）
+- 消息流渲染用户消息、助手文本、工具调用卡片（点击展开输出），扩展审批 / 选择 / 输入请求内联在输入框上方
+- 发送消息（运行中自动 `steer` 排队）、中断（Esc / ■）、排队计数、思考等级切换、重命名、导出 HTML
+- 新建会话：按项目新建，草稿会话发送首条消息落盘后自动切到真实会话
+- 上下文面板：读取真实目录树、git 状态与 diff、文件内容（内容 / Diff 切换）
+- `session_info` 条目不会打断分支回溯
 
 ## 目录
 
 ```
+server.mjs                纯 Node 后端：会话解析、SSE、pi --mode rpc 桥、fs/git 只读接口
 src/
   App.tsx                 布局与状态
-  demo-data.ts            会话、消息、工具卡片数据模型
+  api.ts                  fetch / SSE hooks 与 RPC 封装
+  messages.ts             session entries → 界面消息
+  types.ts                数据类型
   styles.css              全部样式（无 UI 框架依赖）
   components/
-    Sidebar.tsx           侧栏
-    ChatThread.tsx        消息流（用户 / 助手 / 工具 / 审批）
+    Sidebar.tsx           侧栏（项目分组、新建会话）
+    ChatThread.tsx        消息流
     Composer.tsx          输入框
-    ContextPanel.tsx      右侧 文件/Diff/终端 面板
+    ContextPanel.tsx      右侧 文件 / Diff / 终端 面板
+    FileViewer.tsx        文件内容 / 单文件 diff 查看
 ```
 
-## 下一步可接
+## 已知限制
 
-- `pi --mode rpc` 或 `@earendil-works/pi-coding-agent` SDK 作为数据源
-- SSE 推送事件流，替换 `demo-data.ts`
-- 会话文件读取、Diff 与终端接入
+- 上下文面板的「终端」标签仍是占位，尚未接 PTY
+- 不要对正被其它 pi 进程（如本机 TUI / pi-web）使用的会话发送消息：RPC host 是独立 pi 进程，会写同一个 session 文件
+- 切到别的会话再切回来不会恢复「运行中」状态
+- 排队消息只显示数量，不展示内容

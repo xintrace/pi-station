@@ -118,3 +118,108 @@ export async function rpcUiResponse(key: string, response: Record<string, unknow
     body: JSON.stringify({ key, response }),
   });
 }
+
+export interface FsEntry {
+  name: string;
+  dir: boolean;
+}
+
+export async function fsList(cwd: string, path: string): Promise<FsEntry[]> {
+  const q = new URLSearchParams({ cwd, path });
+  const r = await fetch(`/api/fs/list?${q}`, { cache: "no-store" });
+  if (!r.ok) throw new Error(`fs list ${r.status}`);
+  return ((await r.json()) as { entries: FsEntry[] }).entries;
+}
+
+export interface FsFile {
+  path: string;
+  size: number;
+  truncated?: boolean;
+  binary?: boolean;
+  content?: string;
+}
+
+export async function fsFile(cwd: string, path: string): Promise<FsFile> {
+  const q = new URLSearchParams({ cwd, path });
+  const r = await fetch(`/api/fs/file?${q}`, { cache: "no-store" });
+  if (!r.ok) throw new Error(`fs file ${r.status}`);
+  return (await r.json()) as FsFile;
+}
+
+export interface GitStatus {
+  branch: string;
+  files: Record<string, string>;
+}
+
+export async function gitStatus(cwd: string): Promise<GitStatus> {
+  const r = await fetch(`/api/git/status?${new URLSearchParams({ cwd })}`, { cache: "no-store" });
+  if (!r.ok) throw new Error(`git status ${r.status}`);
+  return (await r.json()) as GitStatus;
+}
+
+export async function gitDiff(cwd: string, path: string): Promise<string> {
+  const r = await fetch(`/api/git/diff?${new URLSearchParams({ cwd, path })}`, { cache: "no-store" });
+  if (!r.ok) throw new Error(`git diff ${r.status}`);
+  return ((await r.json()) as { diff: string }).diff;
+}
+
+export interface SessionState {
+  sessionId?: string;
+  sessionFile?: string;
+  sessionName?: string;
+  isStreaming?: boolean;
+  isCompacting?: boolean;
+  model?: { id?: string; name?: string; provider?: string; modelId?: string };
+  thinkingLevel?: string;
+  pendingMessageCount?: number;
+}
+
+export async function rpcState(cwd: string, sessionFile: string): Promise<SessionState> {
+  const rec = await rpcCommand(cwd, sessionFile, { id: "state-" + Date.now(), type: "get_state" });
+  return (rec.data ?? {}) as SessionState;
+}
+
+export async function rpcAbort(cwd: string, sessionFile: string) {
+  await rpcCommand(cwd, sessionFile, { id: "abort-" + Date.now(), type: "abort" });
+}
+
+export async function rpcRename(cwd: string, sessionFile: string, name: string) {
+  return rpcCommand(cwd, sessionFile, { id: "rename-" + Date.now(), type: "set_session_name", name });
+}
+
+export async function rpcSetThinking(cwd: string, sessionFile: string, level: string) {
+  return rpcCommand(cwd, sessionFile, { id: "think-" + Date.now(), type: "set_thinking_level", level });
+}
+
+export async function rpcExport(cwd: string, sessionFile: string): Promise<string> {
+  const rec = await rpcCommand(cwd, sessionFile, { id: "export-" + Date.now(), type: "export_html" });
+  const data = (rec.data ?? {}) as { path?: string };
+  return data.path ?? "";
+}
+
+export interface NewSessionResult {
+  key: string;
+  cwd: string;
+  cancelled?: boolean;
+  model?: string;
+  modelName?: string;
+  thinkingLevel?: string;
+}
+
+export async function rpcNewSession(cwd: string): Promise<NewSessionResult> {
+  const res = await fetch("/api/sessions/new", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ cwd }),
+  });
+  if (!res.ok) throw new Error(`new session ${res.status}`);
+  return (await res.json()) as NewSessionResult;
+}
+
+export async function rpcClose(key: string) {
+  await fetch("/api/rpc/close", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ key }),
+  });
+}
