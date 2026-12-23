@@ -58,7 +58,7 @@ export function App() {
   const current = draft ?? sessions.find((s) => s.id === activeId) ?? null;
   activeRef.current = current;
   draftRef.current = draft;
-  const { detail } = useSessionDetail(draft ? null : (current?.id ?? null), reloadTick);
+  const { detail, loading: detailLoading } = useSessionDetail(draft ? null : (current?.id ?? null), reloadTick);
 
   // 首次拿到会话列表后默认选中最近的一条，避免进来是空屏
   useEffect(() => {
@@ -435,7 +435,11 @@ export function App() {
           </div>
         ) : current && messages.length === 0 && !streaming ? (
           <div className="placeholder">
-            {draft ? "新会话已就绪，发送第一条消息开始" : "这个会话还没有消息"}
+            {detailLoading
+              ? "加载中…"
+              : draft
+                ? "新会话已就绪，发送第一条消息开始"
+                : "这个会话还没有消息"}
           </div>
         ) : current ? (
           <ChatThread messages={messages} />

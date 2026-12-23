@@ -138,6 +138,34 @@ function json(res, code, body) {
   res.end(text);
 }
 
+// 会话详情只传前端渲染需要的字段：去掉 thinking 正文/签名、图片 base64 等大块
+function slimBlock(b) {
+  if (!b || typeof b !== "object") return null;
+  if (b.type === "text") return { type: "text", text: b.text };
+  if (b.type === "toolCall") return { type: "toolCall", id: b.id, name: b.name, arguments: b.arguments };
+  return { type: b.type };
+}
+
+function slimMessage(msg) {
+  if (!msg) return undefined;
+  const content = typeof msg.content === "string"
+    ? msg.content
+    : Array.isArray(msg.content)
+      ? msg.content.map(slimBlock).filter(Boolean)
+      : [];
+  return {
+    role: msg.role,
+    content,
+    ...(msg.toolCallId ? { toolCallId: msg.toolCallId } : {}),
+    ...(msg.toolName ? { toolName: msg.toolName } : {}),
+    ...(msg.isError ? { isError: true } : {}),
+  };
+}
+
+function slimEntry(e) {
+  return { type: e.type, timestamp: e.timestamp, message: slimMessage(e.message) };
+}
+
 // SSE 订阅：文件变化时推送 session_list 更新
 const sseClients = new Set();
 let listTimer = null;
@@ -168,7 +196,7 @@ const server = createServer(async (req, res) => {
     const item = all.find((s) => s.id === id || s.file === id);
     if (!item) return json(res, 404, { error: "session not found" });
     const s = await parseSessionFile(item.file);
-    return json(res, 200, { ...item, entries: s.entries.map((e) => ({ type: e.type, timestamp: e.timestamp, message: e.message })) });
+    return json(res, 200, { ...item, entries: s.entries.map(slimEntry) });
   }
 
   if (path === "/api/events" && req.method === "GET") {
