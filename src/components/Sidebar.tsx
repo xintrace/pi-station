@@ -57,7 +57,7 @@ export function Sidebar({
               {list.map((s) => (
                 <button
                   key={s.id}
-                  className={`session idle ${s.id === activeId ? "active" : ""}`}
+                  className={`session ${s.running ? "running" : "idle"} ${s.id === activeId ? "active" : ""}`}
                   onClick={() => onSelect(s)}
                   title={s.cwd ?? ""}
                 >

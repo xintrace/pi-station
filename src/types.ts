@@ -5,8 +5,10 @@ export interface SessionSummary {
   name: string;
   title: string;
   model: string | null;
+  thinkingLevel?: string | null;
   messageCount: number;
   mtime: number;
+  running?: boolean;
 }
 
 export interface RawEntry {

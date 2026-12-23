@@ -6,9 +6,10 @@ interface ModelMenuProps {
   sessionFile: string;
   /** 当前模型标识（get_state.model.id 或会话文件里的 provider/modelId） */
   label: string;
-  onPicked: (modelId: string) => void;
+  onPicked: (modelId: string, provider: string) => void;
 }
 
+/** 输入框下方左下角的模型选择器：向上弹出，只显示当前模型的短名 */
 export function ModelMenu({ cwd, sessionFile, label, onPicked }: ModelMenuProps) {
   const [open, setOpen] = useState(false);
   const [models, setModels] = useState<ModelInfo[] | null>(null);
@@ -51,12 +52,19 @@ export function ModelMenu({ cwd, sessionFile, label, onPicked }: ModelMenuProps)
     return list.filter((m) => `${m.name ?? ""} ${m.id} ${m.provider}`.toLowerCase().includes(kw));
   }, [models, filter]);
 
+  // 当前模型短名：优先取列表里的 name，没有再退回 id 的末段
+  const shortLabel = useMemo(() => {
+    const hit = models?.find((m) => label === m.id || label === `${m.provider}/${m.id}`);
+    if (hit) return hit.name || hit.id;
+    return label.split("/").pop() || label;
+  }, [models, label]);
+
   async function pick(m: ModelInfo) {
     setBusy(true);
     setError(null);
     try {
       await rpcSetModel(cwd, sessionFile, m.provider, m.id);
-      onPicked(m.id);
+      onPicked(m.id, m.provider);
       setOpen(false);
     } catch (e: unknown) {
       setError(String(e));
@@ -65,22 +73,22 @@ export function ModelMenu({ cwd, sessionFile, label, onPicked }: ModelMenuProps)
     }
   }
 
-  const activeKey = label;
   const isActive = (m: ModelInfo) =>
-    activeKey === m.id || activeKey === `${m.provider}/${m.id}`;
+    label === m.id || label === `${m.provider}/${m.id}`;
 
   return (
-    <div className="model-menu" ref={wrapRef}>
+    <div className="hint-menu" ref={wrapRef}>
       <button
-        className="link model-btn"
-        onClick={() => setOpen((v) => !v)}
+        className="hint-btn"
         aria-expanded={open}
-        title="切换模型"
+        onClick={() => setOpen((v) => !v)}
+        title={label ? `当前模型：${label}` : "切换模型"}
+        disabled={!label}
       >
-        {label}
+        {shortLabel || "模型"}
       </button>
       {open && (
-        <div className="model-pop">
+        <div className="hint-pop model-pop">
           <input
             className="model-filter"
             autoFocus

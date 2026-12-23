@@ -216,6 +216,19 @@ export async function rpcNewSession(cwd: string): Promise<NewSessionResult> {
   return (await res.json()) as NewSessionResult;
 }
 
+export interface RpcLive {
+  running: boolean;
+  host: boolean;
+  key?: string;
+  sessionFile?: string;
+}
+
+export async function rpcLive(sessionFile: string): Promise<RpcLive> {
+  const r = await fetch(`/api/rpc/live?${new URLSearchParams({ sessionFile })}`, { cache: "no-store" });
+  if (!r.ok) throw new Error(`rpc live ${r.status}`);
+  return (await r.json()) as RpcLive;
+}
+
 export async function rpcClose(key: string) {
   await fetch("/api/rpc/close", {
     method: "POST",
@@ -250,4 +263,13 @@ export async function rpcSetModel(
     modelId,
   });
   if (rec.success === false) throw new Error(String(rec.error ?? "set_model failed"));
+}
+
+export async function rpcAvailableThinking(cwd: string, sessionFile: string): Promise<string[]> {
+  const rec = await rpcCommand(cwd, sessionFile, {
+    id: "levels-" + Date.now(),
+    type: "get_available_thinking_levels",
+  });
+  const data = (rec.data ?? {}) as { levels?: string[] };
+  return Array.isArray(data.levels) ? data.levels : [];
 }

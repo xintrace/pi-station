@@ -54,6 +54,7 @@ async function parseSessionFile(file) {
   let header = null;
   let name = null;
   let model = null;
+  let thinkingLevel = null;
   const entries = new Map();
   let lastId = null;
   let messageCount = 0;
@@ -84,6 +85,12 @@ async function parseSessionFile(file) {
   }
   chain.reverse();
 
+  // 当前分支最后一个 model_change / thinking_level_change 决定展示的模型与思考强度
+  for (const e of chain) {
+    if (e.type === "model_change" && e.provider && e.modelId) model = `${e.provider}/${e.modelId}`;
+    else if (e.type === "thinking_level_change" && typeof e.thinkingLevel === "string") thinkingLevel = e.thinkingLevel;
+  }
+
   // 取第一条 user 消息作为标题
   let firstUser = null;
   for (const e of chain) {
@@ -101,6 +108,7 @@ async function parseSessionFile(file) {
     name: name ?? firstUser ?? "(未命名会话)",
     title: name ?? firstUser ?? "(未命名会话)",
     model,
+    thinkingLevel,
     messageCount,
     mtime: st.mtimeMs,
     entries: chain,
@@ -108,6 +116,9 @@ async function parseSessionFile(file) {
   cache.set(key, { mtimeMs: st.mtimeMs, size: st.size, value });
   return value;
 }
+
+// 正在被 RPC host 执行/思考的 sessionFile 集合（由事件维护）
+const liveSessions = new Set();
 
 async function listSessions() {
   const dirs = await readdir(SESSIONS_ROOT, { withFileTypes: true }).catch(() => []);
@@ -123,7 +134,9 @@ async function listSessions() {
         const s = await parseSessionFile(full);
         out.push({
           id: s.id, file: s.file, cwd: s.cwd, name: s.name, title: s.title,
-          model: s.model, messageCount: s.messageCount, mtime: s.mtime,
+          model: s.model, thinkingLevel: s.thinkingLevel,
+          messageCount: s.messageCount, mtime: s.mtime,
+          running: liveSessions.has(s.file),
         });
       } catch {}
     }
@@ -196,7 +209,7 @@ const server = createServer(async (req, res) => {
     const item = all.find((s) => s.id === id || s.file === id);
     if (!item) return json(res, 404, { error: "session not found" });
     const s = await parseSessionFile(item.file);
-    return json(res, 200, { ...item, entries: s.entries.map(slimEntry) });
+    return json(res, 200, { ...item, thinkingLevel: s.thinkingLevel, entries: s.entries.map(slimEntry) });
   }
 
   if (path === "/api/events" && req.method === "GET") {
@@ -278,6 +291,7 @@ function startHost(cwd, sessionFile) {
     child,
     cwd,
     sessionFile: isSessionFile ? sessionFile : null,
+    running: false,
     nextId: 1,
     pending: new Map(),
     buffer: "",
@@ -306,6 +320,16 @@ function startHost(cwd, sessionFile) {
         emitRpc("ui_request", { ...rec, _key: host.key, _sessionFile: host.sessionFile });
         continue;
       }
+      if (rec.type === "agent_start" || rec.type === "turn_start") {
+        host.running = true;
+        if (host.sessionFile && !liveSessions.has(host.sessionFile)) {
+          liveSessions.add(host.sessionFile);
+          broadcastSessionList();
+        }
+      } else if (rec.type === "agent_settled" || rec.type === "agent_end") {
+        if (host.running) host.running = false;
+        if (host.sessionFile && liveSessions.delete(host.sessionFile)) broadcastSessionList();
+      }
       if (rec.type !== "response") {
         emitRpc("rpc", { ...rec, _key: host.key, _sessionFile: host.sessionFile });
       }
@@ -314,6 +338,7 @@ function startHost(cwd, sessionFile) {
   child.stderr.on("data", (d) => process.stderr.write(`[pi ${cwd}] ${d}`));
   child.on("exit", (code, signal) => {
     for (const [k, v] of rpcHosts) if (v === host) rpcHosts.delete(k);
+    if (host.sessionFile) liveSessions.delete(host.sessionFile);
     emitRpc("rpc", { type: "host_exit", key: host.key, _key: host.key, _sessionFile: host.sessionFile, code, signal });
   });
   child.on("error", (e) => {
@@ -420,6 +445,23 @@ server.on("request", async (req, res) => {
       });
     } catch (e) {
       return json(res, 502, { error: String(e) });
+    }
+  }
+
+  // 查询某个 sessionFile 对应 host 的运行态（切换回会话时恢复 streaming/模型/思考强度）
+  if (path === "/api/rpc/live" && req.method === "GET") {
+    try {
+      const sessionFile = url.searchParams.get("sessionFile") ?? "";
+      const host = sessionFile ? rpcHosts.get(sessionFile) : null;
+      if (!host) return json(res, 200, { running: false, host: false });
+      return json(res, 200, {
+        running: Boolean(host.running),
+        host: true,
+        key: host.key,
+        sessionFile: host.sessionFile,
+      });
+    } catch (e) {
+      return json(res, 500, { error: String(e) });
     }
   }
 
