@@ -244,3 +244,33 @@ button:focus-visible, textarea:focus-visible {
 @media (max-width: 1024px) {
   .app { grid-template-columns: 190px minmax(0, 1fr) auto; }
 }
+
+/* 空态 / 加载态 */
+.placeholder {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  font-size: 13px;
+  color: var(--faint);
+}
+
+/* 扩展 UI 请求条 */
+.ui-request {
+  max-width: 860px;
+  margin: 0 auto 8px;
+  padding: 8px 12px;
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  border: 1px solid #f0dcb4;
+  background: var(--amber-soft);
+  color: #7a4a06;
+  border-radius: 8px;
+  font-size: 12.5px;
+}
+.ui-request .ui-request-text { flex: 1; min-width: 200px; }
+.ui-request input {
+  flex: 1; min-width: 160px;
+  border: 1px solid var(--line); border-radius: 6px;
+  padding: 4px 8px; font: 13px var(--sans);
+  background: #fff; color: var(--text);
+}

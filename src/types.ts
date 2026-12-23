@@ -1,0 +1,66 @@
+export interface SessionSummary {
+  id: string;
+  file: string;
+  cwd: string | null;
+  name: string;
+  title: string;
+  model: string | null;
+  messageCount: number;
+  mtime: number;
+}
+
+export interface RawEntry {
+  type: string;
+  timestamp?: string;
+  message?: RawMessage;
+}
+
+export interface RawBlock {
+  type: string;
+  text?: string;
+  thinking?: string;
+  name?: string;
+  id?: string;
+  arguments?: Record<string, unknown>;
+}
+
+export interface RawMessage {
+  role?: string;
+  content?: string | RawBlock[];
+  toolCallId?: string;
+  toolName?: string;
+  isError?: boolean;
+}
+
+export type ToolStatus = "ok" | "run" | "err";
+
+export interface ToolPart {
+  kind: "tool";
+  name: string;
+  arg: string;
+  status: ToolStatus;
+  statusText: string;
+  open?: boolean;
+  body?: string;
+}
+
+export interface TextPart {
+  kind: "text";
+  text: string;
+}
+
+export interface UserMessage {
+  kind: "user";
+  text: string;
+}
+
+export interface AssistantMessage {
+  kind: "assistant";
+  parts: (TextPart | ToolPart)[];
+}
+
+export type Message = UserMessage | AssistantMessage; 
+
+export interface SessionDetail extends SessionSummary {
+  entries: RawEntry[];
+}

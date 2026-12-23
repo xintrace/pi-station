@@ -1,14 +1,26 @@
-import type { Session } from "../demo-data";
+import type { SessionSummary } from "../types";
 
 interface SidebarProps {
-  sessions: Session[];
+  sessions: SessionSummary[];
   activeId: string | null;
-  onSelect: (session: Session) => void;
+  onSelect: (session: SessionSummary) => void;
   onNew: () => void;
 }
 
+function projectOf(s: SessionSummary): string {
+  if (!s.cwd) return s.file;
+  const parts = s.cwd.split("/").filter(Boolean);
+  return parts[parts.length - 1] ?? s.cwd;
+}
+
 export function Sidebar({ sessions, activeId, onSelect, onNew }: SidebarProps) {
-  const repos = [...new Set(sessions.map((s) => s.repo))];
+  const groups = new Map<string, SessionSummary[]>();
+  for (const s of sessions) {
+    const key = projectOf(s);
+    const list = groups.get(key);
+    if (list) list.push(s);
+    else groups.set(key, [s]);
+  }
 
   return (
     <aside className="sidebar" aria-label="会话列表">
@@ -17,23 +29,23 @@ export function Sidebar({ sessions, activeId, onSelect, onNew }: SidebarProps) {
         新会话
       </button>
       <div className="list">
-        {repos.map((repo) => (
-          <div key={repo}>
-            <div className="repo">{repo}</div>
-            {sessions
-              .filter((s) => s.repo === repo)
-              .map((s) => (
-                <button
-                  key={s.id}
-                  className={`session ${s.state} ${s.id === activeId ? "active" : ""}`}
-                  onClick={() => onSelect(s)}
-                >
-                  {s.title}
-                  <span className="mark" />
-                </button>
-              ))}
+        {[...groups.entries()].map(([project, list]) => (
+          <div key={project}>
+            <div className="repo">{project}</div>
+            {list.map((s) => (
+              <button
+                key={s.id}
+                className={`session idle ${s.id === activeId ? "active" : ""}`}
+                onClick={() => onSelect(s)}
+                title={s.cwd ?? ""}
+              >
+                {s.name}
+                <span className="mark" />
+              </button>
+            ))}
           </div>
         ))}
+        {sessions.length === 0 && <div className="repo">暂无会话</div>}
       </div>
     </aside>
   );

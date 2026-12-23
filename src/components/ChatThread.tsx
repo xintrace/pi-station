@@ -1,5 +1,5 @@
-import { useState } from "react";
-import type { AssistantMessage, ConfirmPart, Message, ToolPart } from "../demo-data";
+import { useEffect, useRef, useState } from "react";
+import type { Message, ToolPart } from "../types";
 
 function UserMessage({ text }: { text: string }) {
   return (
@@ -32,85 +32,44 @@ function ToolRow({ tool }: { tool: ToolPart }) {
   );
 }
 
-function ConfirmRow({
-  confirm,
-  onDecide,
-}: {
-  confirm: ConfirmPart;
-  onDecide: (allow: boolean) => void;
-}) {
-  if (confirm.state !== "pending") {
-    return (
-      <div className="confirm settled">
-        <span className="msg">
-          {confirm.state === "allowed" ? "已允许：" : "已拒绝："}
-          <code>{confirm.command}</code>
-        </span>
-      </div>
-    );
-  }
-
-  return (
-    <div className="confirm">
-      <span className="msg">
-        扩展 <code>{confirm.extension}</code> 请求执行 <code>{confirm.command}</code>，是否允许？
-      </span>
-      <button className="btn" onClick={() => onDecide(false)}>
-        拒绝
-      </button>
-      <button className="btn primary" onClick={() => onDecide(true)}>
-        允许
-      </button>
-    </div>
-  );
-}
-
-function AssistantBlock({
-  message,
-  index,
-  onDecide,
-}: {
-  message: AssistantMessage;
-  index: number;
-  onDecide: (messageIndex: number, partIndex: number, allow: boolean) => void;
-}) {
-  return (
-    <div className="assistant">
-      {message.parts.map((part, partIndex) => {
-        if (part.kind === "text") {
-          return <p key={partIndex}>{part.text}</p>;
-        }
-        if (part.kind === "tool") {
-          return <ToolRow key={partIndex} tool={part} />;
-        }
-        return (
-          <ConfirmRow
-            key={partIndex}
-            confirm={part}
-            onDecide={(allow) => onDecide(index, partIndex, allow)}
-          />
-        );
-      })}
-    </div>
-  );
-}
-
 interface ChatThreadProps {
   messages: Message[];
-  onDecide: (messageIndex: number, partIndex: number, allow: boolean) => void;
 }
 
-export function ChatThread({ messages, onDecide }: ChatThreadProps) {
+export function ChatThread({ messages }: ChatThreadProps) {
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const pinnedRef = useRef(true);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (el && pinnedRef.current) el.scrollTop = el.scrollHeight;
+  }, [messages]);
+
   return (
-    <div className="scroll">
+    <div
+      className="scroll"
+      ref={scrollRef}
+      onScroll={(e) => {
+        const el = e.currentTarget;
+        pinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+      }}
+    >
       <div className="stream">
-        {messages.map((m, index) =>
-          m.kind === "user" ? (
-            <UserMessage key={index} text={m.text} />
-          ) : (
-            <AssistantBlock key={index} message={m} index={index} onDecide={onDecide} />
-          ),
-        )}
+        {messages.map((m, index) => {
+          if (m.kind === "user") {
+            return <UserMessage key={index} text={m.text} />;
+          }
+          return (
+            <div key={index} className="assistant">
+              {m.parts.map((part, partIndex) => {
+                if (part.kind === "text") {
+                  return <p key={partIndex}>{part.text}</p>;
+                }
+                return <ToolRow key={partIndex} tool={part} />;
+              })}
+            </div>
+          );
+        })}
       </div>
     </div>
   );

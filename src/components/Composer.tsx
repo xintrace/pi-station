@@ -1,10 +1,12 @@
 import { useRef, useEffect, useState } from "react";
 
 interface ComposerProps {
-  onSend: (text: string) => void;
+  onSend: (text: string) => void | Promise<void>;
+  disabled?: boolean;
+  running?: boolean;
 }
 
-export function Composer({ onSend }: ComposerProps) {
+export function Composer({ onSend, disabled = false, running = false }: ComposerProps) {
   const [value, setValue] = useState("");
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
@@ -15,11 +17,12 @@ export function Composer({ onSend }: ComposerProps) {
     el.style.height = `${Math.min(el.scrollHeight, 140)}px`;
   }, [value]);
 
-  function submit() {
+  async function submit() {
+    if (disabled) return;
     const text = value.trim();
     if (!text) return;
     setValue("");
-    onSend(text);
+    await onSend(text);
   }
 
   return (
@@ -29,20 +32,20 @@ export function Composer({ onSend }: ComposerProps) {
           ref={inputRef}
           rows={1}
           value={value}
-          placeholder="继续追问，或输入 / 命令、# 引用会话、@ 文件"
+          placeholder={running ? "正在运行，Enter 排队发送…" : "继续追问，或输入 / 命令、# 引用会话、@ 文件"}
           onChange={(e) => setValue(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault();
-              submit();
+              void submit();
             }
           }}
         />
         <button
           className="send-btn"
           aria-label="发送"
-          disabled={!value.trim()}
-          onClick={submit}
+          disabled={disabled || !value.trim()}
+          onClick={() => void submit()}
         >
           ↑
         </button>
@@ -51,7 +54,7 @@ export function Composer({ onSend }: ComposerProps) {
         <span>gpt-5.2</span>
         <span>ctx 41%</span>
         <span className="grow" />
-        <span>Enter 发送 · Shift+Enter 换行</span>
+        <span>{running ? "运行中 · Enter 排队" : "Enter 发送 · Shift+Enter 换行"}</span>
       </div>
     </div>
   );
