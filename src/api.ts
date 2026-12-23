@@ -223,3 +223,31 @@ export async function rpcClose(key: string) {
     body: JSON.stringify({ key }),
   });
 }
+
+export interface ModelInfo {
+  id: string;
+  name?: string;
+  provider: string;
+  reasoning?: boolean;
+}
+
+export async function rpcAvailableModels(cwd: string, sessionFile: string): Promise<ModelInfo[]> {
+  const rec = await rpcCommand(cwd, sessionFile, { id: "models-" + Date.now(), type: "get_available_models" });
+  const data = (rec.data ?? {}) as { models?: ModelInfo[] };
+  return data.models ?? [];
+}
+
+export async function rpcSetModel(
+  cwd: string,
+  sessionFile: string,
+  provider: string,
+  modelId: string,
+): Promise<void> {
+  const rec = await rpcCommand(cwd, sessionFile, {
+    id: "model-" + Date.now(),
+    type: "set_model",
+    provider,
+    modelId,
+  });
+  if (rec.success === false) throw new Error(String(rec.error ?? "set_model failed"));
+}

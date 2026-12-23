@@ -17,6 +17,7 @@ import {
 import { ChatThread } from "./components/ChatThread";
 import { Composer } from "./components/Composer";
 import { ContextPanel } from "./components/ContextPanel";
+import { ModelMenu } from "./components/ModelMenu";
 import { Sidebar } from "./components/Sidebar";
 import { entriesToMessages } from "./messages";
 import type { Message, SessionSummary } from "./types";
@@ -390,8 +391,18 @@ export function App() {
                 {current?.name ?? "Pi Station"}
               </span>
             )}
-            {(stateModel || current?.model) && (
-              <span className="branch">{stateModel || current?.model}</span>
+            {current?.cwd && (stateModel || current.model) ? (
+              <ModelMenu
+                key={current.file}
+                cwd={current.cwd}
+                sessionFile={current.file}
+                label={stateModel || current.model || ""}
+                onPicked={(m) => setStateModel(m)}
+              />
+            ) : (
+              (stateModel || current?.model) && (
+                <span className="branch">{stateModel || current?.model}</span>
+              )
             )}
             <span className="spacer" />
             {streaming && <span className="branch">运行中…</span>}

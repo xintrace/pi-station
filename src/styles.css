@@ -354,3 +354,31 @@ button:focus-visible, textarea:focus-visible {
 .repo-add:focus-visible { visibility: visible; }
 .repo-add:hover { background: #f0f0f2; color: var(--text); }
 .new-btn:disabled { opacity: .5; cursor: default; }
+
+/* ===== 模型选择 ===== */
+.model-menu { position: relative; }
+.model-btn { max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model-pop {
+  position: absolute; top: calc(100% + 4px); right: 0; z-index: 30;
+  width: 320px; max-height: 60vh;
+  display: flex; flex-direction: column;
+  background: #fff; border: 1px solid var(--line, #e6e6e8); border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .08);
+  padding: 6px;
+}
+.model-filter {
+  width: 100%; padding: 6px 8px; margin-bottom: 4px;
+  font-size: 12px; border: 1px solid var(--line, #e6e6e8); border-radius: 6px;
+  background: #fafafa; outline: none;
+}
+.model-filter:focus { border-color: #d0d0d4; background: #fff; }
+.model-list { overflow-y: auto; min-height: 0; }
+.model-item {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 1px;
+  width: 100%; padding: 6px 8px; text-align: left; border-radius: 6px;
+}
+.model-item:hover { background: #f0f0f2; }
+.model-item.on { background: #ececef; }
+.model-name { font-size: 12px; color: var(--text, #222); }
+.model-id { font: 10px var(--mono, ui-monospace, monospace); color: var(--faint, #999); }
+.model-empty { padding: 8px; font-size: 12px; color: var(--faint, #999); }
