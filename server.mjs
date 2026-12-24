@@ -1,9 +1,11 @@
+#!/usr/bin/env node
 import { createServer } from "node:http";
 import { readFile, readdir, stat, writeFile, mkdir, rename, unlink, open, rm } from "node:fs/promises";
 import { chmodSync, existsSync, watch } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve, extname, relative, sep, dirname, basename, isAbsolute } from "node:path";
 import { execFile, spawn } from "node:child_process";
+import { createRequire } from "node:module";
 import * as pty from "node-pty";
 import { WebSocket, WebSocketServer } from "ws";
 
@@ -2713,10 +2715,10 @@ let terminalSeq = 0;
 // node-pty 的 npm 包在部分环境会丢失 spawn-helper 的可执行位，启动时兜底修复
 if (process.platform !== "win32") {
   try {
+    const require = createRequire(import.meta.url);
+    const nodePtyDir = dirname(require.resolve("node-pty/package.json"));
     const helper = join(
-      import.meta.dirname,
-      "node_modules",
-      "node-pty",
+      nodePtyDir,
       "prebuilds",
       `${process.platform}-${process.arch}`,
       "spawn-helper",

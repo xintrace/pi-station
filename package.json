@@ -1,34 +1,65 @@
 {
   "name": "pi-station",
-  "private": true,
-  "version": "0.0.0",
+  "version": "0.1.0",
   "type": "module",
-  "description": "Pi Station — 浅色、简洁的 pi coding agent 本地 Web 客户端骨架",
+  "description": "Pi Station — a lightweight, light-themed local web client for the pi coding agent",
+  "license": "MIT",
+  "author": "ligudian",
+  "homepage": "https://github.com/xintrace/pi-station#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xintrace/pi-station.git"
+  },
+  "bugs": {
+    "url": "https://github.com/xintrace/pi-station/issues"
+  },
+  "keywords": [
+    "pi",
+    "pi-coding-agent",
+    "coding-agent",
+    "web-ui",
+    "cli",
+    "ai"
+  ],
   "engines": {
-    "node": ">=20"
+    "node": ">=20.11.0"
+  },
+  "bin": {
+    "pi-station": "server.mjs"
+  },
+  "files": [
+    "dist",
+    "server.mjs",
+    "README.md",
+    "LICENSE"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
   },
   "scripts": {
     "dev": "vite",
     "dev:api": "node server.mjs",
     "build": "vite build",
     "start": "node server.mjs",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "prepublishOnly": "npm run build"
   },
   "dependencies": {
-    "@xterm/addon-fit": "^0.11.0",
-    "@xterm/xterm": "^6.0.0",
-    "dompurify": "^3.5.2",
-    "highlight.js": "^11.13.0",
-    "marked": "^18.4.4",
     "node-pty": "^1.1.0",
-    "react": "^19.3.1",
-    "react-dom": "^19.3.1",
     "ws": "^8.23.4"
   },
   "devDependencies": {
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.4.0",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
+    "dompurify": "^3.5.2",
+    "highlight.js": "^11.13.0",
+    "marked": "^18.4.4",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "typescript": "^7.1.2",
     "vite": "^8.4.5"
   }

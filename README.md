@@ -10,35 +10,44 @@ A lightweight, light-themed local web client for the [pi coding agent](https://g
 
 Three-pane layout with project-grouped sessions on the left, rich message history in the center (thinking blocks, line-level `edit` diff cards, `bash` tool cards, Markdown tables and syntax-highlighted code blocks), branch/bookmark navigation, and a right-hand context panel showing the workspace Git diff.
 
-![Pi Station workspace with an edit diff card and Git diff panel](docs/screenshots/chat-workspace.png)
+![Pi Station workspace with an edit diff card and Git diff panel](https://raw.githubusercontent.com/xintrace/pi-station/main/docs/screenshots/chat-workspace.png)
 
 ### Cross-Session Full-Text Search
 
 The sidebar search box filters session titles and searches message contents across all sessions (including tool calls, tool results, and compaction summaries) with highlighted snippets.
 
-![Cross-session full-text search](docs/screenshots/session-search.png)
+![Cross-session full-text search](https://raw.githubusercontent.com/xintrace/pi-station/main/docs/screenshots/session-search.png)
 
 ### Context Usage & Compaction
 
 The **Context** meter below the composer shows live token usage and cost breakdowns and provides one-click compaction with an optional focus prompt, plus per-session auto-compaction and auto-retry toggles.
 
-![Context window usage and compaction popover](docs/screenshots/context-usage.png)
+![Context window usage and compaction popover](https://raw.githubusercontent.com/xintrace/pi-station/main/docs/screenshots/context-usage.png)
 
 ### Settings & Model Providers
 
 Unified settings dialog (`⌘,` / `Ctrl+,`) for user-level (`~/.pi/agent/settings.json`) and project-level (`<cwd>/.pi/settings.json`) configuration, with per-field source tracking and `models.json` provider management.
 
-![Settings dialog showing default model and custom providers](docs/screenshots/settings-models.png)
+![Settings dialog showing default model and custom providers](https://raw.githubusercontent.com/xintrace/pi-station/main/docs/screenshots/settings-models.png)
 
 ### MCP Server Management
 
 Manage stdio and HTTP MCP servers across user and project scopes — add, enable/disable, configure tool exposure, or edit raw JSON with backup and conflict protection.
 
-![MCP server management panel](docs/screenshots/settings-mcp.png)
+![MCP server management panel](https://raw.githubusercontent.com/xintrace/pi-station/main/docs/screenshots/settings-mcp.png)
 
 ## Quick Start
 
-Requires Node.js >= 20 and the `pi` CLI installed and available on `PATH`.
+Requires Node.js >= 20.11 and the `pi` CLI installed and available on `PATH`.
+
+```bash
+npx pi-station               # run without installing, opens http://127.0.0.1:30142
+# or
+npm install -g pi-station
+pi-station
+```
+
+From a local checkout:
 
 ```bash
 npm install
