@@ -1,0 +1,113 @@
+import { useEffect, useMemo, useRef } from "react";
+import { Marked, Tokenizer } from "marked";
+import DOMPurify from "dompurify";
+import hljs from "highlight.js/lib/common";
+import { copyToClipboard } from "./clipboard";
+import { useT } from "./i18n";
+
+const md = new Marked({
+  gfm: true,
+  breaks: true,
+  renderer: {
+    // 外部链接新窗口打开，且不把 opener 交出去
+    link({ href, title, tokens }) {
+      const text = this.parser.parseInline(tokens);
+      const rawHref = /^(https?:|mailto:|#)/i.test(href ?? "") ? href : "#";
+      const safe = rawHref.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
+      return `<a href="${safe}"${title ? ` title="${title}"` : ""} target="_blank" rel="noreferrer noopener">${text}</a>`;
+    },
+  },
+});
+
+// GFM 裸链接默认只回退 ASCII 标点，会把紧跟的中文括号/句号/汉字或反引号吞进 URL，
+// 导致端口或路径损坏（点击后导航失败甚至 about:blank#blocked）。截断到首个非 ASCII 或反引号前，
+// 剩余字符仍留在源码里由 lexer 继续解析为普通文本或行内代码。
+md.use({
+  tokenizer: {
+    url(src: string) {
+      const token = Tokenizer.prototype.url.call(this, src);
+      if (!token || token.type !== "link" || !token.autolink) return token;
+      const match = /[^\x00-\x7F`]/.exec(token.raw);
+      if (!match) return token;
+      const clean = token.raw.slice(0, match.index);
+      return {
+        ...token,
+        raw: clean,
+        text: clean,
+        href: clean,
+        tokens: [{ type: "text", raw: clean, text: clean }],
+      };
+    },
+  },
+});
+
+/** 把文本渲染为安全 HTML（截断流式时未闭合的代码块会自动补全由 marked 处理） */
+export function renderMarkdown(text: string): string {
+  const raw = md.parse(text, { async: false }) as string;
+  return DOMPurify.sanitize(raw, { ADD_ATTR: ["target"] });
+}
+
+/** 渲染 Markdown：代码块自动加语言标签与复制按钮，并对已知语言做语法高亮 */
+export function Markdown({ text }: { text: string }) {
+  const tr = useT();
+  const html = useMemo(() => renderMarkdown(text), [text]);
+  const ref = useRef<HTMLDivElement>(null);
+  // 用 DOMParser 解析已经 DOMPurify 清洗的 HTML 并挂载节点，避免直接写 innerHTML
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    const nodes = Array.from(doc.body.childNodes).map((n) => document.importNode(n, true));
+    el.replaceChildren(...nodes);
+    // 代码块：包一层带语言标签与复制按钮的 header，并对已知语言做语法高亮
+    el.querySelectorAll("pre").forEach((pre) => {
+      const code = pre.querySelector("code");
+      if (!code || pre.parentElement?.classList.contains("code-block")) return;
+      const langMatch = /(?:^|\s)language-([\w+#.-]+)/.exec(code.className);
+      const lang = langMatch?.[1] ?? "";
+      const wrap = document.createElement("div");
+      wrap.className = "code-block";
+      const head = document.createElement("div");
+      head.className = "code-head";
+      const label = document.createElement("span");
+      label.className = "code-lang";
+      label.textContent = lang || "text";
+      const copy = document.createElement("button");
+      copy.type = "button";
+      copy.className = "code-copy";
+      copy.textContent = tr("复制");
+      head.append(label, copy);
+      pre.parentNode?.insertBefore(wrap, pre);
+      wrap.append(head, pre);
+      if (lang && hljs.getLanguage(lang)) {
+        const source = code.textContent ?? "";
+        if (source.length > 0 && source.length < 60000) {
+          try {
+            hljs.highlightElement(code as HTMLElement);
+          } catch (e) {
+            void e;
+          }
+        }
+      }
+    });
+  }, [html, tr]);
+
+  function onCopyClick(e: React.MouseEvent<HTMLDivElement>) {
+    const btn = (e.target as HTMLElement).closest?.(".code-copy") as HTMLButtonElement | null;
+    if (!btn) return;
+    const code = btn.closest(".code-block")?.querySelector("pre code");
+    const source = code?.textContent ?? "";
+    if (!source) return;
+    void copyToClipboard(source).then((ok) => {
+      if (!ok) return;
+      btn.textContent = tr("已复制");
+      btn.classList.add("copied");
+      window.setTimeout(() => {
+        btn.textContent = tr("复制");
+        btn.classList.remove("copied");
+      }, 1500);
+    });
+  }
+
+  return <div className="md" ref={ref} onClick={onCopyClick} />;
+}

@@ -1,6 +1,27 @@
+/* eslint-disable jsx-a11y/prefer-tag-over-role, jsx-a11y/no-static-element-interactions -- 会话行/分组保留 div 以沿用既有布局样式 */
 import { useEffect, useRef, useState } from "react";
 import type { SessionSummary } from "../types";
-import { MoreIcon, PanelLeftIcon, PlusIcon, SearchIcon } from "./Icons";
+import { searchSessions, type SessionSearchResult } from "../api";
+import {
+  ArchiveIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  CloseIcon,
+  CopyIcon,
+  DownloadIcon,
+  FolderIcon,
+  FolderOpenIcon,
+  MoreIcon,
+  PanelLeftIcon,
+  PencilIcon,
+  PlusIcon,
+  RestoreIcon,
+  SearchIcon,
+  SettingsIcon,
+  TrashIcon,
+} from "./Icons";
+import { useT } from "../i18n";
 
 interface SidebarProps {
   sessions: SessionSummary[];
@@ -9,14 +30,58 @@ interface SidebarProps {
   onNew: () => void;
   onNewIn: (cwd: string) => void;
   onToggleArchive: (session: SessionSummary) => void;
+  onDeleteSessions: (sessions: SessionSummary[]) => void;
   onRenameSession: (session: SessionSummary) => void;
   onExportSession: (session: SessionSummary) => void;
   onCloneSession: (session: SessionSummary) => void;
   onCollapse?: () => void;
+  onOpenSettings?: () => void;
+  /** 后台运行完成、尚未打开的会话文件（侧栏绿点提示） */
+  doneFiles?: Set<string>;
+  /** 点击全文搜索结果：打开会话并跳到对应条目 */
+  onJumpToMatch?: (file: string, entryId: string | null) => void;
+}
+
+function HighlightText({ text, query }: { text: string; query: string }) {
+  if (!query) return <>{text}</>;
+  const lower = text.toLowerCase();
+  const parts: React.ReactNode[] = [];
+  let pos = 0;
+  let idx = lower.indexOf(query, pos);
+  let n = 0;
+  while (idx !== -1) {
+    if (idx > pos) parts.push(text.slice(pos, idx));
+    parts.push(<mark key={n++}>{text.slice(idx, idx + query.length)}</mark>);
+    pos = idx + query.length;
+    idx = lower.indexOf(query, pos);
+  }
+  if (pos < text.length) parts.push(text.slice(pos));
+  return <>{parts}</>;
+}
+
+function roleLabel(role: string, tr: (zh: string) => string): string {
+  switch (role) {
+    case "user":
+      return tr("你");
+    case "assistant":
+      return tr("助手");
+    case "toolResult":
+      return tr("工具");
+    case "bashExecution":
+      return "bash";
+    case "compaction":
+    case "branch_summary":
+      return tr("摘要");
+    case "custom_message":
+      return tr("扩展");
+    default:
+      return role;
+  }
 }
 
 const COLLAPSE_KEY = "pi-station:collapsed-projects";
 const ORDER_KEY = "pi-station:project-order";
+const SESSION_PAGE_SIZE = 10;
 
 function loadProjectOrder(): string[] {
   try {
@@ -48,23 +113,33 @@ export function Sidebar({
   onNew,
   onNewIn,
   onToggleArchive,
+  onDeleteSessions,
   onRenameSession,
   onExportSession,
   onCloneSession,
   onCollapse,
+  onOpenSettings,
+  doneFiles,
+  onJumpToMatch,
 }: SidebarProps) {
+  const tr = useT();
   const [query, setQuery] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>(loadCollapsed);
+  const [sessionLimits, setSessionLimits] = useState<Record<string, number>>({});
   const [showArchived, setShowArchived] = useState(false);
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [pendingDelete, setPendingDelete] = useState<SessionSummary[] | null>(null);
   const [projectOrder, setProjectOrder] = useState<string[]>(loadProjectOrder);
   const [dragCwd, setDragCwd] = useState<string | null>(null);
   const [menu, setMenu] = useState<{ s: SessionSummary; x: number; y: number } | null>(null);
   const dragCwdRef = useRef<string | null>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
   const [dropTarget, setDropTarget] = useState<{ cwd: string; pos: "before" | "after" } | null>(null);
 
   useEffect(() => {
-    try { localStorage.setItem(COLLAPSE_KEY, JSON.stringify(collapsed)); } catch {}
+    try { localStorage.setItem(COLLAPSE_KEY, JSON.stringify(collapsed)); } catch { /* 本地存储不可用时忽略 */ }
   }, [collapsed]);
 
   useEffect(() => {
@@ -79,9 +154,29 @@ export function Sidebar({
   }, []);
 
   useEffect(() => {
+    if (searchOpen) searchRef.current?.focus();
+  }, [searchOpen]);
+
+  useEffect(() => {
     if (archivedSessionsEmpty() && !query.trim()) setShowArchived(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessions, query]);
+
+  // 归档列表变化时退出空批量模式，并清理已不存在的选中项
+  useEffect(() => {
+    const archived = sessions.filter((s) => s.archived);
+    if (archived.length === 0) {
+      setSelectMode(false);
+      setSelectedIds(new Set());
+      return;
+    }
+    const ids = new Set(archived.map((s) => s.id));
+    setSelectedIds((prev) => {
+      if (prev.size === 0) return prev;
+      const next = new Set([...prev].filter((id) => ids.has(id)));
+      return next.size === prev.size ? prev : next;
+    });
+  }, [sessions]);
 
   const kw = query.trim().toLowerCase();
   const activeSessions = sessions.filter((s) => !s.archived);
@@ -148,10 +243,71 @@ export function Sidebar({
     if (pos === "after") to += 1;
     allKeys.splice(to, 0, source);
     setProjectOrder(allKeys);
-    try { localStorage.setItem(ORDER_KEY, JSON.stringify(allKeys)); } catch {}
+    try { localStorage.setItem(ORDER_KEY, JSON.stringify(allKeys)); } catch { /* 本地存储不可用时忽略 */ }
   }
 
+  const [searchResults, setSearchResults] = useState<SessionSearchResult[]>([]);
+  const [searching, setSearching] = useState(false);
+
+  // 消息内容全文搜索（防抖），与标题筛选并行展示
+  useEffect(() => {
+    const q = query.trim();
+    if (!q) {
+      setSearchResults([]);
+      setSearching(false);
+      return;
+    }
+    let alive = true;
+    setSearching(true);
+    const timer = window.setTimeout(() => {
+      searchSessions(q)
+        .then((list) => {
+          if (alive) setSearchResults(list);
+        })
+        .catch(() => {
+          if (alive) setSearchResults([]);
+        })
+        .finally(() => {
+          if (alive) setSearching(false);
+        });
+    }, 300);
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+    };
+  }, [query]);
+
   const filteredArchived = archivedSessions.filter(matches);
+  const visibleArchivedIds = filteredArchived.map((s) => s.id);
+  const allVisibleSelected =
+    visibleArchivedIds.length > 0 && visibleArchivedIds.every((id) => selectedIds.has(id));
+  const selectedArchived = archivedSessions.filter((s) => selectedIds.has(s.id));
+
+  function toggleSelect(id: string) {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  function toggleSelectAllVisible() {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (allVisibleSelected) {
+        for (const id of visibleArchivedIds) next.delete(id);
+      } else {
+        for (const id of visibleArchivedIds) next.add(id);
+      }
+      return next;
+    });
+  }
+
+  function exitSelectMode() {
+    setSelectMode(false);
+    setSelectedIds(new Set());
+  }
 
   function toggleProject(key: string) {
     setCollapsed((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -161,53 +317,165 @@ export function Sidebar({
     setMenu({ s, x, y });
   }
 
+  // 关闭菜单；若焦点还停在会话行快捷按钮上，及时 blur，避免按钮保持显示
+  function closeMenu() {
+    const el = document.activeElement;
+    if (el instanceof HTMLElement && el.closest(".session-actions")) el.blur();
+    setMenu(null);
+  }
+
+  // 菜单打开时：Esc 或窗口失焦关闭
+  useEffect(() => {
+    if (!menu) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeMenu();
+      }
+    };
+    const onBlur = () => closeMenu();
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("blur", onBlur);
+    };
+  }, [menu]);
+
+  // 删除确认弹窗：Esc 关闭
+  useEffect(() => {
+    if (!pendingDelete) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setPendingDelete(null);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [pendingDelete]);
+
   function renderSessionRow(s: SessionSummary, inArchived: boolean) {
     const isActive = s.id === activeId;
+    if (inArchived && selectMode) {
+      const checked = selectedIds.has(s.id);
+      return (
+        <div
+          key={s.id}
+          className={`session-row selectable${checked ? " selected" : ""}`}
+          role="group"
+        >
+          <button
+            type="button"
+            className="session session-check"
+            role="checkbox"
+            aria-checked={checked}
+            title={s.cwd ?? ""}
+            onClick={() => toggleSelect(s.id)}
+          >
+            <span className={`checkbox${checked ? " checked" : ""}`}>
+              {checked && <CheckIcon size={11} />}
+            </span>
+            <span className="session-name">{tr(s.name)}</span>
+          </button>
+        </div>
+      );
+    }
+    let state = "idle";
+    let stateTitle = s.cwd ?? "";
+    if (!inArchived) {
+      if (s.needsInput) {
+        state = "waiting";
+        stateTitle = tr("等待确认/输入");
+      } else if (s.running) {
+        state = "running";
+        stateTitle = tr("运行中");
+      } else if (doneFiles?.has(s.file)) {
+        state = "done";
+        stateTitle = tr("已完成");
+      }
+    }
     return (
       <div
         key={s.id}
-        className="session-row"
+        className={`session-row${inArchived ? " archived-row" : ""}`}
+        role="group"
         onContextMenu={(e) => {
           e.preventDefault();
           openMenu(s, e.clientX, e.clientY);
         }}
       >
         <button
-          className={`session ${s.running && !inArchived ? "running" : "idle"} ${isActive ? "active" : ""}`}
+          type="button"
+          className={`session ${state} ${isActive ? "active" : ""}`}
           onClick={() => onSelect(s)}
-          title={s.cwd ?? ""}
+          title={stateTitle}
         >
-          <span className="session-name">{s.name}</span>
+          <span className="session-name">{tr(s.name)}</span>
           <span className="mark" />
         </button>
-        <button
-          className="session-more"
-          title="会话菜单（也可右键）"
-          aria-label={`会话菜单 ${s.name}`}
-          onClick={(e) => {
-            e.stopPropagation();
-            const r = e.currentTarget.getBoundingClientRect();
-            openMenu(s, r.right, r.bottom + 2);
-          }}
-        >
-          <MoreIcon />
-        </button>
+        <div className="session-actions">
+          <button
+            type="button"
+            className={`session-archive ${inArchived ? "unarchive" : ""}`}
+            title={inArchived ? tr("取消归档（恢复到我项目列表）") : tr("归档会话（移入下方「已归档」，不删除会话文件）")}
+            aria-label={inArchived ? tr("恢复 {name}", { name: s.name }) : tr("归档 {name}", { name: s.name })}
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleArchive(s);
+            }}
+          >
+            {inArchived ? <RestoreIcon /> : <ArchiveIcon />}
+          </button>
+          {inArchived && (
+            <button
+              type="button"
+              className="session-delete"
+              title={tr("删除会话（永久删除会话文件）")}
+              aria-label={tr("删除 {name}", { name: s.name })}
+              onClick={(e) => {
+                e.stopPropagation();
+                setPendingDelete([s]);
+              }}
+            >
+              <TrashIcon />
+            </button>
+          )}
+          <button
+            type="button"
+            className="session-more"
+            title={tr("会话菜单（也可右键）")}
+            aria-label={tr("会话菜单 {name}", { name: s.name })}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (menu?.s.id === s.id) {
+                closeMenu();
+                return;
+              }
+              const r = e.currentTarget.getBoundingClientRect();
+              openMenu(s, r.right, r.bottom + 2);
+            }}
+          >
+            <MoreIcon />
+          </button>
+        </div>
       </div>
     );
   }
 
   return (
-    <aside className="sidebar" aria-label="会话列表">
+    <aside className="sidebar" aria-label={tr("会话列表")}>
       <div className="sb-top-row">
-        <button className="new-btn" onClick={onNew}>
+        <button type="button" className="new-btn" onClick={onNew}>
           <span className="plus"><PlusIcon /></span>
-          新会话
+          {tr("新会话")}
         </button>
         {!searchOpen && !query && (
           <button
+            type="button"
             className="icon-btn search-toggle"
-            aria-label="筛选会话"
-            title="筛选会话 (⌘F)"
+            aria-label={tr("筛选会话")}
+            title={tr("筛选会话 (⌘F)")}
             onClick={() => setSearchOpen(true)}
           >
             <SearchIcon />
@@ -215,9 +483,10 @@ export function Sidebar({
         )}
         {onCollapse && (
           <button
+            type="button"
             className="icon-btn sb-collapse-btn"
-            aria-label="收起侧边栏"
-            title="收起侧边栏 (⌘B)"
+            aria-label={tr("收起侧边栏")}
+            title={tr("收起侧边栏 (⌘B)")}
             onClick={onCollapse}
           >
             <PanelLeftIcon />
@@ -227,7 +496,7 @@ export function Sidebar({
       {(searchOpen || query) && (
         <div className="sb-search">
           <input
-            autoFocus
+            ref={searchRef}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onBlur={() => {
@@ -243,20 +512,21 @@ export function Sidebar({
                 first?.click();
               }
             }}
-            placeholder="筛选会话…"
-            aria-label="筛选会话"
+            placeholder={tr("筛选会话…")}
+            aria-label={tr("筛选会话")}
           />
           {query && (
             <button
+              type="button"
               className="sb-search-clear"
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => {
                 setQuery("");
                 setSearchOpen(false);
               }}
-              aria-label="清空筛选"
+              aria-label={tr("清空筛选")}
             >
-              ×
+              <CloseIcon size={12} />
             </button>
           )}
         </div>
@@ -266,14 +536,12 @@ export function Sidebar({
         {orderedEntries.map(([cwd, list]) => {
           const project = projectOf(list[0]?.cwd ?? null);
           const isCollapsed = !kw && Boolean(collapsed[cwd]);
-          const dropClass =
-            dropTarget?.cwd === cwd
-              ? dropTarget.pos === "before" ? " drop-before" : " drop-after"
-              : "";
+          const dropClass = dropTarget?.cwd !== cwd ? "" : dropTarget.pos === "before" ? " drop-before" : " drop-after";
           return (
             <div
               key={cwd}
               className={`project-group${dropClass}`}
+              role="group"
               onDragOver={(e) => {
                 if (!dragCwdRef.current) return;
                 e.preventDefault();
@@ -291,9 +559,9 @@ export function Sidebar({
             >
               <div
                 className={`repo ${isCollapsed ? "collapsed" : ""} ${dragCwd === cwd ? "dragging" : ""}`}
+                role="group"
                 draggable
-                title={`${cwd}${isCollapsed ? "（已收起，点击展开）" : "（点击收起，按住可拖动排序）"}`}
-                onClick={() => toggleProject(cwd)}
+                title={`${cwd}${isCollapsed ? tr("（已收起，点击展开）") : tr("（点击收起，按住可拖动排序）")}`}
                 onDragStart={(e) => {
                   dragCwdRef.current = cwd;
                   setDragCwd(cwd);
@@ -306,12 +574,24 @@ export function Sidebar({
                   setDropTarget(null);
                 }}
               >
-                <span className="repo-caret">{isCollapsed ? "▸" : "▾"}</span>
-                <span className="repo-name">{project}</span>
                 <button
+                  type="button"
+                  className="repo-main"
+                  onClick={() => toggleProject(cwd)}
+                >
+                  <span className="repo-caret">
+                    {isCollapsed ? <ChevronRightIcon size={13} /> : <ChevronDownIcon size={13} />}
+                  </span>
+                  <span className={`repo-folder ${isCollapsed ? "collapsed" : ""}`}>
+                    {isCollapsed ? <FolderIcon size={15} /> : <FolderOpenIcon size={15} />}
+                  </span>
+                  <span className="repo-name">{tr(project)}</span>
+                </button>
+                <button
+                  type="button"
                   className="repo-add"
-                  title={`在 ${project} 新建会话`}
-                  aria-label={`在 ${project} 新建会话`}
+                  title={tr("在 {project} 新建会话", { project })}
+                  aria-label={tr("在 {project} 新建会话", { project })}
                   onClick={(e) => {
                     e.stopPropagation();
                     onNewIn(cwd);
@@ -320,99 +600,278 @@ export function Sidebar({
                   <PlusIcon />
                 </button>
               </div>
-              {!isCollapsed && list.map((s) => renderSessionRow(s, false))}
+                  {!isCollapsed && (() => {
+                const limit = kw ? list.length : (sessionLimits[cwd] ?? SESSION_PAGE_SIZE);
+                const visible = list.slice(0, limit);
+                return (
+                  <>
+                    {visible.map((s) => renderSessionRow(s, false))}
+                    {!kw && list.length > SESSION_PAGE_SIZE && (
+                      <div className="session-pager">
+                        {list.length > limit && (
+                          <button
+                            type="button"
+                            className="session-pager-btn"
+                            onClick={() => setSessionLimits((prev) => ({ ...prev, [cwd]: limit + SESSION_PAGE_SIZE }))}
+                          >
+                            {tr("加载更多")}（{list.length - limit}）
+                          </button>
+                        )}
+                        {limit > SESSION_PAGE_SIZE && (
+                          <button
+                            type="button"
+                            className="session-pager-btn"
+                            onClick={() => setSessionLimits((prev) => ({ ...prev, [cwd]: SESSION_PAGE_SIZE }))}
+                          >
+                            {tr("收起")}
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
             </div>
           );
         })}
-        {activeSessions.length === 0 && !kw && <div className="repo">暂无会话</div>}
+        {activeSessions.length === 0 && !kw && <div className="repo">{tr("暂无会话")}</div>}
         {kw && groups.size === 0 && filteredArchived.length === 0 && (
-          <div className="repo">没有匹配的会话</div>
+          <div className="repo">{tr("没有匹配的会话")}</div>
         )}
       </div>
 
+      {kw && (searching || searchResults.length > 0) && (
+        <div className="sb-search-results" role="region" aria-label={tr("消息内容匹配")}>
+          <div className="sb-sr-head">
+            <SearchIcon size={12} />
+            <span>{tr("消息内容匹配")}</span>
+            {searching && <span className="spinner" />}
+          </div>
+          <div className="sb-sr-list">
+            {searchResults.map((r) => (
+              <div key={r.file} className="sb-sr-group">
+                <div className="sb-sr-session" title={r.cwd ?? ""}>
+                  <span className="sb-sr-name">{tr(r.name)}</span>
+                  {r.archived && <span className="sb-sr-tag">{tr("已归档")}</span>}
+                </div>
+                {r.matches.map((m, i) => (
+                  <button
+                    key={i}
+                    type="button"
+                    className="sb-sr-match"
+                    title={m.snippet}
+                    onClick={() => onJumpToMatch?.(r.file, m.entryId)}
+                  >
+                    <span className="sb-sr-role">{roleLabel(m.role, tr)}</span>
+                    <span className="sb-sr-snippet">
+                      <HighlightText text={m.snippet} query={kw} />
+                    </span>
+                  </button>
+                ))}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {(archivedSessions.length > 0 || showArchived) && (
         <div className="sb-archived">
-          <button className="sb-archived-head" onClick={() => setShowArchived((v) => !v)} aria-expanded={showArchived}>
-            <span className="repo-caret">{showArchived ? "▾" : "▸"}</span>
-            <span>已归档</span>
-            <span className="sb-archived-count">{archivedSessions.length}</span>
-          </button>
+          <div className="sb-archived-top">
+            <button type="button" className="sb-archived-head" onClick={() => setShowArchived((v) => !v)} aria-expanded={showArchived}>
+              <span className="repo-caret">
+                {showArchived ? <ChevronDownIcon size={12} /> : <ChevronRightIcon size={12} />}
+              </span>
+              <ArchiveIcon size={13} />
+              <span>{tr("已归档")}</span>
+              <span className="sb-archived-count">{archivedSessions.length}</span>
+            </button>
+            {archivedSessions.length > 0 && (
+              <button
+                type="button"
+                className="sb-archived-manage"
+                title={selectMode ? tr("退出批量管理") : tr("批量管理归档会话")}
+                onClick={() => {
+                  if (selectMode) exitSelectMode();
+                  else {
+                    setShowArchived(true);
+                    setSelectMode(true);
+                  }
+                }}
+              >
+                {selectMode ? tr("完成") : tr("管理")}
+              </button>
+            )}
+          </div>
+          {showArchived && selectMode && (
+            <div className="sb-bulk-bar">
+              <button type="button" className="sb-bulk-all" onClick={toggleSelectAllVisible}>
+                {allVisibleSelected ? tr("取消全选") : tr("全选")}
+              </button>
+              <span className="sb-bulk-count">{tr("已选 {n} 项", { n: selectedArchived.length })}</span>
+              <button
+                type="button"
+                className="sb-bulk-delete"
+                disabled={selectedArchived.length === 0}
+                onClick={() => setPendingDelete(selectedArchived)}
+              >
+                <TrashIcon size={12} />
+                {tr("删除")}
+              </button>
+            </div>
+          )}
           {showArchived && (
             <div className="sb-archived-list">
               {filteredArchived.map((s) => renderSessionRow(s, true))}
-              {filteredArchived.length === 0 && <div className="sb-archived-empty">无匹配归档</div>}
+              {filteredArchived.length === 0 && <div className="sb-archived-empty">{tr("无匹配归档")}</div>}
             </div>
           )}
         </div>
       )}
 
       {menu && (
-        <div
-          className="menu-backdrop"
-          onMouseDown={() => setMenu(null)}
-          onContextMenu={(e) => {
-            e.preventDefault();
-            setMenu(null);
-          }}
-        >
+        <div className="menu-backdrop">
+          <button
+            type="button"
+            className="menu-backdrop-hit"
+            aria-label={tr("关闭菜单")}
+            onMouseDown={() => closeMenu()}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              closeMenu();
+            }}
+          />
           <div
             className="ctx-menu"
             role="menu"
             style={{
               left: Math.max(8, Math.min(menu.x, window.innerWidth - 176)),
-              top: Math.max(8, Math.min(menu.y, window.innerHeight - 196)),
+              top: Math.max(8, Math.min(menu.y, window.innerHeight - 232)),
             }}
             onMouseDown={(e) => e.stopPropagation()}
-            onKeyDown={(e) => {
-              if (e.key === "Escape") setMenu(null);
-            }}
           >
             <button
+              type="button"
               className="ctx-menu-item"
               role="menuitem"
               onClick={() => {
                 const s = menu.s;
-                setMenu(null);
+                closeMenu();
                 onRenameSession(s);
               }}
             >
-              重命名
+              <PencilIcon size={14} />
+              {tr("重命名")}
             </button>
             <button
+              type="button"
               className="ctx-menu-item"
               role="menuitem"
               onClick={() => {
                 const s = menu.s;
-                setMenu(null);
+                closeMenu();
                 onExportSession(s);
               }}
             >
-              导出 HTML
+              <DownloadIcon size={14} />
+              {tr("导出 HTML")}
             </button>
             <button
+              type="button"
               className="ctx-menu-item"
               role="menuitem"
               onClick={() => {
                 const s = menu.s;
-                setMenu(null);
+                closeMenu();
                 onCloneSession(s);
               }}
             >
-              克隆为新会话
+              <CopyIcon size={14} />
+              {tr("克隆为新会话")}
             </button>
             <div className="ctx-menu-sep" />
             <button
+              type="button"
               className="ctx-menu-item"
               role="menuitem"
               onClick={() => {
                 const s = menu.s;
-                setMenu(null);
+                closeMenu();
                 onToggleArchive(s);
               }}
             >
-              {menu.s.archived ? "取消归档" : "归档会话"}
+              {menu.s.archived ? <RestoreIcon size={14} /> : <ArchiveIcon size={14} />}
+              {menu.s.archived ? tr("取消归档") : tr("归档会话")}
             </button>
+            {menu.s.archived && (
+              <>
+                <div className="ctx-menu-sep" />
+                <button
+                  type="button"
+                  className="ctx-menu-item danger"
+                  role="menuitem"
+                  onClick={() => {
+                    const s = menu.s;
+                    closeMenu();
+                    setPendingDelete([s]);
+                  }}
+                >
+                  <TrashIcon size={14} />
+                  {tr("删除会话")}
+                </button>
+              </>
+            )}
           </div>
+        </div>
+      )}
+      {pendingDelete && (
+        <div
+          className="confirm-backdrop"
+          role="presentation"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setPendingDelete(null);
+          }}
+        >
+          <div className="confirm-box" role="alertdialog" aria-modal="true" aria-label={tr("删除会话")}>
+            <div className="confirm-title">
+              {pendingDelete.length > 1
+                ? tr("删除 {n} 个归档会话？", { n: pendingDelete.length })
+                : tr("删除这个归档会话？")}
+            </div>
+            <div className="confirm-desc">
+              {pendingDelete.length === 1
+                ? tr("「{name}」的会话文件将被永久删除，无法恢复。", { name: pendingDelete[0].name })
+                : tr("{n} 个会话文件将被永久删除，无法恢复。", { n: pendingDelete.length })}
+            </div>
+            <div className="confirm-actions">
+              <button type="button" className="confirm-btn" onClick={() => setPendingDelete(null)}>
+                {tr("取消")}
+              </button>
+              <button
+                type="button"
+                className="confirm-btn danger"
+                onClick={() => {
+                  const list = pendingDelete;
+                  setPendingDelete(null);
+                  onDeleteSessions(list);
+                }}
+              >
+                {tr("删除")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {onOpenSettings && (
+        <div className="sb-foot">
+          <button
+            type="button"
+            className="sb-settings"
+            title={tr("设置 (⌘,)")}
+            onClick={onOpenSettings}
+          >
+            <SettingsIcon size={15} />
+            <span>{tr("设置")}</span>
+          </button>
         </div>
       )}
     </aside>

@@ -1,6 +1,13 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { rpcAvailableModels, rpcSetModel, type ModelInfo } from "../api";
-import { SparkleIcon } from "./Icons";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import {
+  fetchDisabledModels,
+  MODELS_DISABLED_CHANGED_EVENT,
+  rpcAvailableModels,
+  rpcSetModel,
+  type ModelInfo,
+} from "../api";
+import { CheckIcon, SparkleIcon } from "./Icons";
+import { useT } from "../i18n";
 
 const STORAGE_KEY = "pi-station:models";
 
@@ -34,12 +41,15 @@ interface ModelMenuProps {
 
 /** 输入框下方左下角的模型选择器：向上弹出，只显示当前模型的短名 */
 export function ModelMenu({ cwd, sessionFile, label, onPicked }: ModelMenuProps) {
+  const tr = useT();
   const [open, setOpen] = useState(false);
   const [models, setModels] = useState<ModelInfo[] | null>(() => readCachedModels());
+  const [disabled, setDisabled] = useState<Set<string>>(() => new Set());
   const [filter, setFilter] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
 
   // 首次使用（还没有本地缓存）时后台拉一次模型列表，保证一开始就显示可读名称
   useEffect(() => {
@@ -57,15 +67,50 @@ export function ModelMenu({ cwd, sessionFile, label, onPicked }: ModelMenuProps)
     };
   }, [models, cwd, sessionFile]);
 
+  // 挂载时拉取关闭列表，并监听设置页开关变更；本地缓存同步剔除已关闭模型，避免下次打开闪现
+  useEffect(() => {
+    let alive = true;
+    const refresh = () => {
+      fetchDisabledModels()
+        .then((list) => {
+          if (!alive) return;
+          const next = new Set(list);
+          setDisabled(next);
+          setModels((prev) => {
+            if (!prev) return prev;
+            const filteredList = prev.filter((m) => !next.has(`${m.provider}/${m.id}`));
+            saveCachedModels(filteredList);
+            return filteredList;
+          });
+        })
+        .catch(() => {});
+    };
+    refresh();
+    window.addEventListener(MODELS_DISABLED_CHANGED_EVENT, refresh);
+    return () => {
+      alive = false;
+      window.removeEventListener(MODELS_DISABLED_CHANGED_EVENT, refresh);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    inputRef.current?.focus();
+  }, [open]);
+
   useEffect(() => {
     if (!open) return;
     let alive = true;
-    rpcAvailableModels(cwd, sessionFile)
-      .then((list) => {
-        if (!alive || list.length === 0) return;
-        setModels(list);
+    Promise.all([fetchDisabledModels().catch(() => null), rpcAvailableModels(cwd, sessionFile)])
+      .then(([disabledList, list]) => {
+        if (!alive) return;
+        const off = disabledList ? new Set(disabledList) : disabled;
+        if (disabledList) setDisabled(off);
+        const visible = list.filter((m) => !off.has(`${m.provider}/${m.id}`));
+        if (visible.length === 0) return;
+        setModels(visible);
         setError(null);
-        saveCachedModels(list);
+        saveCachedModels(visible);
       })
       .catch((e: unknown) => {
         if (alive) setError(String(e));
@@ -87,10 +132,12 @@ export function ModelMenu({ cwd, sessionFile, label, onPicked }: ModelMenuProps)
 
   const filtered = useMemo(() => {
     const kw = filter.trim().toLowerCase();
-    const list = models ?? [];
-    if (!kw) return list;
-    return list.filter((m) => `${m.name ?? ""} ${m.id} ${m.provider}`.toLowerCase().includes(kw));
-  }, [models, filter]);
+    const list = (models ?? []).filter((m) => !disabled.has(`${m.provider}/${m.id}`));
+    const matched = kw
+      ? list.filter((m) => `${m.name ?? ""} ${m.id} ${m.provider}`.toLowerCase().includes(kw))
+      : list;
+    return [...matched].sort((a, b) => a.provider.localeCompare(b.provider));
+  }, [models, filter, disabled]);
 
   // 当前模型名：优先取列表里的可读 name；没有列表时显示完整 provider/modelId，避免丢掉供应商
   const shortLabel = useMemo(() => {
@@ -119,39 +166,50 @@ export function ModelMenu({ cwd, sessionFile, label, onPicked }: ModelMenuProps)
   return (
     <div className="hint-menu" ref={wrapRef}>
       <button
+        type="button"
         className="hint-btn with-icon"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
-        title={label ? `当前模型：${label}` : "切换模型"}
+        title={label ? tr("当前模型：{label}", { label }) : tr("切换模型")}
         disabled={!label}
       >
         <SparkleIcon />
-        <span className="hint-btn-text">{shortLabel || "模型"}</span>
+        <span className="hint-btn-text">{shortLabel || tr("模型")}</span>
       </button>
       {open && (
-        <div className="hint-pop model-pop">
+        <div className="hint-pop model-pop model-menu-pop">
           <input
+            ref={inputRef}
             className="model-filter"
-            autoFocus
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
-            placeholder="搜索模型…"
+            placeholder={tr("搜索模型…")}
           />
           <div className="model-list">
-            {!models && !error && <div className="model-empty">加载中…</div>}
+            {!models && !error && <div className="model-empty">{tr("加载中…")}</div>}
             {error && <div className="model-empty">{error}</div>}
-            {filtered.map((m) => (
-              <button
-                key={`${m.provider}:${m.id}`}
-                className={`model-item ${isActive(m) ? "on" : ""}`}
-                disabled={busy}
-                onClick={() => void pick(m)}
-              >
-                <span className="model-name">{m.name || m.id}</span>
-                <span className="model-id">{m.provider}/{m.id}</span>
-              </button>
+            {filtered.map((m, i) => (
+              <Fragment key={`${m.provider}:${m.id}`}>
+                {(i === 0 || filtered[i - 1].provider !== m.provider) && (
+                  <div className="model-menu-group">
+                    <span>{m.provider}</span>
+                    <span>{filtered.filter((x) => x.provider === m.provider).length}</span>
+                  </div>
+                )}
+                <button
+                  type="button"
+                  className={`model-item ${isActive(m) ? "on" : ""}`}
+                  disabled={busy}
+                  title={`${m.name || m.id} · ${m.provider}/${m.id}`}
+                  onClick={() => void pick(m)}
+                >
+                  <span className="model-name">{m.name || m.id}</span>
+                  <span className="model-id">{m.provider}/{m.id}</span>
+                  {isActive(m) && <CheckIcon size={13} className="model-check" />}
+                </button>
+              </Fragment>
             ))}
-            {models && filtered.length === 0 && <div className="model-empty">没有匹配的模型</div>}
+            {models && filtered.length === 0 && <div className="model-empty">{tr("没有匹配的模型")}</div>}
           </div>
         </div>
       )}

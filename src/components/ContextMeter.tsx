@@ -1,5 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { rpcLive, rpcSessionStats, type ModelInfo, type SessionStats } from "../api";
+import {
+  rpcLive,
+  rpcSessionStats,
+  rpcSetAutoCompaction,
+  rpcSetAutoRetry,
+  rpcState,
+  type ModelInfo,
+  type SessionStats,
+} from "../api";
+import {
+  CompressIcon,
+  GaugeIcon,
+  RefreshIcon,
+} from "./Icons";
+import { useT } from "../i18n";
 
 interface ContextMeterProps {
   cwd: string;
@@ -14,7 +28,7 @@ interface ContextMeterProps {
   refreshKey?: number;
   running?: boolean;
   compacting?: boolean;
-  onCompact?: () => void | Promise<void>;
+  onCompact?: (instructions?: string) => void | Promise<void>;
 }
 
 const MODELS_CACHE_KEY = "pi-station:models";
@@ -50,17 +64,26 @@ export function ContextMeter({
   compacting = false,
   onCompact,
 }: ContextMeterProps) {
+  const tr = useT();
   const [open, setOpen] = useState(false);
   const [stats, setStats] = useState<SessionStats | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [instructions, setInstructions] = useState("");
+  const [autoCompaction, setAutoCompaction] = useState<boolean | null>(null);
+  const [autoRetry, setAutoRetry] = useState<boolean | null>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
 
   async function load() {
     setLoading(true);
     try {
-      const data = await rpcSessionStats(cwd, sessionFile);
+      const [data, st] = await Promise.all([
+        rpcSessionStats(cwd, sessionFile),
+        rpcState(cwd, sessionFile).catch(() => null),
+      ]);
       setStats(data);
+      if (st && typeof st.autoCompactionEnabled === "boolean") setAutoCompaction(st.autoCompactionEnabled);
+      if (st && typeof st.autoRetryEnabled === "boolean") setAutoRetry(st.autoRetryEnabled);
       setError(null);
     } catch (e: unknown) {
       setError(String(e));
@@ -69,10 +92,37 @@ export function ContextMeter({
     }
   }
 
+  async function toggleAutoCompaction() {
+    if (autoCompaction === null) return;
+    const next = !autoCompaction;
+    setAutoCompaction(next);
+    try {
+      await rpcSetAutoCompaction(cwd, sessionFile, next);
+    } catch (e: unknown) {
+      setAutoCompaction(!next);
+      setError(String(e));
+    }
+  }
+
+  async function toggleAutoRetry() {
+    if (autoRetry === null) return;
+    const next = !autoRetry;
+    setAutoRetry(next);
+    try {
+      await rpcSetAutoRetry(cwd, sessionFile, next);
+    } catch (e: unknown) {
+      setAutoRetry(!next);
+      setError(String(e));
+    }
+  }
+
   // 切换会话时清掉上个会话的 RPC 统计（随后自动回退到本地解析的 initialTokens）
   useEffect(() => {
     setStats(null);
     setError(null);
+    setInstructions("");
+    setAutoCompaction(null);
+    setAutoRetry(null);
   }, [cwd, sessionFile]);
 
   // 卡片打开时，轮次结束后顺手刷新精确值
@@ -133,38 +183,51 @@ export function ContextMeter({
     tokens != null && contextWindow
       ? Math.round((tokens / contextWindow) * 100)
       : null;
-  const label = percent != null ? `上下文 ${percent}%` : "上下文";
+  const label = percent != null ? tr("上下文 {percent}%", { percent }) : tr("上下文");
 
   return (
     <div className="hint-menu" ref={wrapRef}>
       <button
-        className="hint-btn"
+        type="button"
+        className="hint-btn with-icon"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
-        title="上下文窗口占用与会话统计"
+        title={tr("上下文窗口占用与会话统计")}
       >
+        <GaugeIcon size={13} />
         {label}
       </button>
       {open && (
         <div className="hint-pop ctx-pop">
           <div className="ctx-head">
-            <span>上下文窗口</span>
+            <span>{tr("上下文窗口")}</span>
             <span className="ctx-head-btns">
               {onCompact && (
                 <button
-                  className="ctx-refresh"
+                  type="button"
+                  className="ctx-refresh with-icon"
                   disabled={compacting || loading || running}
-                  title="压缩历史为摘要，释放上下文窗口"
-                  onClick={() => void onCompact()}
+                  title={tr("压缩历史为摘要，释放上下文窗口")}
+                  onClick={() => void onCompact(instructions.trim() || undefined)}
                 >
-                  {compacting ? "压缩中…" : "压缩"}
+                  <CompressIcon size={12} />
+                  {compacting ? tr("压缩中…") : tr("压缩")}
                 </button>
               )}
-              <button className="ctx-refresh" onClick={() => void load()} disabled={loading || running || compacting}>
-                {loading ? "…" : "刷新"}
+              <button type="button" className="ctx-refresh with-icon" onClick={() => void load()} disabled={loading || running || compacting}>
+                <RefreshIcon size={12} />
+                {loading ? "…" : tr("刷新")}
               </button>
             </span>
           </div>
+          {onCompact && (
+            <input
+              className="ctx-input"
+              value={instructions}
+              onChange={(e) => setInstructions(e.target.value)}
+              placeholder={tr("压缩关注点（可选，如：保留代码改动）")}
+            />
+          )}
           <div className="ctx-bar">
             <div
               className={`ctx-bar-fill ${percent != null && percent >= 80 ? "warn" : ""}`}
@@ -173,21 +236,39 @@ export function ContextMeter({
           </div>
           <div className="ctx-nums">
             {tokens != null && contextWindow
-              ? `${fmtTokens(tokens)} / ${fmtTokens(contextWindow)}（${percent ?? "—"}%）`
+              ? tr("{used} / {total}（{percent}%）", { used: fmtTokens(tokens), total: fmtTokens(contextWindow), percent: percent ?? "—" })
               : contextWindow
-                ? `上限 ${fmtTokens(contextWindow)}`
-                : "暂不可用"}
+                ? tr("上限 {total}", { total: fmtTokens(contextWindow) })
+                : tr("暂不可用")}
           </div>
           {stats && (
             <div className="ctx-grid">
-              <span>输入</span><span>{fmtTokens(stats.tokens?.input)}</span>
-              <span>输出</span><span>{fmtTokens(stats.tokens?.output)}</span>
-              <span>缓存读取</span><span>{fmtTokens(stats.tokens?.cacheRead)}</span>
-              <span>费用</span><span>${(stats.cost ?? 0).toFixed(4)}</span>
-              <span>消息</span><span>{stats.totalMessages ?? 0}</span>
-              <span>工具调用</span><span>{stats.toolCalls ?? 0}</span>
+              <span>{tr("输入")}</span><span>{fmtTokens(stats.tokens?.input)}</span>
+              <span>{tr("输出")}</span><span>{fmtTokens(stats.tokens?.output)}</span>
+              <span>{tr("缓存读取")}</span><span>{fmtTokens(stats.tokens?.cacheRead)}</span>
+              <span>{tr("费用")}</span><span>${(stats.cost ?? 0).toFixed(4)}</span>
+              <span>{tr("消息")}</span><span>{stats.totalMessages ?? 0}</span>
+              <span>{tr("工具调用")}</span><span>{stats.toolCalls ?? 0}</span>
             </div>
           )}
+          <div className="ctx-toggles">
+            <button
+              className="ctx-toggle"
+              disabled={autoCompaction === null}
+              onClick={() => void toggleAutoCompaction()}
+              title={tr("上下文接近上限时由 pi 自动压缩")}
+            >
+              {tr("自动压缩：{state}", { state: autoCompaction === null ? "—" : autoCompaction ? tr("开") : tr("关") })}
+            </button>
+            <button
+              className="ctx-toggle"
+              disabled={autoRetry === null}
+              onClick={() => void toggleAutoRetry()}
+              title={tr("模型请求失败时由 pi 自动重试")}
+            >
+              {tr("自动重试：{state}", { state: autoRetry === null ? "—" : autoRetry ? tr("开") : tr("关") })}
+            </button>
+          </div>
           {error && <div className="model-empty">{error}</div>}
         </div>
       )}

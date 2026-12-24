@@ -9,11 +9,15 @@ export interface SessionSummary {
   messageCount: number;
   mtime: number;
   running?: boolean;
+  /** 扩展正在等待用户回答确认/选择/输入 */
+  needsInput?: boolean;
   archived?: boolean;
   contextTokens?: number | null;
   contextWindow?: number | null;
   /** 草稿新会话选择的目标分支（空表示保持当前分支） */
   branch?: string;
+  /** 本会话中通过 edit / write 工具编辑修改过的文件（相对 cwd 或绝对路径） */
+  editedFiles?: string[];
 }
 
 export interface RawEntry {
@@ -21,6 +25,16 @@ export interface RawEntry {
   type: string;
   timestamp?: string;
   message?: RawMessage;
+  summary?: string;
+  tokensBefore?: number;
+  firstKeptEntryId?: string;
+  fromId?: string;
+  content?: string | RawBlock[];
+  display?: boolean;
+  customType?: string;
+  targetId?: string;
+  replacement?: unknown;
+  label?: string;
 }
 
 export interface RawBlock {
@@ -30,6 +44,9 @@ export interface RawBlock {
   name?: string;
   id?: string;
   arguments?: Record<string, unknown>;
+  /** 图片块的读取地址（由服务端生成，不携带 base64） */
+  src?: string;
+  mimeType?: string;
 }
 
 export interface RawMessage {
@@ -47,12 +64,19 @@ export type ToolStatus = "ok" | "run" | "err";
 
 export interface ToolPart {
   kind: "tool";
+  /** toolCallId：用于实时事件（tool_execution_update）与持久化工具卡对应 */
+  id?: string;
   name: string;
   arg: string;
   status: ToolStatus;
   statusText: string;
   open?: boolean;
   body?: string;
+  images?: string[];
+  /** edit 工具的替换内容，用于渲染 diff */
+  edit?: { path: string; edits: { oldText: string; newText: string }[] };
+  /** write 工具写入的完整内容，用于预览 */
+  write?: { path: string; content: string };
 }
 
 export interface TextPart {
@@ -60,19 +84,51 @@ export interface TextPart {
   text: string;
 }
 
+export interface ThinkingPart {
+  kind: "thinking";
+  text: string;
+}
+
 export interface UserMessage {
   kind: "user";
   text: string;
+  images?: string[];
   entryId?: string;
+  /** 稳定渲染 key（乐观消息用本地 id，历史消息用 entry id） */
+  key?: string;
+  /** 本地乐观消息：sending 表示请求尚未被 pi 接受，sent 表示已接受等待落盘 */
+  pending?: "sending" | "sent";
 }
 
 export interface AssistantMessage {
   kind: "assistant";
-  parts: (TextPart | ToolPart)[];
+  key?: string;
+  entryId?: string;
+  parts: (TextPart | ToolPart | ThinkingPart)[];
 }
 
-export type Message = UserMessage | AssistantMessage; 
+/** 会话里的分隔事件：上下文压缩、分支摘要、上下文编辑等 */
+export interface DividerMessage {
+  kind: "divider";
+  key?: string;
+  entryId?: string;
+  label: string;
+  detail?: string;
+  tone?: "info" | "warn";
+}
+
+export type Message = UserMessage | AssistantMessage | DividerMessage;
+
+export interface SessionBranch {
+  leafId: string;
+  name: string;
+  active: boolean;
+  entries: RawEntry[];
+}
 
 export interface SessionDetail extends SessionSummary {
   entries: RawEntry[];
+  branches?: SessionBranch[];
+  /** 目标条目 id -> pi 的 label 文本（由 pi 的 /label 写入） */
+  labels?: Record<string, string>;
 }

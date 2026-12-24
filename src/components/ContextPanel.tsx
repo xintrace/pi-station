@@ -1,13 +1,24 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type ComponentType, type CSSProperties } from "react";
 import { fsList, gitDiff, gitStatus, type FsEntry, type GitStatus } from "../api";
 import { FileViewer } from "./FileViewer";
+import { TerminalPane } from "./TerminalPane";
+import {
+  ArrowUpIcon,
+  ChevronRightIcon,
+  DiffIcon,
+  FileIcon,
+  FolderIcon,
+  TerminalIcon,
+  type IconProps,
+} from "./Icons";
+import { useT } from "../i18n";
 
 type TabId = "files" | "diff" | "terminal";
 
-const TABS: { id: TabId; label: string }[] = [
-  { id: "files", label: "文件" },
-  { id: "diff", label: "Diff" },
-  { id: "terminal", label: "终端" },
+const TABS: { id: TabId; label: string; icon: ComponentType<IconProps> }[] = [
+  { id: "files", label: "文件", icon: FolderIcon },
+  { id: "diff", label: "Diff", icon: DiffIcon },
+  { id: "terminal", label: "终端", icon: TerminalIcon },
 ];
 
 interface FileRowProps {
@@ -22,9 +33,13 @@ interface FileRowProps {
 function FileRow({ name, path, dir, tag, active, onOpen }: FileRowProps) {
   return (
     <button
+      type="button"
       className={`file-row ${active ? "active" : ""}`}
       onClick={() => onOpen(path)}
     >
+      <span className="file-icon">
+        {dir ? <FolderIcon size={13} /> : <FileIcon size={13} />}
+      </span>
       <span className="file-name">
         {dir ? `${name}/` : name}
       </span>
@@ -36,16 +51,83 @@ function FileRow({ name, path, dir, tag, active, onOpen }: FileRowProps) {
 interface ContextPanelProps {
   open: boolean;
   cwd: string | null;
+  /** 外部请求在右侧面板打开指定文件（如消息流末尾点击编辑过的文件） */
+  openRequest?: { path: string; cwd: string; tick: number } | null;
 }
 
-export function ContextPanel({ open, cwd }: ContextPanelProps) {
+const PANEL_WIDTH_KEY = "pi-station:panel-width";
+const PANEL_MIN_WIDTH = 220;
+const PANEL_MAX_WIDTH = 720;
+const PANEL_DEFAULT_WIDTH = 300;
+
+function clampPanelWidth(width: number) {
+  const max = Math.max(
+    PANEL_MIN_WIDTH,
+    Math.min(PANEL_MAX_WIDTH, window.innerWidth - 320),
+  );
+  return Math.min(max, Math.max(PANEL_MIN_WIDTH, Math.round(width)));
+}
+
+function diffLineClass(line: string): string {
+  if (line.startsWith("+")) return "add";
+  if (line.startsWith("-")) return "del";
+  return "ctx";
+}
+
+function readPanelWidth() {
+  try {
+    const n = Number(localStorage.getItem(PANEL_WIDTH_KEY));
+    if (Number.isFinite(n) && n >= PANEL_MIN_WIDTH && n <= PANEL_MAX_WIDTH) {
+      return clampPanelWidth(n);
+    }
+  } catch {
+    /* 本地存储不可用时忽略 */
+  }
+  return PANEL_DEFAULT_WIDTH;
+}
+
+export function ContextPanel({ open, cwd, openRequest = null }: ContextPanelProps) {
+  const tr = useT();
+  const [width, setWidth] = useState<number>(readPanelWidth);
   const [tab, setTab] = useState<TabId>("files");
+
+  // 窗口变窄时同步收缩，避免挤压主区
+  useEffect(() => {
+    const onResize = () => setWidth((w) => clampPanelWidth(w));
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
   const [dir, setDir] = useState("");
   const [entries, setEntries] = useState<FsEntry[] | null>(null);
   const [fsError, setFsError] = useState<string | null>(null);
   const [status, setStatus] = useState<GitStatus | null>(null);
   const [diff, setDiff] = useState<string | null>(null);
   const [diffPath, setDiffPath] = useState<string | null>(null);
+  /** FileViewer 的读取基准目录；null 表示跟随当前会话 cwd（打开 cwd 外的绝对路径文件时为 "/"） */
+  const [viewerCwd, setViewerCwd] = useState<string | null>(null);
+  const viewerRef = useRef<HTMLDivElement>(null);
+
+  // 切换会话时清掉外部文件的读取基准
+  useEffect(() => {
+    setViewerCwd(null);
+  }, [cwd]);
+
+  // 外部请求：切到文件页签并打开指定文件
+  useEffect(() => {
+    if (!openRequest) return;
+    setTab("files");
+    setDiffPath(openRequest.path);
+    setViewerCwd(openRequest.cwd);
+  }, [openRequest?.tick]);
+
+  // 打开文件后把查看器滚动到可见位置
+  useEffect(() => {
+    if (!openRequest) return;
+    const raf = requestAnimationFrame(() => {
+      viewerRef.current?.scrollIntoView({ block: "nearest" });
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [openRequest?.tick, diffPath]);
 
   // 目录内容
   useEffect(() => {
@@ -101,12 +183,50 @@ export function ContextPanel({ open, cwd }: ContextPanelProps) {
     };
   }, [cwd, tab, diffPath]);
 
+  function startResize(e: React.PointerEvent) {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = width;
+    let lastW = startW;
+    document.body.style.userSelect = "none";
+    document.body.style.cursor = "col-resize";
+    const onMove = (ev: PointerEvent) => {
+      // 面板贴在右侧，向左拖动时宽度增加
+      lastW = clampPanelWidth(startW + (startX - ev.clientX));
+      setWidth(lastW);
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      document.body.style.userSelect = "";
+      document.body.style.cursor = "";
+      try {
+        localStorage.setItem(PANEL_WIDTH_KEY, String(lastW));
+      } catch {
+        /* 本地存储不可用时忽略 */
+      }
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  }
+
+  function resetWidth() {
+    setWidth(PANEL_DEFAULT_WIDTH);
+    try {
+      localStorage.setItem(PANEL_WIDTH_KEY, String(PANEL_DEFAULT_WIDTH));
+    } catch {
+      /* 本地存储不可用时忽略 */
+    }
+  }
+
   function openRow(path: string, isDir: boolean) {
     if (isDir) {
       setDir(path);
       return;
     }
     setDiffPath(path);
+    setViewerCwd(null);
     if (tab === "diff") setDiff(null);
   }
 
@@ -115,31 +235,73 @@ export function ContextPanel({ open, cwd }: ContextPanelProps) {
   const currentDiffFile = diffPath ?? (changedFiles[0]?.[0] ?? null);
 
   return (
-    <aside className={`panel ${open ? "open" : ""}`} aria-label="上下文面板">
+    <aside
+      className={`panel ${open ? "open" : ""}`}
+      style={{ width: open ? width : 0, "--panel-w": `${width}px` } as CSSProperties}
+      aria-label={tr("上下文面板")}
+      aria-hidden={!open}
+      inert={!open}
+    >
+      <hr
+        className="panel-resizer"
+        aria-orientation="vertical"
+        aria-label={tr("调整右侧边栏宽度")}
+        onPointerDown={startResize}
+        onDoubleClick={resetWidth}
+        title={tr("拖拽调整宽度，双击复位")}
+      />
       <div className="tabs">
-        {TABS.map((t) => (
-          <button
-            key={t.id}
-            className={`tab ${tab === t.id ? "active" : ""}`}
-            onClick={() => setTab(t.id)}
-          >
-            {t.label}
-            {t.id === "diff" && changedFiles.length > 0 && (
-              <span className="tab-count">{changedFiles.length}</span>
-            )}
-          </button>
-        ))}
+        {TABS.map((t) => {
+          const TabIcon = t.icon;
+          return (
+            <button
+              type="button"
+              key={t.id}
+              className={`tab ${tab === t.id ? "active" : ""}`}
+              onClick={() => setTab(t.id)}
+            >
+              <TabIcon size={13} />
+              {tr(t.label)}
+              {t.id === "diff" && changedFiles.length > 0 && (
+                <span className="tab-count">{changedFiles.length}</span>
+              )}
+            </button>
+          );
+        })}
       </div>
       <div className="panel-body">
-        {tab === "files" && (
+        {tab === "files" && diffPath && cwd && (
+          <div className="pane active pane-viewer">
+            <div className="viewer-nav">
+              <button
+                type="button"
+                className="viewer-back"
+                onClick={() => {
+                  setDiffPath(null);
+                  setDiff(null);
+                }}
+                title={tr("返回文件列表")}
+              >
+                <ChevronRightIcon size={12} />
+                {tr("文件列表")}
+              </button>
+              <span className="viewer-nav-dir" title={dir || "/"}>{dir || "/"}</span>
+            </div>
+            <div ref={viewerRef} className="viewer-host">
+              <FileViewer cwd={viewerCwd ?? cwd} path={diffPath} />
+            </div>
+          </div>
+        )}
+
+        {tab === "files" && !diffPath && (
           <div className="pane active">
-            {!cwd && <div className="empty">未选择会话</div>}
+            {!cwd && <div className="empty">{tr("未选择会话")}</div>}
             {cwd && (
               <>
                 <div className="path-bar">
                   {dir ? (
-                    <button className="path-up" onClick={() => setDir(parentDir)} aria-label="上一级">
-                      ↑
+                    <button type="button" className="path-up" onClick={() => setDir(parentDir)} aria-label={tr("上一级")}>
+                      <ArrowUpIcon size={12} />
                     </button>
                   ) : (
                     <span className="path-root">/</span>
@@ -159,8 +321,7 @@ export function ContextPanel({ open, cwd }: ContextPanelProps) {
                       onOpen={(p) => openRow(p, e.dir)}
                     />
                   ))}
-                {entries && entries.length === 0 && <div className="empty">空目录</div>}
-                {diffPath && <FileViewer cwd={cwd} path={diffPath} />}
+                {entries && entries.length === 0 && <div className="empty">{tr("空目录")}</div>}
               </>
             )}
           </div>
@@ -168,15 +329,16 @@ export function ContextPanel({ open, cwd }: ContextPanelProps) {
 
         {tab === "diff" && (
           <div className="pane active">
-            {!cwd && <div className="empty">未选择会话</div>}
+            {!cwd && <div className="empty">{tr("未选择会话")}</div>}
             {cwd && changedFiles.length === 0 && (
-              <div className="empty">工作区干净{status?.branch ? `（${status.branch}）` : ""}</div>
+              <div className="empty">{tr("工作区干净{branch}", { branch: status?.branch ? tr("（{branch}）", { branch: status.branch }) : "" })}</div>
             )}
             {cwd && changedFiles.length > 0 && (
               <>
                 <div className="change-list">
                   {changedFiles.map(([p, code]) => (
                     <button
+                      type="button"
                       key={p}
                       className={`change-row ${diffPath === p ? "active" : ""}`}
                       onClick={() => {
@@ -193,36 +355,22 @@ export function ContextPanel({ open, cwd }: ContextPanelProps) {
                   <span>{currentDiffFile}</span>
                 </div>
                 <div className="diff-view">
-                  {diff === null ? (
-                    <div className="empty">加载中…</div>
-                  ) : diff.trim() === "" ? (
-                    <div className="empty">无差异</div>
-                  ) : (
+                  {diff === null && <div className="empty">{tr("加载中…")}</div>}
+                  {diff !== null && diff.trim() === "" && <div className="empty">{tr("无差异")}</div>}
+                  {diff !== null &&
+                    diff.trim() !== "" &&
                     diff.split("\n").map((line, i) => (
-                      <div
-                        key={i}
-                        className={`diff-line ${
-                          line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : "ctx"
-                        }`}
-                      >
+                      <div key={i} className={`diff-line ${diffLineClass(line)}`}>
                         {line}
                       </div>
-                    ))
-                  )}
+                    ))}
                 </div>
               </>
             )}
           </div>
         )}
 
-        {tab === "terminal" && (
-          <div className="pane active">
-            <div className="empty">
-              <div className="code">{cwd ?? "未选择会话"}</div>
-              <div>终端连接后在此显示</div>
-            </div>
-          </div>
-        )}
+        <TerminalPane cwd={cwd} active={tab === "terminal"} />
       </div>
     </aside>
   );

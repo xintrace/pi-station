@@ -1,5 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { rpcCommands, type CommandInfo } from "../api";
+import { fsProjectFiles, rpcCommands, type CommandInfo } from "../api";
+import {
+  ArrowDownIcon,
+  ArrowUpIcon,
+  CloseIcon,
+  FileIcon,
+  PaperclipIcon,
+  StopIcon,
+  TerminalIcon,
+  TrashIcon,
+} from "./Icons";
+import { useT } from "../i18n";
 
 export interface AttachedImage {
   id: string;
@@ -7,6 +18,20 @@ export interface AttachedImage {
   dataUrl: string;
   base64: string;
   mimeType: string;
+}
+
+export interface AttachedFile {
+  id: string;
+  name: string;
+  size: number;
+  file: File;
+}
+
+export function formatFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return "";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 interface SuggestionItem {
@@ -28,6 +53,26 @@ export interface QueueItem {
   kind: "steer" | "followUp";
 }
 
+export type QueueMode = "steer" | "followUp";
+
+interface Mention {
+  start: number;
+  end: number;
+  query: string;
+}
+
+/** 从光标位置向前扫描当前 token；只有当 token 以 @ 开头且不含其它 @ 时视为文件引用输入 */
+function findAtMention(text: string, caret: number): Mention | null {
+  let start = caret;
+  while (start > 0 && !/\s/.test(text[start - 1]!)) start -= 1;
+  const head = text.slice(start, caret);
+  if (!head.startsWith("@") || head.indexOf("@", 1) >= 0) return null;
+  let end = caret;
+  while (end < text.length && !/\s/.test(text[end]!)) end += 1;
+  if (text.slice(caret, end).includes("@")) return null;
+  return { start, end, query: head.slice(1) };
+}
+
 interface ComposerProps {
   /** 受控输入（App 需要把排队文本回填到输入框） */
   value: string;
@@ -42,14 +87,28 @@ interface ComposerProps {
   /** 提示文字右侧的补充控件（如上下文用量） */
   meta?: React.ReactNode;
   queue?: QueueItem[];
+  /** 运行中发送消息的排队方式：steer=下一轮前插入；followUp=等本轮结束后执行 */
+  queueMode?: QueueMode;
+  onToggleQueueMode?: () => void;
   /** 加载斜杠命令补全（提供 cwd/sessionFile 时启用） */
   commandsSource?: { cwd: string; sessionFile: string } | null;
   /** 紧贴输入框上方的插槽（如新会话的目录/分支按钮） */
   above?: React.ReactNode;
+  /** 状态指示器等放入底部 hint 行的小控件 */
+  status?: React.ReactNode;
   images?: AttachedImage[];
   onAddImageFiles?: (files: File[]) => void;
   onRemoveImage?: (id: string) => void;
+  files?: AttachedFile[];
+  onAddFiles?: (files: File[]) => void;
+  onRemoveFile?: (id: string) => void;
   focusSignal?: number;
+  /** 是否新会话（尚无消息）：用于区分 placeholder 文案 */
+  isNew?: boolean;
+  /** disabled 时输入框的提示文案（如历史分支只读提示） */
+  disabledPlaceholder?: string;
+  /** 项目目录：提供时启用输入框 @ 引用项目文件补全 */
+  cwd?: string | null;
 }
 
 export function Composer({
@@ -63,17 +122,34 @@ export function Composer({
   controls = null,
   meta = null,
   queue = [],
+  queueMode = "steer",
+  onToggleQueueMode,
   commandsSource = null,
   above = null,
+  status = null,
   images = [],
   onAddImageFiles,
   onRemoveImage,
+  files = [],
+  onAddFiles,
+  onRemoveFile,
   focusSignal = 0,
+  isNew = false,
+  disabledPlaceholder,
+  cwd = null,
 }: ComposerProps) {
+  const tr = useT();
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [dragOver, setDragOver] = useState(false);
   const [commands, setCommands] = useState<CommandInfo[] | null>(null);
   const [cmdIndex, setCmdIndex] = useState(0);
   const [cmdDismissed, setCmdDismissed] = useState(false);
+  const [mention, setMention] = useState<Mention | null>(null);
+  const [fileSugs, setFileSugs] = useState<string[]>([]);
+  const [fileIndex, setFileIndex] = useState(0);
+  const [fileDismissed, setFileDismissed] = useState(false);
+  const pendingCaretRef = useRef<number | null>(null);
   const sourceKey = commandsSource ? `${commandsSource.cwd}\n${commandsSource.sessionFile}` : "";
 
   useEffect(() => {
@@ -104,6 +180,54 @@ export function Composer({
 
   const slashMatch = /^\/([^\s]*)$/.exec(value);
   const slashQuery = slashMatch ? slashMatch[1]!.toLowerCase() : null;
+  const isBash = value.startsWith("!");
+  const mentionQuery = mention?.query ?? null;
+  const hasMention = mention !== null;
+  const fileMenuOpen =
+    Boolean(cwd) && hasMention && !fileDismissed && fileSugs.length > 0 && slashQuery === null && !isBash;
+
+  // 项目文件补全：光标停在 @query 时防抖拉取当前 cwd 的匹配文件
+  useEffect(() => {
+    if (!cwd || !hasMention || fileDismissed || isBash || slashQuery !== null) {
+      setFileSugs([]);
+      return;
+    }
+    let alive = true;
+    const timer = setTimeout(() => {
+      fsProjectFiles(cwd, mentionQuery ?? "")
+        .then((list) => {
+          if (!alive) return;
+          setFileSugs(list);
+          setFileIndex((i) => (i < list.length ? i : 0));
+        })
+        .catch(() => {
+          if (alive) setFileSugs([]);
+        });
+    }, 120);
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [cwd, hasMention, mentionQuery, fileDismissed, isBash, slashQuery]);
+
+  useEffect(() => {
+    setFileIndex(0);
+  }, [mentionQuery]);
+
+  // 选中 @ 文件后把光标恢复到插入位置末尾
+  useEffect(() => {
+    if (pendingCaretRef.current === null) return;
+    const pos = pendingCaretRef.current;
+    pendingCaretRef.current = null;
+    const el = inputRef.current;
+    if (!el) return;
+    el.focus();
+    try {
+      el.setSelectionRange(pos, pos);
+    } catch {
+      // 忽略不支持 setSelectionRange 的环境
+    }
+  }, [value]);
   const suggestions: SuggestionItem[] = useMemo(() => {
     if (slashQuery === null) return [];
     const builtins = BUILTIN_COMMANDS.filter((c) => c.name.includes(slashQuery));
@@ -131,60 +255,114 @@ export function Composer({
     inputRef.current?.focus();
   }
 
+  function updateMention(nextValue: string, caret: number) {
+    if (!cwd || nextValue.startsWith("!") || /^\/[^\s]*$/.test(nextValue)) {
+      setMention(null);
+      return;
+    }
+    setMention(findAtMention(nextValue, caret));
+  }
+
+  function applyFileSuggestion(path: string) {
+    if (!mention) return;
+    const before = value.slice(0, mention.start);
+    const after = value.slice(mention.end);
+    const insert = `@${path} `;
+    pendingCaretRef.current = before.length + insert.length;
+    onChange(before + insert + after);
+    setMention(null);
+    setFileSugs([]);
+    setFileDismissed(false);
+    setFileIndex(0);
+  }
+
+  function addPickedFiles(list: File[] | FileList | null) {
+    if (!list || disabled) return;
+    const all = Array.from(list);
+    if (all.length === 0) return;
+    const imgs = all.filter((f) => f.type.startsWith("image/"));
+    const others = all.filter((f) => !f.type.startsWith("image/"));
+    if (imgs.length > 0) onAddImageFiles?.(imgs);
+    if (others.length > 0) onAddFiles?.(others);
+  }
+
   async function submit() {
     if (disabled) return;
     const text = value.trim();
-    if (!text && images.length === 0) return;
+    if (!text && images.length === 0 && files.length === 0) return;
+    // 点击发送按钮后保持输入框焦点，方便连续输入下一条
+    inputRef.current?.focus();
     await onSend(text);
   }
 
-  const placeholder = running
-    ? "正在运行，⌘Enter 排队发送…"
-    : value.startsWith("!")
-      ? "输入要执行的 shell 命令（Enter/⌘Enter 执行，结果写入会话）"
-      : "继续追问，可粘贴图片；/ 命令、! 执行 shell";
+  let placeholder: string;
+  if (disabled && disabledPlaceholder) placeholder = disabledPlaceholder;
+  else if (running) placeholder = tr("正在运行，⌘Enter 排队发送…");
+  else if (value.startsWith("!")) placeholder = tr("输入要执行的 shell 命令（Enter/⌘Enter 执行，结果写入会话）");
+  else if (isNew) placeholder = tr("输入消息或任务；可粘贴图片、上传文件、@ 引用文件、/ 命令、! 执行 shell");
+  else placeholder = tr("继续追问；可粘贴图片、上传文件、@ 引用文件、/ 命令、! 执行 shell");
 
   return (
     <div className="composer-wrap">
       {above}
       {queue.length > 0 && (
-        <div className="queue" aria-label="排队的消息">
+        <div className="queue" role="group" aria-label={tr("排队的消息")}>
           <div className="queue-head">
-            <span>排队 {queue.length} 条</span>
+            <span>{tr("排队 {n} 条", { n: queue.length })}</span>
             {onClearQueue && (
-              <button className="queue-clear" onClick={() => void onClearQueue()}>
-                清空
+              <button type="button" className="queue-clear" onClick={() => void onClearQueue()}>
+                <TrashIcon size={11} />
+                {tr("清空")}
               </button>
             )}
           </div>
           {queue.map((q, i) => (
             <div key={i} className="queue-item">
-              <span className="queue-kind">{q.kind === "steer" ? "steer" : "后续"}</span>
+              <span className="queue-kind">{q.kind === "steer" ? "steer" : tr("后续")}</span>
               <span className="queue-text">{q.text}</span>
             </div>
           ))}
         </div>
       )}
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        className="file-input"
+        onChange={(e) => {
+          addPickedFiles(e.target.files);
+          e.target.value = "";
+        }}
+      />
       <div
-        className="composer"
+        className={`composer ${dragOver ? "drag-over" : ""}`}
+        role="group"
+        aria-label={tr("消息输入区")}
         onDragOver={(e) => {
+          if (disabled) return;
           if (e.dataTransfer.types.includes("Files")) {
             e.preventDefault();
             e.dataTransfer.dropEffect = "copy";
+            setDragOver(true);
           }
         }}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragOver(false);
+        }}
         onDrop={(e) => {
-          const files = Array.from(e.dataTransfer.files).filter((f) => f.type.startsWith("image/"));
-          if (files.length > 0) {
+          setDragOver(false);
+          const dropped = Array.from(e.dataTransfer.files);
+          if (dropped.length > 0) {
             e.preventDefault();
-            onAddImageFiles?.(files);
+            addPickedFiles(dropped);
           }
         }}
       >
         {menuOpen && (
-          <div className="slash-pop" role="listbox" aria-label="命令补全">
+          <div className="slash-pop" role="listbox" aria-label={tr("命令补全")}>
             {suggestions.map((c, i) => (
               <button
+                type="button"
                 key={c.name}
                 className={`slash-item ${i === cmdIndex ? "on" : ""}`}
                 role="option"
@@ -194,9 +372,33 @@ export function Composer({
                 onClick={() => applySuggestion(c.name)}
               >
                 <span className="slash-name">/{c.name}</span>
-                {c.description && <span className="slash-desc">{c.description}</span>}
+                {c.description && <span className="slash-desc">{tr(c.description)}</span>}
               </button>
             ))}
+          </div>
+        )}
+        {fileMenuOpen && (
+          <div className="slash-pop file-pop" role="listbox" aria-label={tr("文件补全")}>
+            {fileSugs.map((p, i) => {
+              const slash = p.lastIndexOf("/");
+              const base = slash >= 0 ? p.slice(slash + 1) : p;
+              const dir = slash >= 0 ? p.slice(0, slash + 1) : "";
+              return (
+                <button
+                  type="button"
+                  key={p}
+                  className={`slash-item ${i === fileIndex ? "on" : ""}`}
+                  role="option"
+                  aria-selected={i === fileIndex}
+                  onMouseEnter={() => setFileIndex(i)}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => applyFileSuggestion(p)}
+                >
+                  <span className="slash-name"><FileIcon size={12} />{base}</span>
+                  {dir && <span className="slash-desc">{dir}</span>}
+                </button>
+              );
+            })}
           </div>
         )}
         <div className="composer-input-col">
@@ -204,14 +406,35 @@ export function Composer({
             <div className="image-strip">
               {images.map((img) => (
                 <div key={img.id} className="thumb-item">
-                  <img src={img.dataUrl} alt={img.name || "截图"} />
+                  <img src={img.dataUrl} alt={img.name || tr("截图")} />
                   <button
+                    type="button"
                     className="thumb-remove"
-                    aria-label="移除图片"
-                    title="移除"
+                    aria-label={tr("移除图片")}
+                    title={tr("移除")}
                     onClick={() => onRemoveImage?.(img.id)}
                   >
-                    ×
+                    <CloseIcon size={10} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+          {files.length > 0 && (
+            <div className="file-strip" aria-label={tr("待上传文件")}>
+              {files.map((f) => (
+                <div key={f.id} className="file-chip" title={f.name}>
+                  <FileIcon size={12} className="file-chip-icon" />
+                  <span className="file-chip-name">{f.name}</span>
+                  <span className="file-chip-size">{formatFileSize(f.size)}</span>
+                  <button
+                    type="button"
+                    className="file-chip-remove"
+                    aria-label={tr("移除文件")}
+                    title={tr("移除")}
+                    onClick={() => onRemoveFile?.(f.id)}
+                  >
+                    <CloseIcon size={10} />
                   </button>
                 </div>
               ))}
@@ -221,21 +444,32 @@ export function Composer({
             ref={inputRef}
             rows={1}
             value={value}
+            readOnly={disabled}
             placeholder={placeholder}
             onPaste={(e) => {
               const items = Array.from(e.clipboardData?.items ?? []);
-              const imageFiles = items
-                .filter((it) => it.kind === "file" && it.type.startsWith("image/"))
+              const pasted = items
+                .filter((it) => it.kind === "file")
                 .map((it) => it.getAsFile())
                 .filter((f): f is File => Boolean(f));
-              if (imageFiles.length > 0) {
+              if (pasted.length > 0) {
                 e.preventDefault();
-                onAddImageFiles?.(imageFiles);
+                addPickedFiles(pasted);
               }
             }}
             onChange={(e) => {
-              onChange(e.target.value);
+              const next = e.target.value;
+              onChange(next);
               if (cmdDismissed) setCmdDismissed(false);
+              if (fileDismissed) setFileDismissed(false);
+              updateMention(next, e.target.selectionStart ?? next.length);
+            }}
+            onSelect={(e) => {
+              if (pendingCaretRef.current !== null) return;
+              updateMention(e.currentTarget.value, e.currentTarget.selectionStart ?? 0);
+            }}
+            onClick={(e) => {
+              updateMention(e.currentTarget.value, e.currentTarget.selectionStart ?? 0);
             }}
             onKeyDown={(e) => {
               if (menuOpen) {
@@ -258,6 +492,30 @@ export function Composer({
                 if (e.key === "Escape") {
                   e.preventDefault();
                   setCmdDismissed(true);
+                  return;
+                }
+              }
+              if (fileMenuOpen) {
+                if (e.key === "ArrowDown") {
+                  e.preventDefault();
+                  setFileIndex((i) => (i + 1) % fileSugs.length);
+                  return;
+                }
+                if (e.key === "ArrowUp") {
+                  e.preventDefault();
+                  setFileIndex((i) => (i - 1 + fileSugs.length) % fileSugs.length);
+                  return;
+                }
+                if (e.key === "Tab" || (e.key === "Enter" && !e.metaKey && !e.ctrlKey && !e.shiftKey)) {
+                  e.preventDefault();
+                  const pick = fileSugs[fileIndex] ?? fileSugs[0];
+                  if (pick) applyFileSuggestion(pick);
+                  return;
+                }
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  setFileDismissed(true);
+                  setMention(null);
                   return;
                 }
               }
@@ -288,26 +546,56 @@ export function Composer({
             }}
           />
         </div>
+        <button
+          type="button"
+          className="attach-btn"
+          aria-label={tr("上传文件")}
+          title={tr("上传文件")}
+          disabled={disabled}
+          onClick={() => fileInputRef.current?.click()}
+        >
+          <PaperclipIcon size={15} />
+        </button>
         {running && onAbort ? (
-          <button className="send-btn abort" aria-label="中断" title="中断 (Esc)" onClick={() => void onAbort()}>
-            ■
+          <button type="button" className="send-btn abort" aria-label={tr("中断")} title={tr("中断 (Esc)")} onClick={() => void onAbort()}>
+            <StopIcon size={13} />
           </button>
         ) : (
           <button
+            type="button"
             className="send-btn"
-            aria-label="发送"
-            disabled={disabled || (!value.trim() && images.length === 0)}
+            aria-label={tr("发送")}
+            disabled={disabled || (!value.trim() && images.length === 0 && files.length === 0)}
             onClick={() => void submit()}
           >
-            ↑
+            <ArrowUpIcon size={15} />
           </button>
         )}
       </div>
       <div className="hint">
+        {running && onToggleQueueMode && (
+          <button
+            type="button"
+            className="hint-btn with-icon"
+            onClick={onToggleQueueMode}
+            title={tr("运行中发送消息的排队方式：steer 在当前轮工具调用后插入；follow-up 等本轮完全结束后执行")}
+          >
+            {queueMode === "steer" ? <ArrowUpIcon size={12} /> : <ArrowDownIcon size={12} />}
+            {tr("排队：{mode}", { mode: queueMode === "steer" ? tr("steer 打断") : tr("follow-up 后续") })}
+          </button>
+        )}
         {controls}
         <span className="grow" />
         {meta}
-        <span>{running ? "运行中 · Esc 中断" : value.startsWith("!") ? "! shell · Enter 执行" : "⌘Enter 发送 · Enter 换行"}</span>
+        {status}
+        {running && <span>{tr("Esc 中断")}</span>}
+        {!running && value.startsWith("!") && (
+          <span className="hint-shell">
+            <TerminalIcon size={12} />
+            {tr("shell · Enter 执行")}
+          </span>
+        )}
+        {!running && !value.startsWith("!") && <span>{tr("⌘Enter 发送 · Enter 换行")}</span>}
       </div>
     </div>
   );

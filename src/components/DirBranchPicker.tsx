@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { chooseDirectory, gitBranches, type GitBranches } from "../api";
-import { FolderIcon, GitBranchIcon } from "./Icons";
+import { CloseIcon, FolderIcon, GitBranchIcon } from "./Icons";
+import { useT } from "../i18n";
 
 function shortDir(cwd: string): string {
   const parts = cwd.split("/").filter(Boolean);
@@ -48,6 +49,7 @@ export function DirPicker({
   onSaveDir,
   onRemoveSavedDir,
 }: DirPickerProps) {
+  const tr = useT();
   const [open, setOpen] = useState(false);
   const [kw, setKw] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -104,13 +106,13 @@ export function DirPicker({
         className="hint-btn with-icon"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
-        title={`工作目录：${cwd}（点击更换）`}
+        title={tr("工作目录：{cwd}（点击更换）", { cwd })}
       >
         <FolderIcon />
         <span>{shortDir(cwd)}</span>
       </button>
       {open && (
-        <div className="hint-pop model-pop dir-pop" role="listbox" aria-label="选择工作目录">
+        <div className="hint-pop model-pop dir-pop" role="listbox" aria-label={tr("选择工作目录")}>
           <input
             className="model-filter"
             autoFocus
@@ -123,12 +125,12 @@ export function DirPicker({
                 else if (filtered[0]) choosePath(filtered[0].dir);
               }
             }}
-            placeholder="搜索目录，或输入 / ~/ 路径回车…"
+            placeholder={tr("搜索目录，或输入 / ~/ 路径回车…")}
           />
           <div className="model-list">
             {isPathQuery && (
               <button className="model-item" onClick={() => choosePath(query)}>
-                <span className="model-name">添加并使用「{query}」</span>
+                <span className="model-name">{tr("添加并使用「{query}」", { query })}</span>
               </button>
             )}
             {filtered.map(({ dir, saved }) => (
@@ -143,18 +145,19 @@ export function DirPicker({
                 </button>
                 {saved && (
                   <button
+                    type="button"
                     className="dir-remove"
-                    aria-label={`移除 ${dir}`}
-                    title="从常用目录中移除（不删除磁盘文件）"
+                    aria-label={tr("移除 {dir}", { dir })}
+                    title={tr("从常用目录中移除（不删除磁盘文件）")}
                     onClick={() => onRemoveSavedDir(dir)}
                   >
-                    ×
+                    <CloseIcon size={12} />
                   </button>
                 )}
               </div>
             ))}
             {filtered.length === 0 && !isPathQuery && (
-              <div className="model-empty">没有匹配目录，可输入完整路径或点下方添加</div>
+              <div className="model-empty">{tr("没有匹配目录，可输入完整路径或点下方添加")}</div>
             )}
           </div>
           {adding ? (
@@ -175,7 +178,7 @@ export function DirPicker({
                     setAdding(false);
                   }
                 }}
-                placeholder="输入目录路径，如 ~/code/project"
+                placeholder={tr("输入目录路径，如 ~/code/project")}
               />
               <div className="dir-add-actions">
                 <button
@@ -186,16 +189,16 @@ export function DirPicker({
                     if (t) choosePath(t);
                   }}
                 >
-                  添加
+                  {tr("添加")}
                 </button>
                 <button className="dir-add-mini" disabled={busy} onClick={() => void browseNative()}>
-                  {busy ? "选择中…" : "浏览…"}
+                  {busy ? tr("选择中…") : tr("浏览…")}
                 </button>
               </div>
             </div>
           ) : (
             <button className="dir-add" onClick={() => { setAdding(true); setError(null); }}>
-              ＋ 添加新目录
+              {tr("＋ 添加新目录")}
             </button>
           )}
           {error && <div className="model-empty">{error}</div>}
@@ -212,6 +215,7 @@ interface BranchPickerProps {
 }
 
 export function BranchPicker({ cwd, branch, onSelect }: BranchPickerProps) {
+  const tr = useT();
   const [open, setOpen] = useState(false);
   const [kw, setKw] = useState("");
   const [gitInfo, setGitInfo] = useState<GitBranches | null>(null);
@@ -231,7 +235,7 @@ export function BranchPicker({ cwd, branch, onSelect }: BranchPickerProps) {
   if (!gitInfo || !gitInfo.isRepo) return null;
 
   const current = gitInfo.current;
-  const shown = branch.trim() || current || "分支";
+  const shown = branch.trim() || current || tr("分支");
   const query = kw.trim();
   const branches = gitInfo.branches.filter((b) => !query || b.toLowerCase().includes(query.toLowerCase()));
   const canCreate = Boolean(query && !gitInfo.branches.includes(query) && !query.startsWith("-") && !query.includes(" "));
@@ -248,13 +252,13 @@ export function BranchPicker({ cwd, branch, onSelect }: BranchPickerProps) {
         className="hint-btn with-icon"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
-        title={branch.trim() ? `将在发送时切到分支：${branch.trim()}` : `当前分支：${current}（点击切换或新建）`}
+        title={branch.trim() ? tr("将在发送时切到分支：{branch}", { branch: branch.trim() }) : tr("当前分支：{current}（点击切换或新建）", { current })}
       >
         <GitBranchIcon />
         <span>{shown}</span>
       </button>
       {open && (
-        <div className="hint-pop branch-pop" role="listbox" aria-label="选择分支">
+        <div className="hint-pop branch-pop" role="listbox" aria-label={tr("选择分支")}>
           <input
             className="model-filter"
             autoFocus
@@ -267,27 +271,27 @@ export function BranchPicker({ cwd, branch, onSelect }: BranchPickerProps) {
                 else if (canCreate) pick(query);
               }
             }}
-            placeholder="筛选或输入新分支名…"
+            placeholder={tr("筛选或输入新分支名…")}
           />
           <div className="model-list">
             {branches.map((b) => (
               <button key={b} className={`model-item row-item ${b === shown ? "on" : ""}`} onClick={() => pick(b)}>
                 <span className="model-name">{b}</span>
-                {b === current && <span className="model-id">当前</span>}
+                {b === current && <span className="model-id">{tr("当前")}</span>}
               </button>
             ))}
             {canCreate && (
               <button className="model-item" onClick={() => pick(query)}>
-                <span className="model-name">＋ 新建分支「{query}」</span>
+                <span className="model-name">{tr("＋ 新建分支「{query}」", { query })}</span>
               </button>
             )}
             {branches.length === 0 && !canCreate && (
-              <div className="model-empty">没有匹配的分支</div>
+              <div className="model-empty">{tr("没有匹配的分支")}</div>
             )}
           </div>
           {branch.trim() && (
             <button className="dir-add" onClick={() => pick(current)}>
-              保持当前分支（{current || "HEAD"}）
+              {tr("保持当前分支（{branch}）", { branch: current || "HEAD" })}
             </button>
           )}
         </div>

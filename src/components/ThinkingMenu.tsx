@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { rpcAvailableThinking, rpcSetThinking } from "../api";
-import { BulbIcon } from "./Icons";
+import { BulbIcon, CheckIcon } from "./Icons";
+import { useT } from "../i18n";
 
 interface ThinkingMenuProps {
   cwd: string;
@@ -10,6 +11,7 @@ interface ThinkingMenuProps {
 }
 
 export function ThinkingMenu({ cwd, sessionFile, level, onPicked }: ThinkingMenuProps) {
+  const tr = useT();
   const [open, setOpen] = useState(false);
   const [levels, setLevels] = useState<string[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -18,15 +20,15 @@ export function ThinkingMenu({ cwd, sessionFile, level, onPicked }: ThinkingMenu
   useEffect(() => {
     if (!open) return;
     let alive = true;
-    if (!levels) {
-      rpcAvailableThinking(cwd, sessionFile)
-        .then((list) => {
-          if (alive) setLevels(list);
-        })
-        .catch((e: unknown) => {
-          if (alive) setError(String(e));
-        });
-    }
+    // 每次打开都重新拉取：思考强度可用档位取决于当前模型，切模型后会变化
+    setError(null);
+    rpcAvailableThinking(cwd, sessionFile)
+      .then((list) => {
+        if (alive) setLevels(list);
+      })
+      .catch((e: unknown) => {
+        if (alive) setError(String(e));
+      });
     const onDoc = (e: MouseEvent) => {
       if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false);
     };
@@ -40,7 +42,7 @@ export function ThinkingMenu({ cwd, sessionFile, level, onPicked }: ThinkingMenu
       document.removeEventListener("mousedown", onDoc);
       document.removeEventListener("keydown", onKey);
     };
-  }, [open, levels, cwd, sessionFile]);
+  }, [open, cwd, sessionFile]);
 
   async function pick(next: string) {
     try {
@@ -55,26 +57,29 @@ export function ThinkingMenu({ cwd, sessionFile, level, onPicked }: ThinkingMenu
   return (
     <div className="hint-menu" ref={wrapRef}>
       <button
+        type="button"
         className="hint-btn with-icon"
         aria-expanded={open}
         disabled={!level}
         onClick={() => setOpen((v) => !v)}
-        title="思考强度"
+        title={tr("思考强度")}
       >
         <BulbIcon />
-        <span>思考 {level || "—"}</span>
+        <span>{tr("思考 {level}", { level: level || "—" })}</span>
       </button>
       {open && (
         <div className="hint-pop">
-          {!levels && !error && <div className="model-empty">加载中…</div>}
+          {!levels && !error && <div className="model-empty">{tr("加载中…")}</div>}
           {error && <div className="model-empty">{error}</div>}
           {(levels ?? (level ? [level] : [])).map((lv) => (
             <button
+              type="button"
               key={lv}
               className={`model-item ${lv === level ? "on" : ""}`}
               onClick={() => void pick(lv)}
             >
               <span className="model-name">{lv}</span>
+              {lv === level && <CheckIcon size={13} className="model-check" />}
             </button>
           ))}
         </div>
