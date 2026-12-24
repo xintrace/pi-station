@@ -24,6 +24,7 @@ import {
   TrashIcon,
 } from "./Icons";
 import { useT } from "../i18n";
+import { SideLoading } from "./SideLoading";
 
 interface SidebarProps {
   sessions: SessionSummary[];
@@ -39,6 +40,8 @@ interface SidebarProps {
   onDeleteSessions: (sessions: SessionSummary[]) => void;
   onRenameSession: (session: SessionSummary) => void;
   onExportSession: (session: SessionSummary) => void;
+  onExportMarkdown: (session: SessionSummary) => void;
+  onExportJson: (session: SessionSummary) => void;
   onCloneSession: (session: SessionSummary) => void;
   onCollapse?: () => void;
   onOpenSettings?: () => void;
@@ -85,8 +88,10 @@ function roleLabel(role: string, tr: (zh: string) => string): string {
   }
 }
 
-const COLLAPSE_KEY = "pi-station:collapsed-projects";
-const ORDER_KEY = "pi-station:project-order";
+import { STATION_KEYS } from "../stationPrefs";
+
+const COLLAPSE_KEY = STATION_KEYS.collapsedProjects;
+const ORDER_KEY = STATION_KEYS.projectOrder;
 const SESSION_PAGE_SIZE = 10;
 
 function loadProjectOrder(): string[] {
@@ -124,6 +129,8 @@ export function Sidebar({
   onDeleteSessions,
   onRenameSession,
   onExportSession,
+  onExportMarkdown,
+  onExportJson,
   onCloneSession,
   onCollapse,
   onOpenSettings,
@@ -471,7 +478,7 @@ export function Sidebar({
           title={stateTitle}
         >
           <span className="session-name">{tr(s.name)}</span>
-          {state === "running" && <span className="side-loading" aria-hidden="true" />}
+          {state === "running" && <SideLoading />}
           <span className="mark" />
         </button>
         <div className="session-actions">
@@ -662,9 +669,7 @@ export function Sidebar({
                 >
                   <PlusIcon />
                 </button>
-                {list.some((s) => s.running) && (
-                  <span className="side-loading" aria-hidden="true" />
-                )}
+                {list.some((s) => s.running) && <SideLoading />}
               </div>
                   {!isCollapsed && (() => {
                 const limit = kw ? list.length : (sessionLimits[cwd] ?? SESSION_PAGE_SIZE);
@@ -811,7 +816,7 @@ export function Sidebar({
             role="menu"
             style={{
               left: Math.max(8, Math.min(menu.x, window.innerWidth - 176)),
-              top: Math.max(8, Math.min(menu.y, window.innerHeight - 232)),
+              top: Math.max(8, Math.min(menu.y, window.innerHeight - 300)),
             }}
             onMouseDown={(e) => e.stopPropagation()}
           >
@@ -840,6 +845,32 @@ export function Sidebar({
             >
               <DownloadIcon size={14} />
               {tr("导出 HTML")}
+            </button>
+            <button
+              type="button"
+              className="ctx-menu-item"
+              role="menuitem"
+              onClick={() => {
+                const s = menu.s;
+                closeMenu();
+                onExportMarkdown(s);
+              }}
+            >
+              <DownloadIcon size={14} />
+              {tr("导出 Markdown")}
+            </button>
+            <button
+              type="button"
+              className="ctx-menu-item"
+              role="menuitem"
+              onClick={() => {
+                const s = menu.s;
+                closeMenu();
+                onExportJson(s);
+              }}
+            >
+              <DownloadIcon size={14} />
+              {tr("导出 JSON")}
             </button>
             <button
               type="button"

@@ -1,9 +1,10 @@
 import { useCallback, useSyncExternalStore } from "react";
 import { EN } from "./i18n-en";
+import { STATION_KEYS } from "./stationPrefs";
 
 export type Lang = "zh" | "en";
 
-const STORAGE_KEY = "pi-station:lang";
+const STORAGE_KEY = STATION_KEYS.lang;
 
 function detectLang(): Lang {
   try {

@@ -27,7 +27,8 @@ import {
   TextFileIcon,
   WrenchIcon,
 } from "./Icons";
-import { useT } from "../i18n";
+import { useLang, useT } from "../i18n";
+import { buildOutline, formatOutlineTime } from "../outline";
 
 const FILE_REF_RE = /<file name="([^"]*)">\n?([\s\S]*?)\n?<\/file>\s*/g;
 
@@ -677,6 +678,23 @@ function EditedFilesSection({ files, onOpenFile }: { files: RoundFileChange[]; o
   );
 }
 
+/** 模型错误原文可能是一大段 JSON（如 429 配额提示），提取其中的 message 字段便于阅读 */
+function formatModelError(raw: string): string {
+  const idx = raw.indexOf("{");
+  const prefix = idx > 0 ? raw.slice(0, idx).trim() : "";
+  if (idx >= 0) {
+    try {
+      const obj = JSON.parse(raw.slice(idx)) as { message?: unknown };
+      if (typeof obj.message === "string" && obj.message.trim()) {
+        return prefix ? `${prefix} ${obj.message.trim()}` : obj.message.trim();
+      }
+    } catch {
+      // 非 JSON，原样展示
+    }
+  }
+  return raw;
+}
+
 /** 轮末摘要与操作栏：分支（自动序号命名）、一键自动标签、token/费用/耗时/工具统计 */
 function RoundFooter({
   meta,
@@ -780,6 +798,12 @@ function RoundFooter({
           {s.stopReason === "error" && <span className="round-flag err">{tr("出错")}</span>}
         </div>
       </div>
+      {s.errorMessage && (
+        <div className="round-error" role="alert">
+          <span className="round-error-label">{tr("模型调用出错")}</span>
+          <span className="round-error-text">{formatModelError(s.errorMessage)}</span>
+        </div>
+      )}
       {labelErr && <div className="round-form-err">{labelErr}</div>}
     </div>
   );
@@ -890,6 +914,7 @@ export function ChatThread({
   jumpTarget = null,
 }: ChatThreadProps) {
   const tr = useT();
+  const lang = useLang();
   const scrollRef = useRef<HTMLDivElement>(null);
   const pinnedRef = useRef(true);
   const [atBottom, setAtBottom] = useState(true);
@@ -898,6 +923,43 @@ export function ChatThread({
   const branchPickerRef = useRef<HTMLDivElement>(null);
   const [scrollTarget, setScrollTarget] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [activeOutlineId, setActiveOutlineId] = useState<string | null>(null);
+  const [railTops, setRailTops] = useState<Record<string, number>>({});
+  const [hoverRailKey, setHoverRailKey] = useState<string | null>(null);
+  const [railHover, setRailHover] = useState(false);
+  const [railFocus, setRailFocus] = useState(false);
+  const railListRef = useRef<HTMLDivElement>(null);
+  const railCloseTimer = useRef<number | null>(null);
+  const outline = useMemo(() => buildOutline(messages), [messages]);
+  const railItems = useMemo(
+    () => outline.filter((item) => item.entryId && railTops[item.entryId] !== undefined),
+    [outline, railTops],
+  );
+  const railExpanded = railHover || railFocus;
+  const cancelRailClose = () => {
+    if (railCloseTimer.current !== null) {
+      window.clearTimeout(railCloseTimer.current);
+      railCloseTimer.current = null;
+    }
+  };
+  const openRailHover = () => {
+    cancelRailClose();
+    setRailHover(true);
+  };
+  const closeRailHoverSoon = () => {
+    cancelRailClose();
+    railCloseTimer.current = window.setTimeout(() => {
+      railCloseTimer.current = null;
+      setRailHover(false);
+      setHoverRailKey(null);
+    }, 200);
+  };
+  useEffect(
+    () => () => {
+      if (railCloseTimer.current !== null) window.clearTimeout(railCloseTimer.current);
+    },
+    [],
+  );
 
   // 外部跳转请求（侧栏搜索命中）：复用书签的滚动高亮
   useEffect(() => {
@@ -908,6 +970,10 @@ export function ChatThread({
   useEffect(() => {
     setLocalBookmarks(loadBookmarks(sessionId));
     setBranchMenuOpen(false);
+    cancelRailClose();
+    setHoverRailKey(null);
+    setRailHover(false);
+    setRailFocus(false);
   }, [sessionId]);
 
   useEffect(() => {
@@ -939,6 +1005,107 @@ export function ChatThread({
       window.removeEventListener("keydown", onKey);
     };
   }, [branchMenuOpen]);
+
+  // 树状导航线：滚动时跟踪当前阅读位置，高亮对应节点
+  useEffect(() => {
+    const root = scrollRef.current;
+    if (!root) return;
+    let raf = 0;
+    const compute = () => {
+      raf = 0;
+      const base = root.getBoundingClientRect().top + 64;
+      let current: string | null = null;
+      for (const n of root.querySelectorAll<HTMLElement>("[data-entry-id]")) {
+        if (n.getBoundingClientRect().top <= base) current = n.getAttribute("data-entry-id");
+        else break;
+      }
+      setActiveOutlineId(current);
+    };
+    const onScroll = () => {
+      if (!raf) raf = requestAnimationFrame(compute);
+    };
+    compute();
+    root.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      root.removeEventListener("scroll", onScroll);
+      if (raf) cancelAnimationFrame(raf);
+    };
+  }, [outline.length]);
+
+  // 测量每条消息在滚动内容中的相对位置，映射到右侧导航线上的节点
+  useEffect(() => {
+    const root = scrollRef.current;
+    if (!root) return;
+    let raf = 0;
+    const measure = () => {
+      raf = 0;
+      const total = root.scrollHeight;
+      if (!total) return;
+      const rootTop = root.getBoundingClientRect().top - root.scrollTop;
+      const next: Record<string, number> = {};
+      for (const n of root.querySelectorAll<HTMLElement>("[data-entry-id]")) {
+        const id = n.getAttribute("data-entry-id");
+        if (!id) continue;
+        const top = n.getBoundingClientRect().top - rootTop;
+        next[id] = Math.min(100, Math.max(0, (top / total) * 100));
+      }
+      setRailTops((prev) => {
+        const prevKeys = Object.keys(prev);
+        const nextKeys = Object.keys(next);
+        if (prevKeys.length === nextKeys.length && nextKeys.every((k) => prev[k] === next[k])) return prev;
+        return next;
+      });
+    };
+    const schedule = () => {
+      if (!raf) raf = requestAnimationFrame(measure);
+    };
+    schedule();
+    const stream = root.querySelector(".stream");
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(schedule) : null;
+    if (ro) {
+      if (stream) ro.observe(stream);
+      ro.observe(root);
+    }
+    const mo = stream ? new MutationObserver(schedule) : null;
+    if (mo && stream) mo.observe(stream, { childList: true, subtree: true, characterData: true });
+    return () => {
+      if (raf) cancelAnimationFrame(raf);
+      ro?.disconnect();
+      mo?.disconnect();
+    };
+  }, [sessionId]);
+
+  // 导航线列表展开时按 Esc 收起
+  useEffect(() => {
+    if (!railExpanded) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      cancelRailClose();
+      setRailHover(false);
+      setRailFocus(false);
+      setHoverRailKey(null);
+      const active = document.activeElement as HTMLElement | null;
+      if (active && active.closest(".msg-rail")) active.blur();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [railExpanded]);
+
+  // 列表展开时把当前阅读位置（或悬停节点）对应的条目滚动到可见区域
+  useEffect(() => {
+    if (!railExpanded) return;
+    const list = railListRef.current;
+    if (!list) return;
+    const targetId = hoverRailKey
+      ? railItems.find((i) => i.key === hoverRailKey)?.entryId
+      : activeOutlineId;
+    if (!targetId) return;
+    for (const el of list.querySelectorAll<HTMLElement>("[data-rail-entry]")) {
+      if (el.getAttribute("data-rail-entry") !== targetId) continue;
+      el.scrollIntoView({ block: "nearest" });
+      break;
+    }
+  }, [railExpanded, hoverRailKey, activeOutlineId, railItems]);
 
   const isNearBottom = (el: HTMLDivElement) =>
     el.scrollHeight - el.scrollTop - el.clientHeight < 48;
@@ -1035,75 +1202,78 @@ export function ChatThread({
 
   return (
     <div className="chat-wrap">
-      {showToolbar && (
-        <div className="chat-toolbar">
-          {branches.length > 1 && (
-            <div className="branch-picker" ref={branchPickerRef}>
-              <button
-                type="button"
-                className={`branch-btn ${viewingHistory ? "history" : ""}`}
-                aria-haspopup="menu"
-                aria-expanded={branchMenuOpen}
-                onClick={() => setBranchMenuOpen((v) => !v)}
-                title={tr("切换查看会话分支")}
-              >
-                <GitBranchIcon size={12} />
-                <span className="branch-btn-name">{viewedBranch?.name ?? tr("分支")}</span>
-                {viewingHistory && <span className="branch-ro">{tr("历史分支（只读）")}</span>}
-                <ChevronDownIcon size={11} />
-              </button>
-              {branchMenuOpen && (
-                <div className="branch-menu" role="menu">
-                  {branches.map((b) => (
+      <div className="chat-body">
+        <div className="chat-main">
+          {showToolbar && (
+            <div className="chat-toolbar">
+              {branches.length > 1 && (
+                <div className="branch-picker" ref={branchPickerRef}>
+                  <button
+                    type="button"
+                    className={`branch-btn ${viewingHistory ? "history" : ""}`}
+                    aria-haspopup="menu"
+                    aria-expanded={branchMenuOpen}
+                    onClick={() => setBranchMenuOpen((v) => !v)}
+                    title={tr("切换查看会话分支")}
+                  >
+                    <GitBranchIcon size={12} />
+                    <span className="branch-btn-name">{viewedBranch?.name ?? tr("分支")}</span>
+                    {viewingHistory && <span className="branch-ro">{tr("历史分支（只读）")}</span>}
+                    <ChevronDownIcon size={11} />
+                  </button>
+                  {branchMenuOpen && (
+                    <div className="branch-menu" role="menu">
+                      {branches.map((b) => (
+                        <button
+                          key={b.leafId}
+                          type="button"
+                          role="menuitem"
+                          className={`branch-menu-item ${viewedBranch?.leafId === b.leafId ? "on" : ""}`}
+                          onClick={() => {
+                            setBranchMenuOpen(false);
+                            onSelectBranch?.(b.active ? null : b.leafId);
+                          }}
+                        >
+                          <span className="branch-menu-name">{b.name}</span>
+                          {b.active && <span className="branch-tag">{tr("当前")}</span>}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  {viewingHistory && (
                     <button
-                      key={b.leafId}
                       type="button"
-                      role="menuitem"
-                      className={`branch-menu-item ${viewedBranch?.leafId === b.leafId ? "on" : ""}`}
-                      onClick={() => {
-                        setBranchMenuOpen(false);
-                        onSelectBranch?.(b.active ? null : b.leafId);
-                      }}
+                      className="branch-return"
+                      onClick={() => onSelectBranch?.(null)}
+                      title={tr("回到当前分支")}
                     >
-                      <span className="branch-menu-name">{b.name}</span>
-                      {b.active && <span className="branch-tag">{tr("当前")}</span>}
+                      {tr("回到当前分支")}
                     </button>
-                  ))}
+                  )}
                 </div>
               )}
-              {viewingHistory && (
-                <button
-                  type="button"
-                  className="branch-return"
-                  onClick={() => onSelectBranch?.(null)}
-                  title={tr("回到当前分支")}
-                >
-                  {tr("回到当前分支")}
-                </button>
+              {bookmarkItems.length > 0 && (
+                <fieldset className="bookmark-bar" aria-label={tr("书签")}>
+                  <BookmarkIcon size={12} className="bookmark-bar-icon" />
+                  {bookmarkItems.map((b) => (
+                    <button
+                      key={b.id}
+                      type="button"
+                      className={`bookmark-pill ${b.pi ? "pi" : ""}`}
+                      title={b.pi ? tr("pi 标签：{name}", { name: b.name }) : tr("本地书签：{name}", { name: b.name })}
+                      onClick={() => setScrollTarget(b.id)}
+                    >
+                      {b.name}
+                    </button>
+                  ))}
+                </fieldset>
               )}
             </div>
           )}
-          {bookmarkItems.length > 0 && (
-            <fieldset className="bookmark-bar" aria-label={tr("书签")}>
-              <BookmarkIcon size={12} className="bookmark-bar-icon" />
-              {bookmarkItems.map((b) => (
-                <button
-                  key={b.id}
-                  type="button"
-                  className={`bookmark-pill ${b.pi ? "pi" : ""}`}
-                  title={b.pi ? tr("pi 标签：{name}", { name: b.name }) : tr("本地书签：{name}", { name: b.name })}
-                  onClick={() => setScrollTarget(b.id)}
-                >
-                  {b.name}
-                </button>
-              ))}
-            </fieldset>
-          )}
-        </div>
-      )}
-      <div
-        className="scroll"
-        ref={scrollRef}
+          <div className="chat-stage">
+          <div
+          className="scroll"
+          ref={scrollRef}
         onScroll={(e) => {
           const el = e.currentTarget;
           const near = isNearBottom(el);
@@ -1143,18 +1313,14 @@ export function ChatThread({
                     }
                     return <ToolRow key={part.id ?? partIndex} tool={part} />;
                   })}
-                  {m.errorMessage && (
-                    <div className="assistant-error" role="alert">
-                      <span className="assistant-error-label">{tr("模型调用出错")}</span>
-                      <span className="assistant-error-text">{m.errorMessage}</span>
-                    </div>
-                  )}
                 </div>
               );
             }
             const meta = roundMeta.get(index);
+            const isEmptyAssistant = m.kind === "assistant" && m.parts.length === 0;
             return (
               <Fragment key={key}>
+              {!isEmptyAssistant && (
               <div className="msg-wrap" data-entry-id={entryId}>
                 {body}
                 {actionable && (entryId || copyText) && (
@@ -1202,6 +1368,7 @@ export function ChatThread({
                   </div>
                 )}
               </div>
+              )}
               {index === messages.length - 1 && runStatus && <RunStatusLine kind={runStatus} />}
               {meta && meta.files.length > 0 && !sessionRunning && (
                 <EditedFilesSection files={meta.files} onOpenFile={onOpenFile} />
@@ -1219,6 +1386,77 @@ export function ChatThread({
             );
           })}
           {messages.length === 0 && runStatus && <RunStatusLine kind={runStatus} />}
+        </div>
+      </div>
+        {railItems.length > 0 && (
+          <nav
+            className={`msg-rail${railExpanded ? " open" : ""}`}
+            aria-label={tr("会话时间线")}
+            onMouseEnter={openRailHover}
+            onMouseLeave={closeRailHoverSoon}
+            onFocus={() => {
+              cancelRailClose();
+              setRailFocus(true);
+            }}
+            onBlur={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setRailFocus(false);
+            }}
+          >
+            <div className="msg-rail-line" aria-hidden="true" />
+            {railItems.map((item) => {
+              const id = item.entryId;
+              if (!id) return null;
+              const pct = Math.min(98, Math.max(2, railTops[id] ?? 50));
+              const active = id === activeOutlineId;
+              const roleLabel = item.role === "user" ? tr("你") : tr("助手");
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  className={`rail-node ${item.role}${active ? " active" : ""}`}
+                  style={{ top: `${pct}%` }}
+                  aria-label={`${roleLabel}: ${item.preview || tr("(无内容)")}`}
+                  aria-current={active ? "true" : undefined}
+                  onMouseEnter={() => setHoverRailKey(item.key)}
+                  onFocus={() => setHoverRailKey(item.key)}
+                  onClick={() => setScrollTarget(id)}
+                />
+              );
+            })}
+            {railExpanded && (
+              <div className="rail-menu" role="dialog" aria-label={tr("会话导航")} onMouseEnter={openRailHover}>
+                <div className="rail-menu-head">
+                  <span className="rail-menu-title">{tr("会话导航")}</span>
+                  <span className="rail-menu-count">{railItems.length}</span>
+                </div>
+                <div className="rail-menu-list" ref={railListRef}>
+                  {railItems.map((item) => {
+                    const id = item.entryId;
+                    const active = id === activeOutlineId;
+                    const focused = item.key === hoverRailKey;
+                    const time = formatOutlineTime(item.timestamp, lang);
+                    return (
+                      <button
+                        key={item.key}
+                        type="button"
+                        className={`rail-menu-item ${item.role}${focused || (!hoverRailKey && active) ? " active" : ""}`}
+                        data-rail-entry={id ?? undefined}
+                        onClick={(e) => {
+                          if (id) setScrollTarget(id);
+                          if (e.detail > 0) e.currentTarget.blur();
+                        }}
+                      >
+                        <span className="rail-menu-text">{item.preview || tr("(无内容)")}</span>
+                        {time && <span className="rail-menu-time">{time}</span>}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </nav>
+        )}
+      </div>
         </div>
       </div>
       {!atBottom && (

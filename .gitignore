@@ -3,3 +3,6 @@ dist
 .DS_Store
 *.log
 .vite
+
+# Session exports created from the UI
+pi-session-*.html

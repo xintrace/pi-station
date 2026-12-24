@@ -1,9 +1,15 @@
 import { useEffect, useMemo, useRef } from "react";
 import { Marked, Tokenizer } from "marked";
 import DOMPurify from "dompurify";
-import hljs from "highlight.js/lib/common";
 import { copyToClipboard } from "./clipboard";
 import { useT } from "./i18n";
+
+// highlight.js 体积较大，按需加载（首次遇到代码块时才下载）
+let hljsPromise: Promise<typeof import("highlight.js/lib/common")> | null = null;
+function loadHljs() {
+  hljsPromise ??= import("highlight.js/lib/common");
+  return hljsPromise;
+}
 
 const md = new Marked({
   gfm: true,
@@ -56,10 +62,12 @@ export function Markdown({ text }: { text: string }) {
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
+    let cancelled = false;
     const doc = new DOMParser().parseFromString(html, "text/html");
     const nodes = Array.from(doc.body.childNodes).map((n) => document.importNode(n, true));
     el.replaceChildren(...nodes);
     // 代码块：包一层带语言标签与复制按钮的 header，并对已知语言做语法高亮
+    const blocks: { code: HTMLElement; lang: string }[] = [];
     el.querySelectorAll("pre").forEach((pre) => {
       const code = pre.querySelector("code");
       if (!code || pre.parentElement?.classList.contains("code-block")) return;
@@ -79,17 +87,31 @@ export function Markdown({ text }: { text: string }) {
       head.append(label, copy);
       pre.parentNode?.insertBefore(wrap, pre);
       wrap.append(head, pre);
-      if (lang && hljs.getLanguage(lang)) {
-        const source = code.textContent ?? "";
-        if (source.length > 0 && source.length < 60000) {
-          try {
-            hljs.highlightElement(code as HTMLElement);
-          } catch (e) {
-            void e;
-          }
-        }
-      }
+      if (lang) blocks.push({ code, lang });
     });
+    if (blocks.length > 0) {
+      void loadHljs()
+        .then((mod) => {
+          if (cancelled) return;
+          const hljs = mod.default;
+          for (const { code, lang } of blocks) {
+            const source = code.textContent ?? "";
+            if (source.length === 0 || source.length >= 60000) continue;
+            if (!hljs.getLanguage(lang)) continue;
+            try {
+              hljs.highlightElement(code);
+            } catch {
+              // 高亮失败不影响文本展示
+            }
+          }
+        })
+        .catch(() => {
+          // 代码高亮模块加载失败时保持未高亮文本
+        });
+    }
+    return () => {
+      cancelled = true;
+    };
   }, [html, tr]);
 
   function onCopyClick(e: React.MouseEvent<HTMLDivElement>) {

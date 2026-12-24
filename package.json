@@ -29,6 +29,7 @@
   },
   "files": [
     "dist",
+    "server",
     "server.mjs",
     "README.md",
     "README.zh-CN.md",
@@ -44,13 +45,16 @@
     "build": "vite build",
     "start": "node server.mjs",
     "typecheck": "tsc --noEmit",
-    "prepublishOnly": "npm run build"
+    "prepublishOnly": "npm run build",
+    "lint": "biome lint src server.mjs test",
+    "test": "node --experimental-strip-types --test test/*.test.mjs"
   },
   "dependencies": {
     "node-pty": "^1.1.0",
     "ws": "^8.23.4"
   },
   "devDependencies": {
+    "@biomejs/biome": "^2.6.12",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.4.0",

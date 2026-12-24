@@ -30,17 +30,14 @@ import {
 import { ManagePanels, type ManageTabKey } from "./ManagePanels";
 import { SettingSelect, type SettingOption } from "./SettingSelect";
 import { useLang, useT, setLang, translate, getLang, translateServerError } from "../i18n";
+import type { StationPrefsPatch } from "../stationPrefs";
 
 /** 非组件函数里使用的翻译（语言切换时组件会重渲染，渲染期调用可拿到最新语言） */
 function g(zh: string, vars?: Record<string, string | number | null | undefined>): string {
   return translate(getLang(), zh, vars);
 }
 
-export interface StationPrefsPatch {
-  sbWidth?: number;
-  defaultCwd?: string;
-  savedDirs?: string[];
-}
+export type { StationPrefsPatch };
 
 export interface ActiveSessionInfo {
   cwd: string;
@@ -58,6 +55,7 @@ interface SettingsDialogProps {
   sessionRunning: boolean;
   /** 侧栏展开时的宽度，用于把弹窗对齐到会话内容列而非整个视口 */
   sidebarOffset?: number;
+  codeWrap: boolean;
   onApplyStation: (patch: StationPrefsPatch) => void;
   onClose: () => void;
 }
@@ -276,6 +274,19 @@ const CONFIG_PAGES: Record<ConfigTab, ConfigPage> = {
 };
 
 // 左侧菜单按使用优先级排序：核心配置（模型/会话/工具）在前，能力扩展（子代理/MCP/技能/插件）居中，界面与通知偏好在后；无分组小标签/分割线
+// 快捷键一览（展示用，实际绑定见 App / Composer / Sidebar）
+const SHORTCUTS: [string, string][] = [
+  ["⌘ B", "展开 / 收起侧边栏"],
+  ["⌘ K", "命令面板"],
+  ["⌘ ,", "打开设置"],
+  ["⌘ F", "搜索会话"],
+  ["⌘ Enter", "发送消息"],
+  ["Esc", "中止运行 / 关闭浮层"],
+  ["!", "执行 shell 命令（输入框开头）"],
+  ["@", "引用项目文件"],
+  ["/", "斜杠命令"],
+];
+
 const NAV_ITEMS: { key: Tab; label: string; icon: ComponentType<IconProps> }[] = [
   { key: "models", label: "模型", icon: SparkleIcon },
   { key: "session", label: "会话", icon: ChatIcon },
@@ -581,12 +592,14 @@ export function SettingsDialog({
   savedDirs,
   sessionRunning,
   sidebarOffset = 0,
+  codeWrap,
   onApplyStation,
   onClose,
 }: SettingsDialogProps) {
   const tr = useT();
   const lang = useLang();
   const [tab, setTab] = useState<Tab>("models");
+  const [navQuery, setNavQuery] = useState("");
   const [scope, setScope] = useState<ConfigScope>("user");
   const [data, setData] = useState<ConfigSettingsResponse | null>(null);
   const [draft, setDraft] = useState<Record<string, unknown>>({});
@@ -614,6 +627,7 @@ export function SettingsDialog({
   } | null>(null);
 
   const [stationWidth, setStationWidth] = useState(sbWidth);
+  const [stationCodeWrap, setStationCodeWrap] = useState(codeWrap);
   const [stationDefaultCwd, setStationDefaultCwd] = useState(defaultCwd);
   const [stationSavedDirs, setStationSavedDirs] = useState<string[]>(savedDirs);
   const [newDir, setNewDir] = useState("");
@@ -1033,6 +1047,7 @@ export function SettingsDialog({
       sbWidth: Math.min(560, Math.max(180, Math.round(Number(stationWidth) || 224))),
       defaultCwd: stationDefaultCwd.trim(),
       savedDirs: dirs,
+      codeWrap: stationCodeWrap,
     });
     setStationMsg(tr("已应用界面偏好"));
   }
@@ -1040,6 +1055,7 @@ export function SettingsDialog({
   function resetStation() {
     setStationWidth(224);
     setStationDefaultCwd("");
+    setStationCodeWrap(false);
     setStationMsg(null);
   }
 
@@ -1316,6 +1332,29 @@ export function SettingsDialog({
           </div>
           <div className="set-field">
             <div className="set-field-head">
+              <span className="set-field-label">{tr("代码块自动换行")}</span>
+              <span className="set-field-src">{tr("即时生效")}</span>
+            </div>
+            <div className="set-field-control">
+              <SettingSelect
+                value={stationCodeWrap ? "wrap" : "nowrap"}
+                options={[
+                  { value: "wrap", label: tr("自动换行") },
+                  { value: "nowrap", label: tr("横向滚动") },
+                ]}
+                onChange={(v) => {
+                  setStationCodeWrap(v === "wrap");
+                  setStationMsg(null);
+                }}
+                ariaLabel={tr("代码块自动换行")}
+              />
+            </div>
+            <div className="set-field-hint">
+              {tr("关闭时代码块保持单行并横向滚动；该偏好只保存在当前浏览器。")}
+            </div>
+          </div>
+          <div className="set-field">
+            <div className="set-field-head">
               <span className="set-field-label">{tr("侧栏宽度")}</span>
               <span className="set-field-src">{tr("{width}px（180–560）", { width: stationWidth })}</span>
             </div>
@@ -1423,6 +1462,24 @@ export function SettingsDialog({
                 ))
               )}
             </div>
+          </div>
+        </div>
+        <div className="set-field wide free">
+          <div className="set-field-head">
+            <span className="set-field-label">{tr("快捷键")}</span>
+            <span className="set-field-src">{tr("界面任意位置可用")}</span>
+          </div>
+          <div className="set-kbd-list">
+            {SHORTCUTS.map(([keys, desc]) => (
+              <div className="set-kbd-row" key={keys}>
+                <span className="set-kbd-keys">
+                  {keys.split(" ").map((k) => (
+                    <kbd key={k}>{k}</kbd>
+                  ))}
+                </span>
+                <span className="set-kbd-desc">{tr(desc)}</span>
+              </div>
+            ))}
           </div>
         </div>
         <div className="set-station-actions">
@@ -1642,7 +1699,18 @@ export function SettingsDialog({
 
         <div className="set-layout">
           <nav className="set-nav" aria-label={tr("设置导航")}>
-            {NAV_ITEMS.map((item) => {
+            <input
+              className="set-nav-search"
+              value={navQuery}
+              onChange={(e) => setNavQuery(e.target.value)}
+              placeholder={tr("搜索设置…")}
+              aria-label={tr("搜索设置")}
+            />
+            {NAV_ITEMS.filter((item) => {
+              const q = navQuery.trim().toLowerCase();
+              if (!q) return true;
+              return `${tr(item.label)} ${item.key}`.toLowerCase().includes(q);
+            }).map((item) => {
               const ItemIcon = item.icon;
               return (
                 <button
@@ -1657,6 +1725,10 @@ export function SettingsDialog({
                 </button>
               );
             })}
+            {navQuery.trim() &&
+              !NAV_ITEMS.some((item) => `${tr(item.label)} ${item.key}`.toLowerCase().includes(navQuery.trim().toLowerCase())) && (
+                <div className="set-nav-empty">{tr("无匹配设置项")}</div>
+              )}
           </nav>
           <div className="set-main">
             <div className="set-body">{body}</div>

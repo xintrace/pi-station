@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState, type ComponentType, type CSSProperties } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type ComponentType, type CSSProperties } from "react";
 import { fsList, gitDiff, gitStatus, type FsEntry, type GitStatus } from "../api";
-import { FileViewer } from "./FileViewer";
-import { TerminalPane } from "./TerminalPane";
+
+const FileViewer = lazy(() => import("./FileViewer").then((m) => ({ default: m.FileViewer })));
+const TerminalPane = lazy(() => import("./TerminalPane").then((m) => ({ default: m.TerminalPane })));
 import {
   ArrowUpIcon,
   ChevronRightIcon,
@@ -12,6 +13,7 @@ import {
   type IconProps,
 } from "./Icons";
 import { useT } from "../i18n";
+import { STATION_KEYS } from "../stationPrefs";
 
 type TabId = "files" | "diff" | "terminal";
 
@@ -55,7 +57,7 @@ interface ContextPanelProps {
   openRequest?: { path: string; cwd: string; tick: number } | null;
 }
 
-const PANEL_WIDTH_KEY = "pi-station:panel-width";
+const PANEL_WIDTH_KEY = STATION_KEYS.panelWidth;
 const PANEL_MIN_WIDTH = 220;
 const PANEL_MAX_WIDTH = 720;
 const PANEL_DEFAULT_WIDTH = 300;
@@ -90,6 +92,11 @@ export function ContextPanel({ open, cwd, openRequest = null }: ContextPanelProp
   const tr = useT();
   const [width, setWidth] = useState<number>(readPanelWidth);
   const [tab, setTab] = useState<TabId>("files");
+  // 首次切到终端页签才加载 xterm 模块，之后保持挂载以保留终端会话
+  const [terminalSeen, setTerminalSeen] = useState(false);
+  useEffect(() => {
+    if (tab === "terminal") setTerminalSeen(true);
+  }, [tab]);
 
   // 窗口变窄时同步收缩，避免挤压主区
   useEffect(() => {
@@ -288,7 +295,9 @@ export function ContextPanel({ open, cwd, openRequest = null }: ContextPanelProp
               <span className="viewer-nav-dir" title={dir || "/"}>{dir || "/"}</span>
             </div>
             <div ref={viewerRef} className="viewer-host">
-              <FileViewer cwd={viewerCwd ?? cwd} path={diffPath} />
+              <Suspense fallback={<div className="empty">{tr("加载中…")}</div>}>
+                <FileViewer cwd={viewerCwd ?? cwd} path={diffPath} />
+              </Suspense>
             </div>
           </div>
         )}
@@ -370,7 +379,11 @@ export function ContextPanel({ open, cwd, openRequest = null }: ContextPanelProp
           </div>
         )}
 
-        <TerminalPane cwd={cwd} active={tab === "terminal"} />
+        {terminalSeen && (
+          <Suspense fallback={<div className="empty">{tr("加载中…")}</div>}>
+            <TerminalPane cwd={cwd} active={tab === "terminal"} />
+          </Suspense>
+        )}
       </div>
     </aside>
   );

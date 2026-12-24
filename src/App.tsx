@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   expandFileRefs,
@@ -32,12 +32,20 @@ import { ContextPanel } from "./components/ContextPanel";
 import { ModelMenu } from "./components/ModelMenu";
 import { SessionRuntimeMenu } from "./components/SessionRuntimeMenu";
 import { BranchPicker, DirPicker } from "./components/DirBranchPicker";
-import { SettingsDialog, type StationPrefsPatch } from "./components/SettingsDialog";
+import { CommandPalette, type PaletteAction } from "./components/CommandPalette";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { Sidebar } from "./components/Sidebar";
 import { ThinkingMenu } from "./components/ThinkingMenu";
 import { entriesToMessages, summarizeArgs, toolDetails } from "./messages";
+import { downloadTextFile, safeExportName, sessionJson, sessionMarkdown } from "./export";
 import { useT } from "./i18n";
-import type { Message, RawBlock, SessionSummary, ToolPart } from "./types";
+import { DRAFT_PREFIX, cleanStatusText, desktopNotify, emptyStateText, ensureNotificationPermission, isDraftId, migrateAttachmentMap, partialResultText } from "./appHelpers";
+import { useStationPrefs } from "./hooks/useStationPrefs";
+import { SB_DEFAULT_WIDTH } from "./stationPrefs";
+import type { Message, RawBlock, SessionDetail, SessionSummary, ToolPart } from "./types";
+
+// 设置弹窗（含 ManagePanels）按需加载，避免进入首屏主包
+const SettingsDialog = lazy(() => import("./components/SettingsDialog").then((m) => ({ default: m.SettingsDialog })));
 
 interface LiveTurn {
   sessionFile: string;
@@ -55,43 +63,6 @@ const EMPTY_TURN: LiveTurn = {
   running: false,
   startedAt: 0,
 };
-
-const DRAFT_PREFIX = "draft:";
-
-/** 清洗扩展状态文本：去掉 ANSI 颜色/样式转义序列与控制字符，合并多行 */
-
-// biome-ignore lint/suspicious/noControlCharactersInRegex: 清洗 ANSI 序列与控制字符需匹配控制字符本身
-const ANSI_CSI_RE = /\u001b\[[0-9;]*[A-Za-z]/g;
-// biome-ignore lint/suspicious/noControlCharactersInRegex: 清洗 ANSI 残留与控制字符需匹配控制字符本身
-const CONTROL_CHARS_RE = /[\u0000-\u0008\u000b-\u001a\u001c-\u001f\u007f]/g;
-
-function emptyStateText(
-  detailLoading: boolean,
-  onDraft: boolean,
-  hasFile: boolean,
-  tr: (s: string) => string,
-): string {
-  if (detailLoading) return tr("加载中…");
-  if (onDraft) {
-    if (hasFile) return tr("分叉已就绪，确认或修改输入框中的内容后发送");
-    return tr("新会话已就绪，选择目录或分支后直接输入消息");
-  }
-  return tr("这个会话还没有消息");
-}
-
-function cleanStatusText(raw: string): string {
-  return (
-    raw
-      // 标准 CSI 序列（ESC[...m 等）
-      .replace(ANSI_CSI_RE, "")
-      // ESC 字节被剥离后残留的 SGR 片段（如 [39m、[2m）
-      .replace(/\[\d+(?:;\d+)*m/g, "")
-      // 其余控制字符（保留换行稍后合并）
-      .replace(CONTROL_CHARS_RE, "")
-      .replace(/\s+/g, " ")
-      .trim()
-  );
-}
 
 interface Toast {
   id: number;
@@ -113,66 +84,33 @@ interface OutgoingMessage {
   createdAt: number;
 }
 
-function isDraftId(id: string | null): boolean {
-  return Boolean(id && id.startsWith(DRAFT_PREFIX));
-}
-
-/** 浏览器桌面通知：未授权或环境不支持时静默跳过 */
-function desktopNotify(title: string, body: string, tag?: string) {
-  if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
-  try {
-    const n = new Notification(title, { body, tag });
-    n.onclick = () => {
-      window.focus();
-      n.close();
-    };
-  } catch {
-    // 部分环境（如无权限的 iframe）会抛错，忽略
-  }
-}
-
-/** 首次发送消息时顺手请求通知权限（需用户手势） */
-function ensureNotificationPermission() {
-  if (typeof Notification === "undefined" || Notification.permission !== "default") return;
-  try {
-    void Notification.requestPermission().catch(() => {});
-  } catch (e) {
-    void e;
-  }
-}
-
-function partialResultText(partialResult: unknown): string {
-  const content = (partialResult as { content?: unknown } | undefined)?.content;
-  if (!Array.isArray(content)) return "";
-  return content
-    .filter((b): b is { type?: string; text?: string } => Boolean(b) && typeof b === "object" && (b as { type?: string }).type === "text")
-    .map((b) => b.text ?? "")
-    .join("");
-}
-
 export function App() {
   const tr = useT();
   const { sessions, error } = useSessions();
+  const {
+    sbWidth,
+    setSbWidth,
+    sbOpen,
+    setSbOpen,
+    codeWrap,
+    setCodeWrap,
+    savedDirs,
+    setSavedDirs,
+    defaultCwd,
+    applyStationPrefs,
+  } = useStationPrefs();
   const [activeId, setActiveId] = useState<string | null>(null);
   const [panelOpen, setPanelOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const [fileOpenRequest, setFileOpenRequest] = useState<{
     path: string;
     cwd: string;
     tick: number;
   } | null>(null);
-  const [sbOpen, setSbOpen] = useState(true);
   const [archivedOverrides, setArchivedOverrides] = useState<Record<string, boolean>>({});
   // 已发起删除的会话 id：服务端 SSE 刷新前先在界面上隐藏
   const [deletedIds, setDeletedIds] = useState<Set<string>>(() => new Set());
-  const [sbWidth, setSbWidth] = useState<number>(() => {
-    try {
-      const n = Number(localStorage.getItem("pi-station:sb-width"));
-      return n >= 180 && n <= 560 ? n : 224;
-    } catch {
-      return 224;
-    }
-  });
   const [live, setLive] = useState<LiveTurn>(EMPTY_TURN);
   /** 实时工具卡（tool_execution_start → update → end），用于展示运行中工具的输出/diff */
   const [liveTools, setLiveTools] = useState<ToolPart[]>([]);
@@ -193,12 +131,49 @@ export function App() {
   outgoingRef.current = outgoing;
   const [pinSignal, setPinSignal] = useState(0);
   const reloadTimerRef = useRef<number | null>(null);
-  const [images, setImages] = useState<AttachedImage[]>([]);
-  const imagesRef = useRef<AttachedImage[]>([]);
+  // 待发送的图片/文件附件同样按会话 id 隔离，切换会话时各自保留
+  const [imagesBySession, setImagesBySession] = useState<Record<string, AttachedImage[]>>({});
+  const [filesBySession, setFilesBySession] = useState<Record<string, AttachedFile[]>>({});
+  const activeKey = activeId ?? "";
+  const images = imagesBySession[activeKey] ?? [];
+  const imagesRef = useRef<AttachedImage[]>(images);
   imagesRef.current = images;
-  const [files, setFiles] = useState<AttachedFile[]>([]);
-  const filesRef = useRef<AttachedFile[]>([]);
+  const files = filesBySession[activeKey] ?? [];
+  const filesRef = useRef<AttachedFile[]>(files);
   filesRef.current = files;
+  const setImagesFor = (key: string, value: AttachedImage[] | ((prev: AttachedImage[]) => AttachedImage[])) => {
+    setImagesBySession((prev) => {
+      const cur = prev[key] ?? [];
+      const next = typeof value === "function" ? value(cur) : value;
+      if (next === cur) return prev;
+      if (next.length === 0) {
+        if (!(key in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[key];
+        return copy;
+      }
+      return { ...prev, [key]: next };
+    });
+  };
+  const setFilesFor = (key: string, value: AttachedFile[] | ((prev: AttachedFile[]) => AttachedFile[])) => {
+    setFilesBySession((prev) => {
+      const cur = prev[key] ?? [];
+      const next = typeof value === "function" ? value(cur) : value;
+      if (next === cur) return prev;
+      if (next.length === 0) {
+        if (!(key in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[key];
+        return copy;
+      }
+      return { ...prev, [key]: next };
+    });
+  };
+  const migrateAttachments = (pairs: Iterable<[string, string]>) => {
+    const list = [...pairs];
+    setImagesBySession((prev) => migrateAttachmentMap(prev, list));
+    setFilesBySession((prev) => migrateAttachmentMap(prev, list));
+  };
   const [bashRun, setBashRun] = useState<{
     id: string;
     command: string;
@@ -282,21 +257,6 @@ export function App() {
       return next;
     });
   };
-  const [savedDirs, setSavedDirs] = useState<string[]>(() => {
-    try {
-      const raw = JSON.parse(localStorage.getItem("pi-station:saved-dirs") ?? "[]");
-      return Array.isArray(raw) ? raw.filter((x): x is string => typeof x === "string") : [];
-    } catch {
-      return [];
-    }
-  });
-  const [defaultCwd, setDefaultCwd] = useState<string>(() => {
-    try {
-      return localStorage.getItem("pi-station:default-cwd") ?? "";
-    } catch {
-      return "";
-    }
-  });
   const pickedOnce = useRef(false);
   const activeRef = useRef<SessionSummary | null>(null);
   const sessionsRef = useRef<SessionSummary[]>([]);
@@ -350,6 +310,7 @@ export function App() {
       return idMap.get(prev) ?? prev;
     });
     migrateInputDrafts(idMap);
+    migrateAttachments(idMap);
     // 乐观消息从草稿 id 迁到真实会话 id，避免加载详情时消息短暂消失
     setOutgoing((prev) => {
       if (!prev.some((o) => idMap.has(o.sessionId))) return prev;
@@ -795,6 +756,7 @@ export function App() {
             setActiveId((prev) => (prev === draftId ? real.id : prev));
             recordSessionAliases([[draftId, real.id]]);
             migrateInputDrafts([[draftId, real.id]]);
+            migrateAttachments([[draftId, real.id]]);
             if (wasActive) {
               if (st.model?.id) {
                 setStateModel(st.model.provider ? `${st.model.provider}/${st.model.id}` : st.model.id);
@@ -833,10 +795,6 @@ export function App() {
     setPendingSend(false);
     setOutgoing([]);
     outgoingRef.current = [];
-    setImages([]);
-    imagesRef.current = [];
-    setFiles([]);
-    filesRef.current = [];
     setBashRun(null);
     setCompacting(false);
     setQueue([]);
@@ -882,7 +840,7 @@ export function App() {
     document.title = pendingUiCount > 0 ? `● ${pendingUiCount > 1 ? `(${pendingUiCount}) ` : ""}${base}` : base;
   }, [pendingUiCount]);
 
-  // ⌘B / Ctrl+B 收起或展开左侧栏；⌘, / Ctrl+, 打开设置
+  // ⌘B 收起/展开左侧栏；⌘, 打开设置；⌘K 打开命令面板
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === "b") {
@@ -891,6 +849,9 @@ export function App() {
       } else if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key === ",") {
         e.preventDefault();
         setSettingsOpen(true);
+      } else if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -905,19 +866,15 @@ export function App() {
     document.body.style.userSelect = "none";
     document.body.style.cursor = "col-resize";
     const onMove = (ev: PointerEvent) => {
-      lastW = Math.min(560, Math.max(180, Math.round(startW + ev.clientX - startX)));
-      setSbWidth(lastW);
+      lastW = startW + ev.clientX - startX;
+      setSbWidth(lastW, { persist: false });
     };
     const onUp = () => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       document.body.style.userSelect = "";
       document.body.style.cursor = "";
-      try {
-        localStorage.setItem("pi-station:sb-width", String(lastW));
-      } catch {
-        // 忽略无痕模式/禁用存储导致的写入失败
-      }
+      setSbWidth(lastW);
     };
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
@@ -941,6 +898,38 @@ export function App() {
       }
       const out = await rpcExport(s.cwd, s.file);
       notify(out ? tr("已导出：{path}", { path: out }) : tr("已导出"));
+    } catch (e) {
+      setRpcError(String(e));
+    }
+  }
+
+  async function fetchSessionForExport(s: SessionSummary): Promise<SessionDetail> {
+    const res = await fetch(`/api/sessions/${encodeURIComponent(s.id)}`, { cache: "no-store" });
+    if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+    return (await res.json()) as SessionDetail;
+  }
+
+  async function exportMarkdownSession(s: SessionSummary) {
+    if (!s.cwd || isDraftId(s.id)) return;
+    setRpcError(null);
+    try {
+      const detail = await fetchSessionForExport(s);
+      const name = `${safeExportName(detail.name || detail.id)}.md`;
+      downloadTextFile(name, sessionMarkdown(detail), "text/markdown");
+      notify(tr("已下载：{name}", { name }));
+    } catch (e) {
+      setRpcError(String(e));
+    }
+  }
+
+  async function exportJsonSession(s: SessionSummary) {
+    if (!s.cwd || isDraftId(s.id)) return;
+    setRpcError(null);
+    try {
+      const detail = await fetchSessionForExport(s);
+      const name = `${safeExportName(detail.name || detail.id)}.json`;
+      downloadTextFile(name, sessionJson(detail), "application/json");
+      notify(tr("已下载：{name}", { name }));
     } catch (e) {
       setRpcError(String(e));
     }
@@ -1089,58 +1078,11 @@ export function App() {
   }
 
   function saveDir(dir: string) {
-    setSavedDirs((prev) => {
-      const next = prev.includes(dir) ? prev : [dir, ...prev];
-      try {
-        localStorage.setItem("pi-station:saved-dirs", JSON.stringify(next));
-      } catch {
-        // 忽略存储不可用
-      }
-      return next;
-    });
+    setSavedDirs((prev) => (prev.includes(dir) ? prev : [dir, ...prev]));
   }
 
   function removeSavedDir(dir: string) {
-    setSavedDirs((prev) => {
-      const next = prev.filter((d) => d !== dir);
-      try {
-        localStorage.setItem("pi-station:saved-dirs", JSON.stringify(next));
-      } catch {
-        // 忽略存储不可用
-      }
-      return next;
-    });
-  }
-
-  function applyStationPrefs(patch: StationPrefsPatch) {
-    if (patch.sbWidth !== undefined) {
-      const width = Math.min(560, Math.max(180, Math.round(patch.sbWidth)));
-      setSbWidth(width);
-      try {
-        localStorage.setItem("pi-station:sb-width", String(width));
-      } catch {
-        // 忽略存储不可用
-      }
-    }
-    if (patch.defaultCwd !== undefined) {
-      const dir = patch.defaultCwd.trim();
-      setDefaultCwd(dir);
-      try {
-        if (dir) localStorage.setItem("pi-station:default-cwd", dir);
-        else localStorage.removeItem("pi-station:default-cwd");
-      } catch {
-        // 忽略存储不可用
-      }
-    }
-    if (patch.savedDirs !== undefined) {
-      const next = Array.from(new Set(patch.savedDirs.map((d) => d.trim()).filter(Boolean)));
-      setSavedDirs(next);
-      try {
-        localStorage.setItem("pi-station:saved-dirs", JSON.stringify(next));
-      } catch {
-        // 忽略存储不可用
-      }
-    }
+    setSavedDirs((prev) => prev.filter((d) => d !== dir));
   }
 
   function changeDraftCwd(nextCwd: string) {
@@ -1292,6 +1234,7 @@ export function App() {
   }
 
   function addImageFiles(files: File[]) {
+    const targetKey = activeIdRef.current ?? "";
     const imgs = files.filter((f) => f.type.startsWith("image/")).slice(0, 5);
     for (const file of imgs) {
       if (file.size > 15 * 1024 * 1024) {
@@ -1302,7 +1245,7 @@ export function App() {
       reader.onload = () => {
         const dataUrl = String(reader.result ?? "");
         const base64 = dataUrl.includes(",") ? (dataUrl.split(",")[1] ?? "") : dataUrl;
-        setImages((prev) => {
+        setImagesFor(targetKey, (prev) => {
           if (prev.length >= 5) return prev;
           return [
             ...prev,
@@ -1324,6 +1267,7 @@ export function App() {
   const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
 
   function addFiles(raw: File[]) {
+    const targetKey = activeIdRef.current ?? "";
     const next: AttachedFile[] = [];
     let room = MAX_ATTACHED_FILES - filesRef.current.length;
     if (room <= 0) {
@@ -1352,7 +1296,7 @@ export function App() {
       room -= 1;
     }
     if (next.length > 0) {
-      setFiles((prev) => [...prev, ...next].slice(0, MAX_ATTACHED_FILES));
+      setFilesFor(targetKey, (prev) => [...prev, ...next].slice(0, MAX_ATTACHED_FILES));
     }
   }
 
@@ -1400,6 +1344,7 @@ export function App() {
             setActiveId((prev) => (prev === cur.id ? real.id : prev));
             recordSessionAliases([[cur.id, real.id]]);
             migrateInputDrafts([[cur.id, real.id]]);
+            migrateAttachments([[cur.id, real.id]]);
             setDraftBash((prev) => {
               const next = { ...prev };
               delete next[cur.id];
@@ -1683,9 +1628,8 @@ export function App() {
     const expandedPrompt = t ? (await expandFileRefs(cur.cwd, t)).prompt : t;
     const promptText = [expandedPrompt, fileBlocks].filter(Boolean).join("\n\n");
     const restoreAttachments = () => {
-      setImages(curImages);
-      setFiles(curFiles);
-      filesRef.current = curFiles;
+      setImagesFor(cur.id, curImages);
+      setFilesFor(cur.id, curFiles);
     };
     // 乐观显示：发送瞬间就把它放进消息流，不必等 RPC / 落盘
     const displayText = [promptText, curImages.length > 0 ? `[图片×${curImages.length}]` : ""].filter(Boolean).join("\n");
@@ -1706,10 +1650,8 @@ export function App() {
     setOutgoing(nextOutgoing);
     setPinSignal((v) => v + 1);
     setInput("", cur.id);
-    setImages([]);
-    imagesRef.current = [];
-    setFiles([]);
-    filesRef.current = [];
+    setImagesFor(cur.id, []);
+    setFilesFor(cur.id, []);
     setPendingSend(true);
 
     try {
@@ -1995,6 +1937,8 @@ export function App() {
             onDeleteSessions={(list) => void deleteSessionItems(list)}
             onRenameSession={renameSessionItem}
             onExportSession={(s) => void exportSessionItem(s)}
+            onExportMarkdown={(s) => void exportMarkdownSession(s)}
+            onExportJson={(s) => void exportJsonSession(s)}
             onCloneSession={(s) => void cloneCurrentSession(s)}
             onCollapse={() => setSbOpen(false)}
             onOpenSettings={() => setSettingsOpen(true)}
@@ -2015,14 +1959,7 @@ export function App() {
             aria-orientation="vertical"
             aria-label={tr("调整侧边栏宽度")}
             onPointerDown={startSidebarResize}
-            onDoubleClick={() => {
-              setSbWidth(224);
-              try {
-                localStorage.setItem("pi-station:sb-width", "224");
-              } catch {
-                // 忽略存储不可用
-              }
-            }}
+            onDoubleClick={() => setSbWidth(SB_DEFAULT_WIDTH)}
             title={tr("拖拽调整宽度，双击复位")}
           />
         </div>
@@ -2077,7 +2014,8 @@ export function App() {
           <div className="placeholder">{emptyStateText(detailLoading, onDraft, current.file.endsWith(".jsonl"), tr)}</div>
         )}
         {current && (messages.length > 0 || streaming || bashRun || compacting) && (
-          <ChatThread
+          <ErrorBoundary compact resetKey={current.id}>
+            <ChatThread
             messages={messages}
             onFork={!onDraft && !streaming && !bashRun ? (id) => void forkFromEntry(id) : undefined}
             onBranchAt={!onDraft && !streaming && !bashRun ? (id) => void branchAtEntry(id) : undefined}
@@ -2098,6 +2036,7 @@ export function App() {
               if (current) openEditedFile(current, path);
             }}
           />
+          </ErrorBoundary>
         )}
 
         {renderUiRequest()}
@@ -2133,10 +2072,10 @@ export function App() {
           onToggleQueueMode={() => setQueueMode((m) => (m === "steer" ? "followUp" : "steer"))}
           images={images}
           onAddImageFiles={addImageFiles}
-          onRemoveImage={(id) => setImages((prev) => prev.filter((i) => i.id !== id))}
+          onRemoveImage={(id) => setImagesFor(activeIdRef.current ?? "", (prev) => prev.filter((i) => i.id !== id))}
           files={files}
           onAddFiles={addFiles}
-          onRemoveFile={(id) => setFiles((prev) => prev.filter((f) => f.id !== id))}
+          onRemoveFile={(id) => setFilesFor(activeIdRef.current ?? "", (prev) => prev.filter((f) => f.id !== id))}
           focusSignal={focusTick}
           isNew={messages.length === 0}
           cwd={current?.cwd ?? null}
@@ -2244,19 +2183,50 @@ export function App() {
       </div>
 
       {settingsOpen && (
-        <SettingsDialog
-          cwd={current?.cwd ?? null}
-          activeSession={activeSavedSession}
-          knownCwds={knownCwds}
-          sbWidth={sbWidth}
-          defaultCwd={defaultCwd}
-          savedDirs={savedDirs}
-          sessionRunning={streaming || pendingSend || Boolean(bashRun)}
-          sidebarOffset={sbOpen ? sbWidth : 0}
-          onApplyStation={applyStationPrefs}
-          onClose={() => setSettingsOpen(false)}
-        />
+        <Suspense fallback={null}>
+          <SettingsDialog
+            cwd={current?.cwd ?? null}
+            activeSession={activeSavedSession}
+            knownCwds={knownCwds}
+            sbWidth={sbWidth}
+            defaultCwd={defaultCwd}
+            savedDirs={savedDirs}
+            sessionRunning={streaming || pendingSend || Boolean(bashRun)}
+            sidebarOffset={sbOpen ? sbWidth : 0}
+            codeWrap={codeWrap}
+            onApplyStation={applyStationPrefs}
+            onClose={() => setSettingsOpen(false)}
+          />
+        </Suspense>
       )}
+
+      <CommandPalette
+        open={paletteOpen}
+        actions={[
+          { id: "new-session", label: tr("新建会话"), hint: tr("在默认目录创建新会话"), run: () => newSession() },
+          { id: "settings", label: tr("打开设置"), hint: "⌘,", run: () => setSettingsOpen(true) },
+          {
+            id: "toggle-sidebar",
+            label: sbOpen ? tr("收起侧边栏") : tr("展开侧边栏"),
+            hint: "⌘B",
+            run: () => setSbOpen((v) => !v),
+          },
+          {
+            id: "toggle-panel",
+            label: panelOpen ? tr("关闭文件面板") : tr("打开文件面板"),
+            run: () => setPanelOpen((v) => !v),
+          },
+          {
+            id: "toggle-code-wrap",
+            label: codeWrap ? tr("关闭代码块自动换行") : tr("开启代码块自动换行"),
+            run: () => setCodeWrap((v) => !v),
+          },
+        ] satisfies PaletteAction[]}
+        sessions={sidebarSessions}
+        activeId={activeId}
+        onSelectSession={(s) => selectSession(s)}
+        onClose={() => setPaletteOpen(false)}
+      />
     </div>
   );
 }

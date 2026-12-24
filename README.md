@@ -86,7 +86,9 @@ npm run dev       # Vite dev server on 30143, proxying /api to 30142
 - **Three-pane layout**: left session sidebar (grouped by project, drag-to-reorder projects, collapsible groups, width resizable from 180–560px, toggle with `⌘B`) / centered message stream (max 1040px) / collapsible right context panel. Rename, export, and file-panel buttons sit in the top-right corner.
 - **Live updates via SSE**: session lists refresh in real time and follow the active branch of each session JSONL (walking `parentId` links).
 - **Branch browser & bookmarks**: parses pi's full session tree (folding `label` entries). A branch switcher appears at the top when multiple branches exist; non-active branches open in a read-only historical view where you can still **Edit & resend** via `fork`. Supports pi `/label` bookmarks and local per-session bookmarks (stored in `localStorage`) that scroll to and highlight a message.
-- **Context menus**: right-click or hover `⋯` on a session for rename, export HTML, clone as new session, or archive/restore. Session files are never deleted by archive.
+- **Conversation navigation rail**: a minimal persistent vertical rail on the right side of the conversation marks only user messages (blue dots) and assistant text replies (gray dots), ignoring tool calls and thinking blocks. Nodes are placed by their position in the session and the current node is highlighted while scrolling; hovering or keyboard-focusing expands a navigation list (role, time and preview) to the left, and clicking a node or list entry smoothly scrolls to the message and briefly highlights it.
+- **Context menus**: right-click or hover `⋯` on a session for rename, export HTML / Markdown / JSON, clone as new session, or archive/restore. Session files are never deleted by archive.
+- **Command palette**: press `⌘K` / `Ctrl+K` to search sessions or run quick actions (new session, open settings, toggle sidebar/panel, toggle code wrapping). Sidebar collapsed state persists across reloads.
 - **Multi-session status & notifications**: sidebar dots indicate running (blue), awaiting extension input (amber), and finished-but-unread (green) sessions, with a `●` prefix when extension requests are unanswered. Background completions and pending extension requests trigger in-app toasts and browser notifications (permission requested on first send; unfocused-page completions also notify).
 
 ### Messaging & Tools
@@ -96,13 +98,13 @@ npm run dev       # Vite dev server on 30143, proxying /api to 30142
 - **Queueing & interruption**: send with `⌘Enter` / `Ctrl+Enter` (running turns queue via `steer`), abort with `Esc` or the stop button, switch queue mode (`steer` / `follow-up`), and view or clear queued messages.
 - **Model, thinking & directory controls**: model and thinking-level menus pop upward above the bottom-left of the composer. New-session drafts expose directory and git branch pickers right above the input (dropdown filter, manual path, native folder picker with `localStorage` favorites, local branches or create-new-branch — branch checkout runs before the first message and aborts safely on conflicts).
 - **Rich tool cards**: `edit` renders line-level diffs (additions, deletions, context) and `write` renders file previews, with `+added −removed` summaries in the header. Running tools update live (`bash` auto-expands and follows output). Click any card to inspect full output.
-- **Markdown & code**: headings, lists, tables, blockquotes, and highlighted code blocks (highlight.js light theme) with language labels and one-click copy. Hovering a message offers copy, quote-to-composer (`> ` prefix), and bookmark actions.
+- **Markdown & code**: headings, lists, tables, blockquotes, and highlighted code blocks (highlight.js light theme, loaded on demand) with language labels and one-click copy. Code block auto-wrapping can be toggled in settings. Hovering a message offers copy, quote-to-composer (`> ` prefix), and bookmark actions.
 - **Full pi history rendering**: renders assistant `thinking` blocks, `compaction` dividers (expandable summaries), `branch_summary`, `context_edit` markers, `custom_message` extension messages, and inline images from user/tool entries.
 
 ### Forking, Attachments & Commands
 
 - **Edit & resend / fork**: hover a user message for **Edit & resend** (or clone from the session menu) to `fork` into a new branch session without modifying the original. When forking the first user message of a session (nothing precedes the fork point), the original session is automatically **archived** after your edited message is sent — keeping the sidebar free of duplicate-looking threads while remaining recoverable from Archived.
-- **Attachments & multimodal input**: paste or drag images into the composer (thumbnail previews, removable), or click the paperclip / drag arbitrary files. Text files are inlined as `<file>` blocks, images are sent as image attachments, and other files are saved to `~/.pi/agent/pi-station-uploads/` with the path attached for the agent to read.
+- **Attachments & multimodal input**: paste or drag images into the composer (thumbnail previews, removable), or click the paperclip / drag arbitrary files. Pending attachments are kept per session, so switching sessions preserves them. Text files are inlined as `<file>` blocks, images are sent as image attachments, and other files are saved to `~/.pi/agent/pi-station-uploads/` with the path attached for the agent to read.
 - **`@` file references**: typing `@` opens project file completion (`git ls-files` first, respecting `.gitignore`, falling back to directory traversal outside git repos) with arrow-key / Tab / Enter selection. Matched text files are attached as `<file name="...">` blocks (100 KB per file, 300 KB total cap; binary or oversized files keep the literal `@path`), collapsed into expandable cards in sent messages.
 - **Slash commands & shell**: the `/` menu includes `/compact`, `/clone`, `/export`, and `/new` (mapped to pi RPCs), plus RPC commands returned by pi. Typing `!command` runs directly through pi's `bash` RPC (`Enter` to run, `Esc` to abort) with output recorded in the session.
 
@@ -133,7 +135,14 @@ Open via the sidebar **Settings** button or `⌘,` / `Ctrl+,`. The modal shares 
   - **Skills**: aggregates user (`~/.pi/agent/skills`, `~/.agents/skills`), project (`.pi/skills`), and package skills with keyword and source filters, `SKILL.md` preview, and create/edit/delete for user and project skills.
   - **Plugins**: manages `settings.json` `packages` (npm / git / local packages with version, install status, and resource counts, plus add/remove) and local extensions under `~/.pi/agent/extensions`.
   - Panel footers offer **Refresh** and **Restart all RPC hosts** (skipping draft sessions) to apply model / MCP / skill / plugin changes.
-- **Interface tab**: sidebar width, default directory for new sessions, and favorite directories (`localStorage`).
+- **Interface tab**: settings search box, sidebar width, default directory for new sessions, favorite directories, code block auto-wrapping, and a keyboard-shortcut reference (`localStorage`).
+
+### Performance & Runtime Hardening
+
+- Heavy UI (settings, terminal, file viewer, syntax highlighting) is code-split and loaded on demand.
+- JSON and static responses are gzip-compressed when the client supports it; session detail responses carry `ETag` and answer `304 Not Modified`; session images are cached immutably.
+- Session parsing cache is bounded by total byte size; session lists are computed concurrently.
+- All `/api/*` requests and the terminal WebSocket validate `Origin`/`Host` (loopback or same-origin only) and JSON endpoints require `application/json`; malformed URL encoding returns `400` instead of crashing the server. Render errors are isolated by an error boundary.
 
 ### Extension UI Bridge
 
@@ -152,7 +161,7 @@ src/
   styles.css              All styles (no CSS/UI framework)
   components/
     Sidebar.tsx           Project-grouped session sidebar
-    ChatThread.tsx        Message stream, tool cards, branch & bookmark bar
+    ChatThread.tsx        Message stream, tool cards, branch & bookmark bar, conversation navigation rail
     Composer.tsx          Prompt editor, attachments, @ mentions, / and ! commands
     ContextMeter.tsx      Context usage popover and compaction controls
     ContextPanel.tsx      Right-hand Files / Diff / Terminal panel
@@ -161,6 +170,21 @@ src/
     SettingsDialog.tsx    Unified settings and management dialog
     ManagePanels.tsx      Model / Subagent / MCP / Skill / Plugin panels
     SessionRuntimeMenu.tsx  Per-session RPC runtime controls
+    CommandPalette.tsx    ⌘K command palette
+    ErrorBoundary.tsx     Render error isolation
+  export.ts               Markdown / JSON session export helpers
+test/                     Node test runner tests (messages + server security/ETag)
+```
+
+## Development
+
+```bash
+npm run dev        # Vite dev server (proxying /api to 30142)
+npm run dev:api    # Node API server
+npm run typecheck  # tsc --noEmit
+npm run lint       # Biome lint
+npm run test       # Node test runner (requires Node 22.6+ for TS stripping)
+npm run build      # Production build
 ```
 
 ## Known Limitations

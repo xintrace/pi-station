@@ -419,6 +419,15 @@ export function InfoIcon(props: IconProps) {
   );
 }
 
+export function ListIcon(props: IconProps) {
+  return (
+    <Base {...props}>
+      <path d="M5.6 4h8.4M5.6 8h8.4M5.6 12h8.4" />
+      <path d="M2.6 4h.01M2.6 8h.01M2.6 12h.01" strokeWidth="2" />
+    </Base>
+  );
+}
+
 export function EyeIcon(props: IconProps) {
   return (
     <Base {...props}>

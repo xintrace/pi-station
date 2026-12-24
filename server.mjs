@@ -1,14 +1,33 @@
 #!/usr/bin/env node
 import { createServer } from "node:http";
 import { readFile, readdir, stat, writeFile, mkdir, rename, unlink, open, rm } from "node:fs/promises";
-import { chmodSync, existsSync, watch } from "node:fs";
+import { existsSync, watch } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve, extname, relative, sep, dirname, basename, isAbsolute } from "node:path";
+import { join, resolve, extname, dirname, basename, isAbsolute } from "node:path";
 import { execFile, spawn } from "node:child_process";
-import { createRequire } from "node:module";
+import { createHash } from "node:crypto";
 import { pathToFileURL } from "node:url";
-import * as pty from "node-pty";
-import { WebSocket, WebSocketServer } from "ws";
+import { attachTerminal } from "./server/terminal.mjs";
+import { isWithin, normalizeCwd, realpathSafe, writeTextAtomic } from "./server/paths.mjs";
+import { runGit } from "./server/git.mjs";
+import { listProjectFiles, rankProjectFiles } from "./server/project-files.mjs";
+import {
+  json,
+  jsonWithEtag,
+  looksBinaryBuffer,
+  parseRequestUrl,
+  readBufferBody,
+  readJsonBody,
+  requestOriginAllowed,
+  sanitizeUploadName,
+} from "./server/http.mjs";
+import {
+  buildSessionBranches,
+  collectEditedFiles,
+  computeContextTokens,
+  slimEntry,
+  userMessagePreview,
+} from "./server/session-shapes.mjs";
 
 const PORT = Number(process.env.PI_STATION_PORT ?? 30142);
 const HOST = process.env.PI_STATION_HOST ?? "127.0.0.1";
@@ -20,95 +39,29 @@ const UPLOAD_TEXT_MAX_BYTES = 100 * 1024;
 const DIST = resolve(import.meta.dirname, "dist");
 const MIME = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".json": "application/json", ".png": "image/png", ".ico": "image/x-icon" };
 
-function realpathSafe(p) {
-  return import("node:fs/promises").then((m) => m.realpath(p));
-}
 
-async function normalizeCwd(raw) {
-  let p = String(raw ?? "").trim();
-  if (p === "~") p = homedir();
-  else if (p.startsWith("~/")) p = join(homedir(), p.slice(2));
-  return realpathSafe(p);
-}
 
-function isWithin(root, target) {
-  const rel = relative(root, target);
-  return rel === "" || (!rel.startsWith("..") && !rel.startsWith(sep) && !/^[a-zA-Z]:/.test(rel));
-}
 
-function runGit(cwd, args) {
-  return new Promise((resolvePromise, reject) => {
-    execFile("git", args, { cwd, maxBuffer: 4 * 1024 * 1024 }, (err, stdout) => {
-      if (err && !stdout) return reject(err);
-      resolvePromise(String(stdout ?? ""));
-    });
-  });
-}
-
-// 项目文件列表（供输入框 @ 引用补全）：优先 git ls-files（遵守 .gitignore），非仓库回退目录遍历
-const projectFilesCache = new Map();
-const PROJECT_SKIP_DIRS = new Set([
-  ".git", "node_modules", "dist", "build", ".next", ".nuxt", ".cache", ".turbo",
-  "coverage", ".venv", "venv", "__pycache__", "target", ".idea", ".vscode",
-]);
-const PROJECT_MAX_FILES = 8000;
-
-async function walkProjectFiles(root, dir = "", depth = 0, out = []) {
-  if (depth > 8 || out.length >= PROJECT_MAX_FILES) return out;
-  let entries;
-  try {
-    entries = await readdir(join(root, dir), { withFileTypes: true });
-  } catch {
-    return out;
-  }
-  for (const e of entries) {
-    if (out.length >= PROJECT_MAX_FILES) break;
-    if (e.name.startsWith(".") || PROJECT_SKIP_DIRS.has(e.name)) continue;
-    const rel = dir ? `${dir}/${e.name}` : e.name;
-    if (e.isDirectory()) await walkProjectFiles(root, rel, depth + 1, out);
-    else if (e.isFile()) out.push(rel);
-  }
-  return out;
-}
-
-async function listProjectFiles(root) {
-  const hit = projectFilesCache.get(root);
-  if (hit && Date.now() - hit.at < 3000) return hit.files;
-  let files = [];
-  try {
-    const out = await runGit(root, ["ls-files", "--cached", "--others", "--exclude-standard", "-z"]);
-    files = out.split("\0").filter(Boolean);
-  } catch {
-    files = [];
-  }
-  if (files.length === 0) files = await walkProjectFiles(root);
-  files = [...new Set(files)].slice(0, PROJECT_MAX_FILES);
-  projectFilesCache.set(root, { at: Date.now(), files });
-  return files;
-}
-
-function rankProjectFiles(files, q) {
-  const query = String(q ?? "").trim().replace(/^\.\//, "").toLowerCase();
-  if (!query) {
-    return files
-      .slice()
-      .sort((a, b) => a.split("/").length - b.split("/").length || a.localeCompare(b))
-      .slice(0, 50);
-  }
-  const scored = [];
-  for (const f of files) {
-    const lower = f.toLowerCase();
-    if (!lower.includes(query)) continue;
-    const base = lower.slice(lower.lastIndexOf("/") + 1);
-    const score = base.startsWith(query) ? 0 : base.includes(query) ? 1 : lower.startsWith(query) ? 2 : 3;
-    scored.push({ f, score });
-  }
-  scored.sort((a, b) => a.score - b.score || a.f.length - b.f.length || a.f.localeCompare(b.f));
-  return scored.slice(0, 50).map((x) => x.f);
-}
-
-// 内存缓存：文件 mtime/size -> 解析结果
+// 内存缓存：文件 mtime/size -> 解析结果（按字节容量裁剪，避免长驻进程无限增长）
 const cache = new Map();
+const CACHE_MAX_BYTES = 200 * 1024 * 1024;
+let cacheBytes = 0;
+
+function pruneCache() {
+  while (cacheBytes > CACHE_MAX_BYTES && cache.size > 1) {
+    const oldestKey = cache.keys().next().value;
+    const entry = cache.get(oldestKey);
+    cacheBytes -= entry?.bytes ?? 0;
+    cache.delete(oldestKey);
+  }
+}
+
+function dropCache(key) {
+  const entry = cache.get(key);
+  if (!entry) return;
+  cacheBytes -= entry.bytes ?? 0;
+  cache.delete(key);
+}
 
 let modelWindowsCache = { mtimeMs: -1, storeMtimeMs: -1, map: new Map() };
 
@@ -165,215 +118,6 @@ async function modelContextWindow(modelKey) {
   }
 }
 
-function usageTokens(u) {
-  if (!u) return 0;
-  return u.totalTokens || ((u.input ?? 0) + (u.output ?? 0) + (u.cacheRead ?? 0) + (u.cacheWrite ?? 0));
-}
-
-function estimateMessageChars(m) {
-  const c = m?.content;
-  if (typeof c === "string") return c.length;
-  if (!Array.isArray(c)) return 0;
-  let n = 0;
-  for (const b of c) {
-    if (!b || typeof b !== "object") continue;
-    if (b.type === "text" && b.text) n += b.text.length;
-    else if (b.type === "thinking" && b.thinking) n += b.thinking.length;
-    else if (b.type === "image") n += 4800;
-    else if (b.type === "toolCall") n += (b.name ?? "").length + JSON.stringify(b.arguments ?? {}).length;
-  }
-  return n;
-}
-
-// 与服务端 get_session_stats 一致的口径：最后一条有效 assistant 的 usage + 其后消息的估算
-function computeContextTokens(chain) {
-  let lastUsageIdx = -1;
-  let lastUsageTokens = 0;
-  let lastInvalidatingIdx = -1;
-  chain.forEach((e, i) => {
-    if (e.type === "compaction" || e.type === "context_edit") {
-      lastInvalidatingIdx = i;
-      return;
-    }
-    if (e.type !== "message") return;
-    const m = e.message;
-    if (m?.role === "assistant" && m.stopReason !== "aborted" && m.stopReason !== "error") {
-      const t = usageTokens(m.usage);
-      if (t > 0) { lastUsageIdx = i; lastUsageTokens = t; }
-    }
-  });
-  if (lastUsageIdx === -1 || lastUsageIdx < lastInvalidatingIdx) {
-    // 没有可用 usage（全新会话或刚 compaction 完）
-    if (lastInvalidatingIdx >= 0) return null;
-    let sum = 0;
-    for (const e of chain) {
-      if (e.type === "message" && e.message && e.message.role !== "system") {
-        sum += Math.ceil(estimateMessageChars(e.message) / 4);
-      }
-    }
-    return sum;
-  }
-  let trailing = 0;
-  for (let i = lastUsageIdx + 1; i < chain.length; i += 1) {
-    const e = chain[i];
-    if (e.type === "message" && e.message && e.message.role !== "system") {
-      trailing += Math.ceil(estimateMessageChars(e.message) / 4);
-    }
-  }
-  return lastUsageTokens + trailing;
-}
-
-function userMessagePreview(msg) {
-  const c = msg?.content;
-  const rawText = typeof c === "string" ? c : Array.isArray(c) ? c.find((b) => b?.type === "text")?.text : "";
-  if (!rawText) return "";
-  // 剥离 @ 引用展开的 <file> 块，避免标题被文件内容占据；纯引用时用 @path 作标题
-  let text = rawText.replace(/<file name="[^"]*">\n?[\s\S]*?\n?<\/file>\s*/g, "").trim();
-  if (!text) {
-    const m = rawText.match(/<file name="([^"]*)"/);
-    if (m) text = "@" + m[1];
-  }
-  return text;
-}
-
-/**
- * 构建会话分支列表。pi 的 session 是树（id/parentId），label 条目只是挂在节点上的标记，
- * 这里把 label 条目从分支路径里折叠掉，只保留真正的对话节点。
- */
-function buildSessionBranches(allEntries, activeLeafId) {
-  const byId = new Map();
-  const childCount = new Map();
-  for (const e of allEntries) {
-    if (e.id) byId.set(e.id, e);
-  }
-  for (const e of allEntries) {
-    if (!e.id) continue;
-    const pid = e.parentId && byId.has(e.parentId) ? e.parentId : null;
-    if (pid) childCount.set(pid, (childCount.get(pid) ?? 0) + 1);
-  }
-  // 叶子节点：没有子节点的条目；若叶子本身是 label 条目，沿 parentId 找最近的非 label 祖先
-  const leafCandidates = [];
-  const seenLeaves = new Set();
-  for (const e of allEntries) {
-    if (!e.id) continue;
-    if ((childCount.get(e.id) ?? 0) > 0) continue;
-    let cur = e;
-    const guard = new Set();
-    while (cur && cur.type === "label" && cur.parentId && byId.has(cur.parentId) && !guard.has(cur.id)) {
-      guard.add(cur.id);
-      cur = byId.get(cur.parentId);
-    }
-    if (!cur || !cur.id || cur.type === "label" || seenLeaves.has(cur.id)) continue;
-    seenLeaves.add(cur.id);
-    leafCandidates.push(cur.id);
-  }
-  if (leafCandidates.length === 0 && activeLeafId) leafCandidates.push(activeLeafId);
-
-  const chains = leafCandidates.map((leafId) => {
-    const chain = [];
-    const seen = new Set();
-    let curId = leafId;
-    while (curId && byId.has(curId) && !seen.has(curId)) {
-      seen.add(curId);
-      const e = byId.get(curId);
-      if (e.type !== "label") chain.push(e);
-      curId = e.parentId;
-    }
-    chain.reverse();
-    return { leafId, chain };
-  });
-
-  // labels：后写覆盖，空 label 视为清除
-  const labels = {};
-  for (const e of allEntries) {
-    if (e.type !== "label" || !e.targetId) continue;
-    if (typeof e.label === "string" && e.label) labels[e.targetId] = e.label;
-    else delete labels[e.targetId];
-  }
-
-  chains.sort((a, b) => {
-    const aa = a.leafId === activeLeafId ? 0 : 1;
-    const bb = b.leafId === activeLeafId ? 0 : 1;
-    if (aa !== bb) return aa - bb;
-    const ta = a.chain[a.chain.length - 1]?.timestamp ?? "";
-    const tb = b.chain[b.chain.length - 1]?.timestamp ?? "";
-    return tb.localeCompare(ta);
-  });
-
-  const idsOf = (c) => c.chain.map((e) => e.id);
-  const prefixLen = (a, b) => {
-    let i = 0;
-    while (i < a.length && i < b.length && a[i] === b[i]) i += 1;
-    return i;
-  };
-  const names = chains.map((c, i) => {
-    const ids = idsOf(c);
-    // 1) 分支链上最近一条 label
-    for (let k = c.chain.length - 1; k >= 0; k -= 1) {
-      const lab = labels[c.chain[k].id];
-      if (lab) return lab;
-    }
-    // 2) 分叉点之后第一条 user 消息
-    let diverge = 0;
-    for (let j = 0; j < chains.length; j += 1) {
-      if (j === i) continue;
-      diverge = Math.max(diverge, prefixLen(ids, idsOf(chains[j])));
-    }
-    for (let k = diverge; k < c.chain.length; k += 1) {
-      const e = c.chain[k];
-      if (e.type !== "message" || e.message?.role !== "user") continue;
-      const text = userMessagePreview(e.message).slice(0, 40);
-      if (text) return text;
-    }
-    return chains.length > 1 ? `分支 ${i + 1}` : "当前分支";
-  });
-
-  return {
-    labels,
-    branches: chains.map((c, i) => ({
-      leafId: c.leafId,
-      name: names[i],
-      active: c.leafId === activeLeafId,
-      entryIds: idsOf(c),
-    })),
-  };
-}
-
-/** 提取当前分支中通过 edit / write 等写文件工具成功修改的文件（按首次出现顺序去重，尽量转为相对 cwd 的路径） */
-function collectEditedFiles(chain, cwd) {
-  const failedIds = new Set();
-  for (const e of chain) {
-    const m = e?.message;
-    if (e?.type === "message" && m?.role === "toolResult" && m?.isError && m.toolCallId) {
-      failedIds.add(String(m.toolCallId));
-    }
-  }
-  const EDIT_TOOLS = new Set(["edit", "write", "multi_edit", "str_replace"]);
-  const out = [];
-  const seen = new Set();
-  for (const e of chain) {
-    const m = e?.message;
-    if (e?.type !== "message" || m?.role !== "assistant" || !Array.isArray(m.content)) continue;
-    for (const b of m.content) {
-      if (!b || b.type !== "toolCall" || !EDIT_TOOLS.has(b.name)) continue;
-      if (b.id && failedIds.has(String(b.id))) continue;
-      const a = b.arguments ?? {};
-      let p = typeof a.path === "string" ? a.path : typeof a.file_path === "string" ? a.file_path : typeof a.filePath === "string" ? a.filePath : "";
-      p = p.trim();
-      if (!p) continue;
-      if (cwd && isAbsolute(p)) {
-        const rel = relative(cwd, p);
-        if (rel && !rel.startsWith("..") && !isAbsolute(rel)) p = rel.split(sep).join("/");
-      } else if (p.startsWith("./")) {
-        p = p.slice(2);
-      }
-      if (!p || seen.has(p)) continue;
-      seen.add(p);
-      out.push(p);
-    }
-  }
-  return out;
-}
 
 async function parseSessionFile(file) {
   const st = await stat(file);
@@ -458,7 +202,12 @@ async function parseSessionFile(file) {
     labels,
     editedFiles: collectEditedFiles(chain, header?.cwd ?? null),
   };
-  cache.set(key, { mtimeMs: st.mtimeMs, size: st.size, value });
+  const entry = { mtimeMs: st.mtimeMs, size: st.size, bytes: raw.length, value };
+  const old = cache.get(key);
+  if (old) cacheBytes -= old.bytes ?? 0;
+  cache.set(key, entry);
+  cacheBytes += entry.bytes;
+  pruneCache();
   return value;
 }
 
@@ -651,17 +400,21 @@ async function listSessions() {
   for (const h of new Set(rpcHosts.values())) {
     if (h.sessionFile) hostByFile.set(h.sessionFile, h);
   }
-  const out = [];
-  for (const d of dirs) {
-    if (!d.isDirectory()) continue;
+  const windowByModel = new Map();
+  const getWindow = (modelKey) => {
+    if (!windowByModel.has(modelKey)) windowByModel.set(modelKey, modelContextWindow(modelKey));
+    return windowByModel.get(modelKey);
+  };
+  const perDir = await Promise.all(dirs.filter((d) => d.isDirectory()).map(async (d) => {
     const dir = join(SESSIONS_ROOT, d.name);
     const files = await readdir(dir).catch(() => []);
+    const items = [];
     for (const f of files) {
       if (!f.endsWith(".jsonl")) continue;
       const full = join(dir, f);
       try {
         const s = await parseSessionFile(full);
-        out.push({
+        items.push({
           id: s.id, file: s.file, cwd: s.cwd, name: s.name, title: s.title,
           model: s.model, thinkingLevel: s.thinkingLevel,
           messageCount: s.messageCount, mtime: s.mtime,
@@ -669,103 +422,19 @@ async function listSessions() {
           needsInput: Boolean(hostByFile.get(s.file)?.pendingUi),
           archived: archivedIds.has(s.id),
           contextTokens: s.contextTokens,
-          contextWindow: await modelContextWindow(s.model),
+          contextWindow: await getWindow(s.model),
           editedFiles: s.editedFiles,
         });
       } catch {}
     }
-  }
+    return items;
+  }));
+  const out = perDir.flat();
   out.sort((a, b) => b.mtime - a.mtime);
   return out;
 }
 
-function json(res, code, body) {
-  const text = JSON.stringify(body);
-  res.writeHead(code, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
-  res.end(text);
-}
 
-// 图片通过独立接口按 entry/序号读取，避免把 base64 塞进会话详情 JSON
-function imageSrc(file, entryId, index) {
-  return `/api/sessions/image?file=${encodeURIComponent(file)}&entry=${encodeURIComponent(entryId ?? "")}&i=${index}`;
-}
-
-// 会话详情只传前端渲染需要的字段：去掉 thinking 签名、图片 base64 等大块
-function slimBlock(b, file, entryId, imageIndex) {
-  if (!b || typeof b !== "object") return null;
-  if (b.type === "image") {
-    return { type: "image", src: imageSrc(file, entryId, imageIndex), mimeType: b.mimeType };
-  }
-  if (b.type === "text") return { type: "text", text: b.text };
-  if (b.type === "thinking") return { type: "thinking", thinking: b.thinking ?? "" };
-  if (b.type === "toolCall") return { type: "toolCall", id: b.id, name: b.name, arguments: b.arguments };
-  return { type: b.type };
-}
-
-function slimContent(content, file, entryId) {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return [];
-  let imageIndex = 0;
-  return content.map((b) => {
-    if (b && b.type === "image") {
-      const block = slimBlock(b, file, entryId, imageIndex);
-      imageIndex += 1;
-      return block;
-    }
-    return slimBlock(b, file, entryId, 0);
-  }).filter(Boolean);
-}
-
-function slimMessage(msg, file, entryId) {
-  if (!msg) return undefined;
-  const content = slimContent(msg.content, file, entryId);
-  return {
-    role: msg.role,
-    ...(msg.command ? { command: msg.command } : {}),
-    ...(typeof msg.output === "string" ? { output: msg.output } : {}),
-    ...(typeof msg.exitCode === "number" ? { exitCode: msg.exitCode } : {}),
-    content,
-    ...(msg.toolCallId ? { toolCallId: msg.toolCallId } : {}),
-    ...(msg.toolName ? { toolName: msg.toolName } : {}),
-    ...(msg.isError ? { isError: true } : {}),
-    ...(msg.model ? { model: msg.model } : {}),
-    ...(msg.stopReason ? { stopReason: msg.stopReason } : {}),
-    ...(typeof msg.errorMessage === "string" && msg.errorMessage ? { errorMessage: msg.errorMessage } : {}),
-    ...(msg.usage ? {
-      usage: {
-        input: Number(msg.usage.input ?? 0),
-        output: Number(msg.usage.output ?? 0),
-        cacheRead: Number(msg.usage.cacheRead ?? 0),
-        cacheWrite: Number(msg.usage.cacheWrite ?? 0),
-        totalTokens: Number(msg.usage.totalTokens ?? 0),
-        cost: { total: Number(msg.usage.cost?.total ?? 0) },
-      },
-    } : {}),
-  };
-}
-
-function slimEntry(e, file) {
-  const out = { type: e.type, id: e.id, timestamp: e.timestamp, message: slimMessage(e.message, file, e.id) };
-  if (e.type === "compaction") {
-    out.summary = e.summary;
-    out.tokensBefore = e.tokensBefore;
-    out.firstKeptEntryId = e.firstKeptEntryId;
-  } else if (e.type === "branch_summary") {
-    out.summary = e.summary;
-    out.fromId = e.fromId;
-  } else if (e.type === "custom_message") {
-    out.content = slimContent(e.content, file, e.id);
-    out.display = e.display;
-    out.customType = e.customType;
-  } else if (e.type === "context_edit") {
-    out.targetId = e.targetId;
-    out.replacement = e.replacement;
-  } else if (e.type === "label") {
-    out.targetId = e.targetId;
-    out.label = e.label;
-  }
-  return out;
-}
 
 // SSE 订阅：文件变化时推送 session_list 更新
 const sseClients = new Set();
@@ -783,9 +452,11 @@ try {
   watch(SESSIONS_ROOT, { recursive: true }, () => broadcastSessionList());
 } catch {}
 
+
 const server = createServer(async (req, res) => {
-  const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "127.0.0.1"}`);
-  const path = decodeURIComponent(url.pathname);
+  const parsed = parseRequestUrl(req);
+  if (!parsed) return json(res, 400, { error: "invalid url" });
+  const { url, path } = parsed;
 
   if (path === "/api/sessions/archive" && req.method === "POST") {
     try {
@@ -853,7 +524,7 @@ const server = createServer(async (req, res) => {
             }
           }
           await unlink(target);
-          cache.delete(file);
+          dropCache(file);
           if (archivedIds.delete(id)) archivedChanged = true;
           deleted.push(id);
         } catch {
@@ -979,10 +650,17 @@ const server = createServer(async (req, res) => {
         const img = images[idx];
         if (!img) break;
         const data = Buffer.from(img.data, "base64");
+        const etag = `"${createHash("sha1").update(data).digest("base64url").slice(0, 16)}"`;
+        if (req.headers["if-none-match"] === etag) {
+          res.writeHead(304, { etag, "cache-control": "private, max-age=31536000, immutable" });
+          res.end();
+          return;
+        }
         res.writeHead(200, {
           "content-type": img.mimeType || "image/png",
           "content-length": data.length,
-          "cache-control": "private, max-age=3600",
+          "cache-control": "private, max-age=31536000, immutable",
+          etag,
         });
         res.end(data);
         return;
@@ -1006,15 +684,16 @@ const server = createServer(async (req, res) => {
       active: b.active,
       entries: b.entryIds.map((id) => slimById.get(id)).filter(Boolean),
     }));
-    return json(res, 200, {
+    const payload = {
       ...item,
       thinkingLevel: s.thinkingLevel,
       contextTokens: s.contextTokens,
-      contextWindow: await modelContextWindow(s.model),
+      contextWindow: item.contextWindow ?? (await modelContextWindow(s.model)),
       entries: s.entries.map((e) => slimEntry(e, item.file)),
       branches,
       labels: s.labels,
-    });
+    };
+    return jsonWithEtag(res, 200, payload);
   }
 
   if (path === "/api/events" && req.method === "GET") {
@@ -1031,12 +710,35 @@ const server = createServer(async (req, res) => {
 
   if (path === "/api/health") return json(res, 200, { ok: true, sessionsRoot: SESSIONS_ROOT });
 
-  // 静态文件（dist）
-  let file = join(DIST, path === "/" ? "index.html" : path);
-  if (!existsSync(file)) file = join(DIST, "index.html");
+  // 静态文件（dist），并限制在 DIST 目录内；带 hash 的资源长期缓存，文本资源 gzip
+  const rel = path === "/" ? "index.html" : path.replace(/^\/+/, "");
+  let file = resolve(DIST, rel);
+  if (!isWithin(DIST, file) || !existsSync(file)) file = join(DIST, "index.html");
   try {
     const data = await readFile(file);
-    res.writeHead(200, { "content-type": MIME[extname(file)] ?? "application/octet-stream" });
+    const ext = extname(file);
+    const isIndex = basename(file) === "index.html";
+    const headers = {
+      "content-type": MIME[ext] ?? "application/octet-stream",
+      "cache-control": isIndex
+        ? "no-cache"
+        : rel.startsWith("assets/")
+          ? "public, max-age=31536000, immutable"
+          : "public, max-age=3600",
+    };
+    const compressible = [".html", ".js", ".css", ".svg", ".json"].includes(ext);
+    const accept = String(req.headers["accept-encoding"] ?? "");
+    if (compressible && data.length >= 1024 && /\bgzip\b/.test(accept)) {
+      const buf = await gzipAsync(data);
+      headers["content-encoding"] = "gzip";
+      headers["content-length"] = String(buf.length);
+      headers.vary = "Accept-Encoding";
+      res.writeHead(200, headers);
+      res.end(buf);
+      return;
+    }
+    headers["content-length"] = String(data.length);
+    res.writeHead(200, headers);
     res.end(data);
   } catch {
     res.writeHead(404); res.end("not found");
@@ -1359,73 +1061,6 @@ const hostReaper = setInterval(() => {
 }, 60 * 1000);
 hostReaper.unref?.();
 
-function readBufferBody(req, limit) {
-  return new Promise((resolvePromise, reject) => {
-    const chunks = [];
-    let size = 0;
-    let settled = false;
-    req.on("data", (chunk) => {
-      if (settled) return;
-      size += chunk.length;
-      if (size > limit) {
-        settled = true;
-        req.resume();
-        reject(new Error("body too large"));
-        return;
-      }
-      chunks.push(chunk);
-    });
-    req.on("end", () => {
-      if (!settled) resolvePromise(Buffer.concat(chunks));
-    });
-    req.on("error", (e) => {
-      if (!settled) reject(e);
-    });
-  });
-}
-
-function sanitizeUploadName(raw) {
-  const base = basename(String(raw ?? "").replace(/\\/g, "/"))
-    .replace(/[\u0000-\u001f\u007f]/g, "")
-    .trim();
-  const cleaned = base.replace(/[\\/:*?"<>|]/g, "_") || "file";
-  return cleaned.length > 120 ? cleaned.slice(0, 120) : cleaned;
-}
-
-function looksBinaryBuffer(buf) {
-  const sample = buf.subarray(0, Math.min(buf.length, 8192));
-  if (sample.includes(0)) return true;
-  let suspicious = 0;
-  for (const b of sample) {
-    if (b < 7 || (b > 14 && b < 32)) suspicious += 1;
-  }
-  return sample.length > 0 && suspicious / sample.length > 0.05;
-}
-
-function readJsonBody(req, limit = 512 * 1024) {
-  return new Promise((resolvePromise, reject) => {
-    const chunks = [];
-    let size = 0;
-    req.on("data", (chunk) => {
-      size += chunk.length;
-      if (size > limit) {
-        req.destroy();
-        reject(new Error("body too large"));
-        return;
-      }
-      chunks.push(chunk);
-    });
-    req.on("end", () => {
-      try {
-        resolvePromise(JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}"));
-      } catch (e) {
-        reject(e);
-      }
-    });
-    req.on("error", reject);
-  });
-}
-
 
 // ===== pi 配置读写（settings.json：用户级 + 项目级） =====
 
@@ -1738,25 +1373,6 @@ async function checkBaseMtime(file, body) {
   return null;
 }
 
-// 原子写入文本文件，覆盖前保留最近一次内容为 .bak
-async function writeTextAtomic(file, text) {
-  await mkdir(dirname(file), { recursive: true });
-  let prevRaw = null;
-  try {
-    prevRaw = await readFile(file, "utf8");
-  } catch {}
-  if (prevRaw !== null) await writeFile(`${file}.bak`, prevRaw, "utf8").catch(() => {});
-  const tmp = join(dirname(file), `.${basename(file)}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
-  try {
-    await writeFile(tmp, text, "utf8");
-    await rename(tmp, file);
-  } catch (e) {
-    try { await unlink(tmp); } catch {}
-    throw e;
-  }
-  const st = await stat(file);
-  return { mtime: st.mtimeMs };
-}
 
 function parseNpmSpec(spec) {
   let name = spec;
@@ -2070,10 +1686,7 @@ async function describePackagesScope(file) {
 // RPC 路由（放在静态文件之前）
 const origHandler = server.listeners("request")[0];
 server.removeAllListeners("request");
-server.on("request", async (req, res) => {
-  const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "127.0.0.1"}`);
-  const path = decodeURIComponent(url.pathname);
-
+async function handleRequest(req, res, url, path) {
   if (path === "/api/rpc/events" && req.method === "GET") {
     res.writeHead(200, {
       "content-type": "text/event-stream; charset=utf-8",
@@ -2821,259 +2434,23 @@ server.on("request", async (req, res) => {
   }
 
   return origHandler(req, res);
+}
+
+// 统一入口：校验来源与 URL，并兜底所有未捕获异常，避免单个畸形请求打崩进程
+server.on("request", async (req, res) => {
+  const parsed = parseRequestUrl(req);
+  if (!parsed) return json(res, 400, { error: "invalid url" });
+  const { url, path } = parsed;
+  if (path.startsWith("/api/") && !requestOriginAllowed(req, HOST)) {
+    return json(res, 403, { error: "forbidden origin" });
+  }
+  try {
+    await handleRequest(req, res, url, path);
+  } catch (e) {
+    if (!res.headersSent) json(res, 500, { error: String(e?.message ?? e) });
+    else res.end();
+  }
 });
 
-// ===== 右侧面板终端（PTY over WebSocket） =====
-const defaultShell = process.platform === "win32"
-  ? "powershell.exe"
-  : existsSync("/bin/zsh")
-    ? "/bin/zsh"
-    : "/bin/bash";
-const SHELL_BIN = process.env.SHELL || defaultShell;
-const SHELL_ARGS = process.platform === "win32" ? [] : ["-l"];
-const TERMINAL_BUFFER_LIMIT = 200_000;
-const terminals = new Map();
-let terminalSeq = 0;
-
-// node-pty 的 npm 包在部分环境会丢失 spawn-helper 的可执行位，启动时兜底修复
-if (process.platform !== "win32") {
-  try {
-    const require = createRequire(import.meta.url);
-    const nodePtyDir = dirname(require.resolve("node-pty/package.json"));
-    const helper = join(
-      nodePtyDir,
-      "prebuilds",
-      `${process.platform}-${process.arch}`,
-      "spawn-helper",
-    );
-    chmodSync(helper, 0o755);
-  } catch {}
-}
-
-function clampTermDim(v, fallback, min, max) {
-  const n = Number(v);
-  if (!Number.isFinite(n)) return fallback;
-  return Math.min(max, Math.max(min, Math.round(n)));
-}
-
-function sendTerminal(ws, payload) {
-  if (ws.readyState === WebSocket.OPEN) {
-    try {
-      ws.send(JSON.stringify(payload));
-    } catch {}
-  }
-}
-
-function broadcastTerminal(rec, payload) {
-  const text = JSON.stringify(payload);
-  for (const ws of rec.clients) {
-    if (ws.readyState === WebSocket.OPEN) {
-      try {
-        ws.send(text);
-      } catch {}
-    }
-  }
-}
-
-function disposeTerminal(rec) {
-  if (rec.disposed) return;
-  rec.disposed = true;
-  terminals.delete(rec.id);
-  const proc = rec.pty;
-  rec.pty = null;
-  if (proc) {
-    try {
-      proc.kill();
-    } catch {}
-  }
-  for (const ws of rec.clients) {
-    try {
-      ws.close(1000, "terminal closed");
-    } catch {}
-  }
-  rec.clients.clear();
-}
-
-function spawnTerminalPty(rec, cols, rows) {
-  const proc = pty.spawn(SHELL_BIN, SHELL_ARGS, {
-    name: "xterm-256color",
-    cols,
-    rows,
-    cwd: rec.cwd,
-    env: {
-      ...process.env,
-      TERM: "xterm-256color",
-      COLORTERM: "truecolor",
-      PI_STATION_TERMINAL: "1",
-    },
-  });
-  rec.pty = proc;
-  rec.exited = false;
-  proc.onData((data) => {
-    if (rec.disposed || rec.pty !== proc) return;
-    rec.buffer += data;
-    if (rec.buffer.length > TERMINAL_BUFFER_LIMIT) {
-      rec.buffer = rec.buffer.slice(rec.buffer.length - TERMINAL_BUFFER_LIMIT);
-    }
-    broadcastTerminal(rec, { type: "data", data });
-  });
-  proc.onExit(({ exitCode, signal }) => {
-    if (rec.disposed || rec.pty !== proc) return;
-    rec.pty = null;
-    rec.exited = true;
-    broadcastTerminal(rec, { type: "exit", exitCode, signal });
-  });
-}
-
-function createTerminal(cwd, cols, rows) {
-  const id = `t${++terminalSeq}-${Date.now().toString(36)}`;
-  const rec = {
-    id,
-    cwd,
-    cols,
-    rows,
-    pty: null,
-    buffer: "",
-    clients: new Set(),
-    exited: false,
-    disposed: false,
-  };
-  terminals.set(id, rec);
-  spawnTerminalPty(rec, cols, rows);
-  return rec;
-}
-
-async function handleTerminalSocket(ws, params) {
-  let cwd;
-  try {
-    cwd = await normalizeCwd(params.get("cwd") || homedir());
-    const st = await stat(cwd);
-    if (!st.isDirectory()) throw new Error("not a directory");
-  } catch {
-    sendTerminal(ws, { type: "error", message: "工作目录不存在" });
-    try {
-      ws.close(1008, "invalid cwd");
-    } catch {}
-    return;
-  }
-  if (ws.readyState !== WebSocket.OPEN) return;
-
-  const cols = clampTermDim(params.get("cols"), 80, 20, 500);
-  const rows = clampTermDim(params.get("rows"), 24, 5, 200);
-
-  let rec = null;
-  const wantId = params.get("id");
-  if (wantId) {
-    const existing = terminals.get(wantId);
-    if (existing && !existing.exited && !existing.disposed) rec = existing;
-  }
-  if (!rec) {
-    try {
-      rec = createTerminal(cwd, cols, rows);
-    } catch (e) {
-      sendTerminal(ws, { type: "error", message: `终端启动失败：${e?.message ?? e}` });
-      try {
-        ws.close(1011, "spawn failed");
-      } catch {}
-      return;
-    }
-  }
-  rec.clients.add(ws);
-  sendTerminal(ws, {
-    type: "ready",
-    id: rec.id,
-    cwd: rec.cwd,
-    shell: SHELL_BIN,
-    cols: rec.cols,
-    rows: rec.rows,
-  });
-  if (rec.buffer) sendTerminal(ws, { type: "data", data: rec.buffer });
-
-  ws.on("message", (raw) => {
-    if (rec.disposed) return;
-    let msg;
-    try {
-      msg = JSON.parse(String(raw));
-    } catch {
-      return;
-    }
-    if (!msg || typeof msg !== "object") return;
-    if (msg.type === "input") {
-      if (rec.pty) {
-        try {
-          rec.pty.write(String(msg.data ?? ""));
-        } catch {}
-      }
-      return;
-    }
-    if (msg.type === "resize") {
-      const nextCols = clampTermDim(msg.cols, rec.cols, 20, 500);
-      const nextRows = clampTermDim(msg.rows, rec.rows, 5, 200);
-      rec.cols = nextCols;
-      rec.rows = nextRows;
-      if (rec.pty) {
-        try {
-          rec.pty.resize(nextCols, nextRows);
-        } catch {}
-      }
-      return;
-    }
-    if (msg.type === "restart") {
-      const old = rec.pty;
-      rec.pty = null;
-      if (old) {
-        try {
-          old.kill();
-        } catch {}
-      }
-      rec.buffer = "";
-      rec.exited = false;
-      rec.cols = clampTermDim(msg.cols, rec.cols, 20, 500);
-      rec.rows = clampTermDim(msg.rows, rec.rows, 5, 200);
-      broadcastTerminal(rec, { type: "reset" });
-      try {
-        spawnTerminalPty(rec, rec.cols, rec.rows);
-      } catch (e) {
-        broadcastTerminal(rec, { type: "error", message: `终端启动失败：${e?.message ?? e}` });
-        return;
-      }
-      broadcastTerminal(rec, {
-        type: "ready",
-        id: rec.id,
-        cwd: rec.cwd,
-        shell: SHELL_BIN,
-        cols: rec.cols,
-        rows: rec.rows,
-      });
-      return;
-    }
-    if (msg.type === "kill") {
-      disposeTerminal(rec);
-    }
-  });
-
-  const detach = () => {
-    rec.clients.delete(ws);
-    if (rec.clients.size === 0) disposeTerminal(rec);
-  };
-  ws.on("close", detach);
-  ws.on("error", detach);
-}
-
-const terminalWss = new WebSocketServer({ noServer: true });
-server.on("upgrade", (req, socket, head) => {
-  let url;
-  try {
-    url = new URL(req.url ?? "/", `http://${req.headers.host ?? "127.0.0.1"}`);
-  } catch {
-    socket.destroy();
-    return;
-  }
-  if (url.pathname !== "/api/terminal") {
-    socket.destroy();
-    return;
-  }
-  terminalWss.handleUpgrade(req, socket, head, (ws) => {
-    void handleTerminalSocket(ws, url.searchParams);
-  });
-});
+// 右侧面板终端（PTY over WebSocket）
+attachTerminal(server, HOST);
