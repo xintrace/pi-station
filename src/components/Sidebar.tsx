@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { SessionSummary } from "../types";
 import { ArchiveIcon, PlusIcon } from "./Icons";
 
@@ -12,6 +12,16 @@ interface SidebarProps {
 }
 
 const COLLAPSE_KEY = "pi-station:collapsed-projects";
+const ORDER_KEY = "pi-station:project-order";
+
+function loadProjectOrder(): string[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(ORDER_KEY) ?? "[]");
+    return Array.isArray(raw) ? raw.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
 
 function loadCollapsed(): Record<string, boolean> {
   try {
@@ -38,6 +48,10 @@ export function Sidebar({
   const [query, setQuery] = useState("");
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>(loadCollapsed);
   const [showArchived, setShowArchived] = useState(false);
+  const [projectOrder, setProjectOrder] = useState<string[]>(loadProjectOrder);
+  const [dragCwd, setDragCwd] = useState<string | null>(null);
+  const dragCwdRef = useRef<string | null>(null);
+  const [dropTarget, setDropTarget] = useState<{ cwd: string; pos: "before" | "after" } | null>(null);
 
   useEffect(() => {
     try { localStorage.setItem(COLLAPSE_KEY, JSON.stringify(collapsed)); } catch {}
@@ -69,6 +83,53 @@ export function Sidebar({
     return sessions.filter((s) => s.archived).length === 0;
   }
 
+  // 自定义排序：order 中的目录优先按其顺序排列，未排过的按最近会话活跃顺序排在后面
+  const orderedEntries: [string, SessionSummary[]][] = (() => {
+    const entries = [...groups.entries()];
+    if (projectOrder.length === 0) return entries;
+    const idx = new Map(projectOrder.map((k, i) => [k, i]));
+    return entries.sort((a, b) => {
+      const ia = idx.get(a[0]);
+      const ib = idx.get(b[0]);
+      if (ia !== undefined && ib !== undefined) return ia - ib;
+      if (ia !== undefined) return -1;
+      if (ib !== undefined) return 1;
+      return 0;
+    });
+  })();
+
+  function onDropProject(targetCwd: string, pos: "before" | "after") {
+    const source = dragCwdRef.current ?? dragCwd;
+    dragCwdRef.current = null;
+    setDropTarget(null);
+    setDragCwd(null);
+    if (!source || source === targetCwd) return;
+    // 基于未过滤的全部分组顺序重排，避免筛选时拖动弄乱隐藏项
+    const allKeys: string[] = [];
+    for (const s of activeSessions) {
+      const k = s.cwd ?? s.file;
+      if (!allKeys.includes(k)) allKeys.push(k);
+    }
+    const idxOf = new Map(projectOrder.map((k, i) => [k, i]));
+    allKeys.sort((a, b) => {
+      const ia = idxOf.get(a);
+      const ib = idxOf.get(b);
+      if (ia !== undefined && ib !== undefined) return ia - ib;
+      if (ia !== undefined) return -1;
+      if (ib !== undefined) return 1;
+      return 0;
+    });
+    const from = allKeys.indexOf(source);
+    if (from === -1) return;
+    allKeys.splice(from, 1);
+    let to = allKeys.indexOf(targetCwd);
+    if (to === -1) to = allKeys.length;
+    if (pos === "after") to += 1;
+    allKeys.splice(to, 0, source);
+    setProjectOrder(allKeys);
+    try { localStorage.setItem(ORDER_KEY, JSON.stringify(allKeys)); } catch {}
+  }
+
   const filteredArchived = archivedSessions.filter(matches);
 
   function toggleProject(key: string) {
@@ -94,15 +155,48 @@ export function Sidebar({
       </div>
 
       <div className="list">
-        {[...groups.entries()].map(([cwd, list]) => {
+        {orderedEntries.map(([cwd, list]) => {
           const project = projectOf(list[0]?.cwd ?? null);
           const isCollapsed = !kw && Boolean(collapsed[cwd]);
+          const dropClass =
+            dropTarget?.cwd === cwd
+              ? dropTarget.pos === "before" ? " drop-before" : " drop-after"
+              : "";
           return (
-            <div key={cwd}>
+            <div
+              key={cwd}
+              className={`project-group${dropClass}`}
+              onDragOver={(e) => {
+                if (!dragCwdRef.current) return;
+                e.preventDefault();
+                e.dataTransfer.dropEffect = "move";
+                const rect = e.currentTarget.getBoundingClientRect();
+                const pos = e.clientY < rect.top + Math.min(rect.height / 2, 24) ? "before" : "after";
+                if (dropTarget?.cwd !== cwd || dropTarget.pos !== pos) setDropTarget({ cwd, pos });
+              }}
+              onDrop={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                const pos = dropTarget?.cwd === cwd ? dropTarget.pos : "before";
+                onDropProject(cwd, pos);
+              }}
+            >
               <div
-                className={`repo ${isCollapsed ? "collapsed" : ""}`}
-                title={`${cwd}${isCollapsed ? "（已收起，点击展开）" : "（点击收起）"}`}
+                className={`repo ${isCollapsed ? "collapsed" : ""} ${dragCwd === cwd ? "dragging" : ""}`}
+                draggable
+                title={`${cwd}${isCollapsed ? "（已收起，点击展开）" : "（点击收起，按住可拖动排序）"}`}
                 onClick={() => toggleProject(cwd)}
+                onDragStart={(e) => {
+                  dragCwdRef.current = cwd;
+                  setDragCwd(cwd);
+                  e.dataTransfer.effectAllowed = "move";
+                  e.dataTransfer.setData("text/plain", cwd);
+                }}
+                onDragEnd={() => {
+                  dragCwdRef.current = null;
+                  setDragCwd(null);
+                  setDropTarget(null);
+                }}
               >
                 <span className="repo-caret">{isCollapsed ? "▸" : "▾"}</span>
                 <span className="repo-name">{project}</span>

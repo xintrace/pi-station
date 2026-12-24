@@ -631,3 +631,15 @@ details.tool[open] > summary .arrow { transform: rotate(90deg); }
   padding: 3px 6px; border-radius: 5px;
 }
 .window-actions .link:hover { color: var(--text); background: #f0f0f2; }
+
+/* 项目目录拖拽排序 */
+.project-group { position: relative; border-radius: 4px; }
+.repo[draggable="true"] { cursor: grab; }
+.repo.dragging { opacity: .4; cursor: grabbing; }
+.project-group.drop-before::before,
+.project-group.drop-after::after {
+  content: ""; position: absolute; left: 6px; right: 8px; height: 2px;
+  background: #93c5fd; border-radius: 1px; z-index: 5; pointer-events: none;
+}
+.project-group.drop-before::before { top: -1px; }
+.project-group.drop-after::after { bottom: -1px; }
