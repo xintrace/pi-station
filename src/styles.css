@@ -4,8 +4,8 @@
   --line: #e8e8ea;
   --line-soft: #f0f0f2;
   --text: #1f2328;
-  --muted: #6b7280;
-  --faint: #9ca3af;
+  --muted: #545a64;
+  --faint: #7e8490;
   --blue: #2563eb;
   --green: #16a34a;
   --amber: #b45309;
@@ -86,9 +86,9 @@ button:focus-visible, textarea:focus-visible {
   display: flex; align-items: center; gap: 8px;
 }
 .head .title { font-size: 13px; font-weight: 600; }
-.head .branch { font: 11px var(--mono); color: var(--faint); }
+.head .branch { font: 11px var(--mono); color: var(--muted); }
 .head .spacer { flex: 1; }
-.head .link { font-size: 12px; color: var(--faint); padding: 3px 6px; border-radius: 5px; }
+.head .link { font-size: 12px; color: var(--muted); padding: 3px 6px; border-radius: 5px; }
 .head .link:hover { color: var(--text); background: #f0f0f2; }
 .head .link.on { color: var(--text); }
 
@@ -117,10 +117,10 @@ button:focus-visible, textarea:focus-visible {
   display: flex; align-items: center; gap: 6px;
   width: 100%; text-align: left;
   padding: 2px 0;
-  font: 12px var(--mono); color: var(--faint);
+  font: 12px var(--mono); color: var(--muted);
 }
 .tool-head:hover { color: var(--muted); }
-.tool-head .name { color: var(--muted); }
+.tool-head .name { color: #3f4650; }
 .tool-head .arg {
   flex: 1; min-width: 0;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
@@ -201,7 +201,7 @@ button:focus-visible, textarea:focus-visible {
 .hint {
   max-width: 1040px; margin: 5px auto 0; padding: 0 3px 0 7px;
   display: flex; gap: 14px;
-  font: 11px var(--mono); color: var(--faint);
+  font: 11px var(--mono); color: var(--muted);
 }
 .hint .grow { flex: 1; }
 
@@ -214,7 +214,7 @@ button:focus-visible, textarea:focus-visible {
 }
 .panel.open { display: flex; }
 .tabs { display: flex; gap: 2px; padding: 8px 10px 0; border-bottom: 1px solid var(--line-soft); }
-.tab { padding: 4px 8px 7px; font-size: 12px; color: var(--faint); border-bottom: 1.5px solid transparent; margin-bottom: -1px; }
+.tab { padding: 4px 8px 7px; font-size: 12px; color: var(--muted); border-bottom: 1.5px solid transparent; margin-bottom: -1px; }
 .tab:hover { color: var(--text); }
 .tab.active { color: var(--text); border-bottom-color: var(--text); }
 .panel-body { flex: 1; overflow: auto; min-height: 0; }
@@ -270,7 +270,7 @@ button:focus-visible, textarea:focus-visible {
   place-items: center;
   padding: 24px;
   font-size: 13px;
-  color: var(--faint);
+  color: var(--muted);
 }
 
 /* 扩展 UI 请求条 */
@@ -334,7 +334,7 @@ button:focus-visible, textarea:focus-visible {
 .viewer { margin-top: 10px; border-top: 1px solid var(--line-soft); padding-top: 8px; }
 .viewer-head { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
 .viewer-path { flex: 1; font: 11px var(--mono); color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.viewer-tab { font-size: 11px; color: var(--faint); padding: 2px 6px; border-radius: 4px; }
+.viewer-tab { font-size: 11px; color: var(--muted); padding: 2px 6px; border-radius: 4px; }
 .viewer-tab:hover { color: var(--text); }
 .viewer-tab.active { color: var(--text); background: #f0f0f2; }
 .viewer-body { font: 11px/1.6 var(--mono); max-height: 50vh; overflow: auto; border: 1px solid var(--line-soft); border-radius: 6px; background: #fbfbfc; }
@@ -388,14 +388,14 @@ button:focus-visible, textarea:focus-visible {
 .model-item:hover { background: #f0f0f2; }
 .model-item.on { background: #ececef; }
 .model-name { font-size: 12px; color: var(--text, #222); }
-.model-id { font: 10px var(--mono, ui-monospace, monospace); color: var(--faint, #999); }
+.model-id { font: 10px var(--mono, ui-monospace, monospace); color: var(--faint); }
 .model-empty { padding: 8px; font-size: 12px; color: var(--faint, #999); }
 
 /* ===== 输入框下方控件（模型 / 思考）与排队条 ===== */
 .hint { position: relative; align-items: center; }
 .hint-menu { position: relative; display: inline-flex; }
 .hint-btn {
-  font: inherit; color: var(--faint);
+  font: inherit; color: var(--muted);
   padding: 2px 6px; border-radius: 5px;
   transition: background .1s, color .1s;
   max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -550,7 +550,7 @@ details.tool[open] > summary .arrow { transform: rotate(90deg); }
   max-width: 1040px; margin: 0 auto 4px;
   padding: 0 3px 0 7px;
   display: flex; align-items: center; gap: 8px;
-  font: 11px var(--mono); color: var(--faint);
+  font: 11px var(--mono); color: var(--muted);
 }
 .draft-picker-bar .hint-btn { font: inherit; padding: 2px 6px; }
 .hint-btn.with-icon { display: inline-flex; align-items: center; gap: 4px; }
