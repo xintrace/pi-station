@@ -46,17 +46,20 @@ export function NewSessionSetup({
     if (next !== cwd) onChangeCwd(next);
   }
 
+  const trimmedBranch = branch.trim();
+  const willSwitch = Boolean(trimmedBranch && trimmedBranch !== gitInfo?.current);
+
   return (
-    <div className="ns-setup" onKeyDown={(e) => e.stopPropagation()}>
-      <div className="ns-title">新会话</div>
+    <div className="ns-bar" onKeyDown={(e) => e.stopPropagation()}>
       <div className="ns-row">
-        <label className="ns-label" htmlFor={`${uid}-dir`}>目录</label>
+        <span className="ns-label">目录</span>
         <input
           id={`${uid}-dir`}
-          className="ns-input"
+          className="ns-input ns-dir"
           list={`${uid}-cwd-list`}
           value={dirText}
           spellCheck={false}
+          aria-label="新会话目录"
           onChange={(e) => setDirText(e.target.value)}
           onBlur={commitDir}
           onKeyDown={(e) => {
@@ -67,21 +70,21 @@ export function NewSessionSetup({
             }
           }}
           placeholder="/path/to/project"
+          title="工作目录：选择已知项目或输入任意路径（Enter/失焦确认）"
         />
         <datalist id={`${uid}-cwd-list`}>
           {knownCwds.map((c) => (
             <option key={c} value={c} />
           ))}
         </datalist>
-      </div>
-      <div className="ns-row">
-        <label className="ns-label" htmlFor={`${uid}-branch`}>分支</label>
+        <span className="ns-label ns-branch-label">分支</span>
         <input
           id={`${uid}-branch`}
-          className="ns-input"
+          className="ns-input ns-branch"
           list={`${uid}-branch-list`}
           value={branch}
           spellCheck={false}
+          aria-label="新会话分支"
           disabled={Boolean(gitInfo && !gitInfo.isRepo)}
           onChange={(e) => onChangeBranch(e.target.value)}
           onBlur={() => {
@@ -90,11 +93,12 @@ export function NewSessionSetup({
           }}
           placeholder={
             gitInfo === null
-              ? "加载分支…"
+              ? "分支加载中…"
               : gitInfo.isRepo
-                ? `保持当前分支（${gitInfo.current || "HEAD"}）`
+                ? `当前 ${gitInfo.current || "HEAD"}`
                 : "非 git 仓库"
           }
+          title="目标分支：留空保持当前分支；选择已有分支或输入新分支名，将在发送第一条消息时切换"
         />
         <datalist id={`${uid}-branch-list`}>
           {(gitInfo?.branches ?? []).map((b) => (
@@ -102,11 +106,9 @@ export function NewSessionSetup({
           ))}
         </datalist>
       </div>
-      <div className="ns-hint">
-        {branch.trim() && branch.trim() !== gitInfo?.current
-          ? `发送第一条消息时切换到分支 ${branch.trim()}（本地不存在则新建）`
-          : "默认使用当前目录与当前分支；发送第一条消息时启动"}
-      </div>
+      {willSwitch && (
+        <div className="ns-note">发送时将切换到分支 {trimmedBranch}（不存在则新建）</div>
+      )}
     </div>
   );
 }

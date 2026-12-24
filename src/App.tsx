@@ -671,24 +671,13 @@ export function App() {
             {sessions.length === 0 ? "没有找到会话，先在终端里运行 pi。" : "从左侧选择一个会话"}
           </div>
         ) : current && messages.length === 0 && !streaming ? (
-          onDraft ? (
-            <div className="placeholder ns-placeholder">
-              <NewSessionSetup
-                cwd={current.cwd ?? ""}
-                knownCwds={knownCwds}
-                branch={current.branch ?? ""}
-                onChangeCwd={changeDraftCwd}
-                onChangeBranch={(b) => {
-                  const id = current.id;
-                  setDrafts((prev) => prev.map((d) => (d.id === id ? { ...d, branch: b } : d)));
-                }}
-              />
-            </div>
-          ) : (
-            <div className="placeholder">
-              {detailLoading ? "加载中…" : "这个会话还没有消息"}
-            </div>
-          )
+          <div className="placeholder">
+            {detailLoading
+              ? "加载中…"
+              : onDraft
+                ? "新会话已就绪，选择目录或分支后直接输入消息"
+                : "这个会话还没有消息"}
+          </div>
         ) : current ? (
           <ChatThread messages={messages} />
         ) : null}
@@ -704,6 +693,21 @@ export function App() {
           running={streaming || pendingSend}
           queue={queue}
           commandsSource={current?.cwd && !draftPending ? { cwd: current.cwd, sessionFile: current.file } : null}
+          above={
+            onDraft && !streaming ? (
+              <NewSessionSetup
+                cwd={current?.cwd ?? ""}
+                knownCwds={knownCwds}
+                branch={current?.branch ?? ""}
+                onChangeCwd={changeDraftCwd}
+                onChangeBranch={(b) => {
+                  if (!current) return;
+                  const id = current.id;
+                  setDrafts((prev) => prev.map((d) => (d.id === id ? { ...d, branch: b } : d)));
+                }}
+              />
+            ) : null
+          }
           meta={
             current?.cwd && !draftPending ? (
               <ContextMeter

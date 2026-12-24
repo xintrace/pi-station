@@ -17,6 +17,8 @@ interface ComposerProps {
   queue?: QueueItem[];
   /** 加载斜杠命令补全（提供 cwd/sessionFile 时启用） */
   commandsSource?: { cwd: string; sessionFile: string } | null;
+  /** 紧贴输入框上方的插槽（如新会话的目录/分支条） */
+  above?: React.ReactNode;
 }
 
 export interface QueueItem {
@@ -36,6 +38,7 @@ export function Composer({
   meta = null,
   queue = [],
   commandsSource = null,
+  above = null,
 }: ComposerProps) {
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const [commands, setCommands] = useState<CommandInfo[] | null>(null);
@@ -101,6 +104,7 @@ export function Composer({
 
   return (
     <div className="composer-wrap">
+      {above}
       {queue.length > 0 && (
         <div className="queue" aria-label="排队的消息">
           <div className="queue-head">
