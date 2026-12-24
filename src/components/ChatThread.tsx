@@ -397,6 +397,7 @@ interface RoundStats {
 interface RoundMeta {
   branchEntryId?: string;
   labelEntryId?: string;
+  suggestedLabel?: string;
   files: RoundFileChange[];
   stats: RoundStats;
 }
@@ -516,6 +517,24 @@ function buildRoundMeta(messages: Message[], cwd: string | null): Map<number, Ro
           break;
         }
       }
+      // 自动标签名：优先取该轮用户提问首行前 12 字，为空则取助手回复首行
+      const firstUser = round.find((m) => m.kind === "user") as Extract<Message, { kind: "user" }> | undefined;
+      let text = (firstUser?.text ?? "")
+        .replace(/<file name="[^"]*">\n?[\s\S]*?\n?<\/file>\s*/g, "")
+        .replace(/\[图片×\d+\]/g, "")
+        .trim();
+      if (!text) {
+        for (let k = round.length - 1; k >= 0 && !text; k -= 1) {
+          const m = round[k];
+          if (m?.kind === "assistant") {
+            for (const p of m.parts) {
+              if (p.kind === "text" && p.text.trim()) { text = p.text.trim(); break; }
+            }
+          }
+        }
+      }
+      const firstLine = text.split("\n").map((l) => l.trim()).find(Boolean) ?? "标记";
+      meta.suggestedLabel = firstLine.slice(0, 12);
       map.set(i - 1, meta);
     }
     start = i;
@@ -605,7 +624,7 @@ function EditedFilesSection({ files, onOpenFile }: { files: RoundFileChange[]; o
   );
 }
 
-/** 轮末摘要与操作栏：分支（自动序号命名）、Pi 标签写入、token/费用/耗时/工具统计 */
+/** 轮末摘要与操作栏：分支（自动序号命名）、一键自动标签、token/费用/耗时/工具统计 */
 function RoundFooter({
   meta,
   sessionFile,
@@ -620,10 +639,8 @@ function RoundFooter({
   onLabelsChanged?: () => void;
 }) {
   const tr = useT();
-  const [labelOpen, setLabelOpen] = useState(false);
-  const [labelText, setLabelText] = useState("");
-  const [labelErr, setLabelErr] = useState<string | null>(null);
   const [savingLabel, setSavingLabel] = useState(false);
+  const [labelErr, setLabelErr] = useState<string | null>(null);
 
   const s = meta.stats;
   const cacheDenom = s.input + s.cacheRead + s.cacheWrite;
@@ -639,14 +656,21 @@ function RoundFooter({
     s.model ? `${tr("模型")} ${s.model}` : "",
   ].filter(Boolean).join("\n");
 
-  async function saveLabel(value: string) {
+  // 一键切换标签：未打标签时自动按本轮内容生成名称写入，已打标签时直接移除（无输入框）
+  async function toggleLabel() {
     if (!sessionFile || !labelTargetId || savingLabel) return;
     setSavingLabel(true);
     setLabelErr(null);
     try {
-      await setSessionLabel(sessionFile, labelTargetId, value);
+      let nextValue = "";
+      if (!currentPiLabel) {
+        const base = (meta.suggestedLabel || tr("标记")).trim();
+        const used = new Set(Object.values(labels ?? {}));
+        nextValue = base;
+        for (let seq = 2; used.has(nextValue); seq += 1) nextValue = `${base} ${seq}`;
+      }
+      await setSessionLabel(sessionFile, labelTargetId, nextValue);
       onLabelsChanged?.();
-      setLabelOpen(false);
     } catch (e) {
       setLabelErr(String(e instanceof Error ? e.message : e));
     } finally {
@@ -668,16 +692,13 @@ function RoundFooter({
             <span>{tr("分支")}</span>
           </button>
         )}
-        {labelTargetId && sessionFile && (
+        {labelTargetId && sessionFile && onBranchAt && (
           <button
             type="button"
             className={`round-label-btn ${currentPiLabel ? "on" : ""}`}
-            title={currentPiLabel ? tr("当前 Pi 标签：{name}（点击修改）", { name: currentPiLabel }) : tr("打 Pi 标签（写入会话文件，同步到顶部书签栏与 CLI /tree）")}
-            onClick={() => {
-              setLabelText(currentPiLabel);
-              setLabelErr(null);
-              setLabelOpen((v) => !v);
-            }}
+            title={currentPiLabel ? tr("当前标签：{name}（点击移除）", { name: currentPiLabel }) : tr("打标签（自动以本轮内容命名，写入会话标签并同步到顶部书签栏，再点一次移除）")}
+            disabled={savingLabel}
+            onClick={() => void toggleLabel()}
           >
             <BookmarkIcon size={11} filled={Boolean(currentPiLabel)} />
             <span>{currentPiLabel || tr("标签")}</span>
@@ -706,29 +727,7 @@ function RoundFooter({
           {s.stopReason === "aborted" && <span className="round-flag warn">{tr("已中止")}</span>}
         </div>
       </div>
-      {labelOpen && labelTargetId && (
-        <form
-          className="round-inline-form"
-          onSubmit={(e) => { e.preventDefault(); void saveLabel(labelText); }}
-        >
-          <input
-            ref={(el) => el?.focus()}
-            value={labelText}
-            onChange={(e) => setLabelText(e.target.value)}
-            placeholder={tr("输入标签名，回车写入 Pi 会话…")}
-          />
-          <button type="submit" className="round-mini-btn primary" disabled={savingLabel}>
-            {savingLabel ? tr("保存中…") : tr("保存标签")}
-          </button>
-          {currentPiLabel && (
-            <button type="button" className="round-mini-btn" disabled={savingLabel} onClick={() => void saveLabel("")}>
-              {tr("清除")}
-            </button>
-          )}
-          <button type="button" className="round-mini-btn" onClick={() => setLabelOpen(false)}>{tr("取消")}</button>
-          {labelErr && <span className="round-form-err">{labelErr}</span>}
-        </form>
-      )}
+      {labelErr && <div className="round-form-err">{labelErr}</div>}
     </div>
   );
 }
