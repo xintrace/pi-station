@@ -82,10 +82,10 @@ button:focus-visible, textarea:focus-visible {
 .main { display: flex; flex-direction: column; min-width: 0; min-height: 0; flex: 1 1 auto; }
 .head { display: flex; align-items: center; gap: 8px; padding: 10px 24px; min-height: 45px; }
 .head-inner {
-  width: 100%; max-width: 1040px; margin: 0 auto;
+  width: 100%; max-width: 1040px; margin: 0 auto; padding-right: 120px;
   display: flex; align-items: center; gap: 8px;
 }
-.head .title { font-size: 13px; font-weight: 600; }
+.head .title { font-size: 13px; font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .head .branch { font: 11px var(--mono); color: var(--muted); }
 .head .spacer { flex: 1; }
 .head .link { font-size: 12px; color: var(--muted); padding: 3px 6px; border-radius: 5px; }
@@ -616,6 +616,18 @@ details.tool[open] > summary .arrow { transform: rotate(90deg); }
 .sb-archived-empty { padding: 4px 10px; font-size: 11px; color: var(--faint); }
 
 /* 右侧 tabs 行右侧的内联图标按钮 */
-.tabs { display: flex; align-items: center; }
+.tabs { display: flex; align-items: center; padding-right: 126px; }
 .tabs-spacer { flex: 1; }
 .icon-btn.sm { width: 24px; height: 24px; margin-bottom: 3px; color: var(--muted); }
+
+/* 固定在窗口最右上角的 3 个功能按钮 */
+.window-actions {
+  position: fixed; top: 9px; right: 14px; z-index: 40;
+  display: flex; align-items: center; gap: 2px;
+  padding-left: 8px;
+}
+.window-actions .link {
+  font-size: 12px; color: var(--muted);
+  padding: 3px 6px; border-radius: 5px;
+}
+.window-actions .link:hover { color: var(--text); background: #f0f0f2; }

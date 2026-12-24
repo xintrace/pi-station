@@ -688,15 +688,7 @@ export function App() {
             )}
             <span className="spacer" />
             {(streaming || pendingSend) && <span className="branch">运行中…</span>}
-            <button
-              className={`icon-btn ${panelOpen ? "on" : ""}`}
-              aria-label="文件面板"
-              title={panelOpen ? "关闭文件面板" : "打开文件面板"}
-              aria-expanded={panelOpen}
-              onClick={() => setPanelOpen((v) => !v)}
-            >
-              <PanelRightIcon />
-            </button>
+
           </div>
         </header>
 
@@ -789,13 +781,26 @@ export function App() {
         />
       </main>
 
-      <ContextPanel
-        open={panelOpen}
-        cwd={current?.cwd ?? null}
-        canRename={Boolean(current && !onDraft)}
-        onRename={startRename}
-        onExport={current ? () => void exportHtml() : undefined}
-      />
+      <ContextPanel open={panelOpen} cwd={current?.cwd ?? null} />
+
+      {/* 右上角 3 个功能：固定在窗口最右上角，不受中间内容宽度与右侧面板开关影响 */}
+      <div className="window-actions">
+        {current && !onDraft && (
+          <button className="link" onClick={startRename} title="重命名会话">重命名</button>
+        )}
+        {current && !onDraft && (
+          <button className="link" onClick={() => void exportHtml()} title="导出 HTML">导出</button>
+        )}
+        <button
+          className={`icon-btn ${panelOpen ? "on" : ""}`}
+          aria-label="文件面板"
+          title={panelOpen ? "关闭文件面板" : "打开文件面板"}
+          aria-expanded={panelOpen}
+          onClick={() => setPanelOpen((v) => !v)}
+        >
+          <PanelRightIcon />
+        </button>
+      </div>
     </div>
   );
 }
