@@ -717,6 +717,29 @@ export function App() {
           running={streaming || pendingSend}
           queue={queue}
           commandsSource={current?.cwd && !draftPending ? { cwd: current.cwd, sessionFile: current.file } : null}
+          above={
+            current && onDraft && current.cwd ? (
+              <div className="draft-picker-bar">
+                <DirPicker
+                  cwd={current.cwd}
+                  options={knownCwds}
+                  savedDirs={savedDirs}
+                  onSelect={changeDraftCwd}
+                  onSaveDir={saveDir}
+                  onRemoveSavedDir={removeSavedDir}
+                />
+                <BranchPicker
+                  cwd={current.cwd}
+                  branch={current.branch ?? ""}
+                  onSelect={(b) => {
+                    if (!current) return;
+                    const id = current.id;
+                    setDrafts((prev) => prev.map((d) => (d.id === id ? { ...d, branch: b } : d)));
+                  }}
+                />
+              </div>
+            ) : null
+          }
           meta={
             current?.cwd && !draftPending ? (
               <ContextMeter
@@ -734,27 +757,6 @@ export function App() {
           controls={
             current?.cwd && !draftPending ? (
               <>
-                {onDraft && (
-                  <>
-                    <DirPicker
-                      cwd={current.cwd}
-                      options={knownCwds}
-                      savedDirs={savedDirs}
-                      onSelect={changeDraftCwd}
-                      onSaveDir={saveDir}
-                      onRemoveSavedDir={removeSavedDir}
-                    />
-                    <BranchPicker
-                      cwd={current.cwd}
-                      branch={current.branch ?? ""}
-                      onSelect={(b) => {
-                        if (!current) return;
-                        const id = current.id;
-                        setDrafts((prev) => prev.map((d) => (d.id === id ? { ...d, branch: b } : d)));
-                      }}
-                    />
-                  </>
-                )}
                 <ModelMenu
                   key={current.file}
                   cwd={current.cwd}

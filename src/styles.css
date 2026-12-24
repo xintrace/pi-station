@@ -544,3 +544,11 @@ details.tool[open] > summary .arrow { transform: rotate(90deg); }
   display: flex; flex-direction: column;
 }
 .branch-pop .model-item.row-item { flex-direction: row; align-items: center; justify-content: space-between; }
+
+/* 新会话目录/分支小按钮：位于输入框正上方左侧，与 hint-btn 同风格 */
+.draft-picker-bar {
+  max-width: 1040px; margin: 0 auto 3px;
+  display: flex; align-items: center; gap: 8px;
+  font: 11px var(--mono); color: var(--faint);
+}
+.draft-picker-bar .hint-btn { font: inherit; padding: 2px 6px; }
