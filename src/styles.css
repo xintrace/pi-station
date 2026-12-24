@@ -572,9 +572,10 @@ details.tool[open] > summary .arrow { transform: rotate(90deg); }
 .dir-add-mini:disabled { opacity: .45; cursor: default; }
 
 /* ===== 左侧栏：搜索、项目折叠、归档、底部归档区 ===== */
-.sb-top-row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.sb-top-row { display: flex; align-items: center; justify-content: space-between; gap: 2px; margin-bottom: 8px; }
 .sb-top-row .new-btn { margin-bottom: 0; flex: 1; }
-.search-toggle { width: 24px; height: 24px; margin-right: 4px; color: var(--muted); }
+.search-toggle, .sb-collapse-btn { width: 24px; height: 24px; color: var(--muted); flex: none; }
+.sb-collapse-btn { margin-right: 4px; }
 .sb-search { position: relative; margin: 0 4px 8px; }
 .sb-search input {
   width: 100%; height: 26px; padding: 3px 24px 3px 8px;

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { SessionSummary } from "../types";
-import { MoreIcon, PlusIcon, SearchIcon } from "./Icons";
+import { MoreIcon, PanelLeftIcon, PlusIcon, SearchIcon } from "./Icons";
 
 interface SidebarProps {
   sessions: SessionSummary[];
@@ -12,6 +12,7 @@ interface SidebarProps {
   onRenameSession: (session: SessionSummary) => void;
   onExportSession: (session: SessionSummary) => void;
   onCloneSession: (session: SessionSummary) => void;
+  onCollapse?: () => void;
 }
 
 const COLLAPSE_KEY = "pi-station:collapsed-projects";
@@ -50,6 +51,7 @@ export function Sidebar({
   onRenameSession,
   onExportSession,
   onCloneSession,
+  onCollapse,
 }: SidebarProps) {
   const [query, setQuery] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
@@ -209,6 +211,16 @@ export function Sidebar({
             onClick={() => setSearchOpen(true)}
           >
             <SearchIcon />
+          </button>
+        )}
+        {onCollapse && (
+          <button
+            className="icon-btn sb-collapse-btn"
+            aria-label="收起侧边栏"
+            title="收起侧边栏 (⌘B)"
+            onClick={onCollapse}
+          >
+            <PanelLeftIcon />
           </button>
         )}
       </div>

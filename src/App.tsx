@@ -961,6 +961,7 @@ export function App() {
             onRenameSession={renameSessionItem}
             onExportSession={(s) => void exportSessionItem(s)}
             onCloneSession={(s) => void cloneCurrentSession(s)}
+            onCollapse={() => setSbOpen(false)}
           />
           <div
             className="sb-resizer"
@@ -980,15 +981,17 @@ export function App() {
       <main className="main">
         <header className="head">
           <div className="head-inner">
-            <button
-              className={`icon-btn ${sbOpen ? "on" : ""}`}
-              onClick={() => setSbOpen((v) => !v)}
-              aria-label={sbOpen ? "收起侧边栏" : "展开侧边栏"}
-              aria-expanded={sbOpen}
-              title={`${sbOpen ? "收起" : "展开"}侧边栏 (⌘B)`}
-            >
-              <PanelLeftIcon />
-            </button>
+            {!sbOpen && (
+              <button
+                className="icon-btn"
+                onClick={() => setSbOpen(true)}
+                aria-label="展开侧边栏"
+                aria-expanded={false}
+                title="展开侧边栏 (⌘B)"
+              >
+                <PanelLeftIcon />
+              </button>
+            )}
             {renaming ? (
               <input
                 className="rename-input"
