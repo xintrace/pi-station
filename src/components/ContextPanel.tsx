@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { fsList, gitDiff, gitStatus, type FsEntry, type GitStatus } from "../api";
 import { FileViewer } from "./FileViewer";
+import { DownloadIcon, PencilIcon } from "./Icons";
 
 type TabId = "files" | "diff" | "terminal";
 
@@ -36,9 +37,12 @@ function FileRow({ name, path, dir, tag, active, onOpen }: FileRowProps) {
 interface ContextPanelProps {
   open: boolean;
   cwd: string | null;
+  onRename?: () => void;
+  onExport?: () => void;
+  canRename?: boolean;
 }
 
-export function ContextPanel({ open, cwd }: ContextPanelProps) {
+export function ContextPanel({ open, cwd, onRename, onExport, canRename = false }: ContextPanelProps) {
   const [tab, setTab] = useState<TabId>("files");
   const [dir, setDir] = useState("");
   const [entries, setEntries] = useState<FsEntry[] | null>(null);
@@ -129,6 +133,17 @@ export function ContextPanel({ open, cwd }: ContextPanelProps) {
             )}
           </button>
         ))}
+        <span className="tabs-spacer" />
+        {canRename && onRename && (
+          <button className="icon-btn sm" onClick={onRename} title="重命名会话" aria-label="重命名会话">
+            <PencilIcon />
+          </button>
+        )}
+        {onExport && (
+          <button className="icon-btn sm" onClick={onExport} title="导出 HTML" aria-label="导出 HTML">
+            <DownloadIcon />
+          </button>
+        )}
       </div>
       <div className="panel-body">
         {tab === "files" && (

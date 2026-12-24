@@ -81,3 +81,28 @@ export function GitBranchIcon() {
     </Base>
   );
 }
+
+export function ArchiveIcon() {
+  return (
+    <Base size={13}>
+      <rect x="2.4" y="2.6" width="11.2" height="3.2" rx="0.8" />
+      <path d="M3.4 5.8v6.4a1 1 0 0 0 1 1h7.2a1 1 0 0 0 1-1V5.8M6.3 8.4h3.4" />
+    </Base>
+  );
+}
+
+export function PencilIcon() {
+  return (
+    <Base size={13}>
+      <path d="M10.3 2.8l2.9 2.9L5.4 13.5l-3.4.5.5-3.4 7.8-7.8z" />
+    </Base>
+  );
+}
+
+export function DownloadIcon() {
+  return (
+    <Base size={13}>
+      <path d="M8 2.5v7M5.2 7l2.8 2.8L10.8 7M3 11.5v1a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-1" />
+    </Base>
+  );
+}

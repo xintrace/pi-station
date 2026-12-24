@@ -338,3 +338,11 @@ export async function chooseDirectory(): Promise<{ path?: string; cancelled?: bo
   if (!r.ok) throw new Error(body.error || `choose dir ${r.status}`);
   return body;
 }
+
+export async function setSessionArchived(id: string, archived: boolean) {
+  await fetch("/api/sessions/archive", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ id, archived }),
+  });
+}

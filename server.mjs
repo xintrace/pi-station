@@ -214,6 +214,22 @@ async function parseSessionFile(file) {
   return value;
 }
 
+// 归档状态存 pi-station 自己的 JSON 文件，不改 pi 的 session 文件
+const ARCHIVE_FILE = join(homedir(), ".pi", "agent", "pi-station-archived.json");
+let archivedIds = new Set();
+
+async function loadArchivedIds() {
+  try {
+    const raw = JSON.parse(await readFile(ARCHIVE_FILE, "utf8"));
+    if (Array.isArray(raw)) archivedIds = new Set(raw.map(String));
+  } catch {}
+}
+await loadArchivedIds();
+
+async function saveArchivedIds() {
+  await writeFile(ARCHIVE_FILE, JSON.stringify([...archivedIds], null, 2), "utf8").catch(() => {});
+}
+
 // 正在被 RPC host 执行/思考的 sessionFile 集合（由事件维护）
 const liveSessions = new Set();
 
@@ -234,6 +250,7 @@ async function listSessions() {
           model: s.model, thinkingLevel: s.thinkingLevel,
           messageCount: s.messageCount, mtime: s.mtime,
           running: liveSessions.has(s.file),
+          archived: archivedIds.has(s.id),
           contextTokens: s.contextTokens,
           contextWindow: await modelContextWindow(s.model),
         });
@@ -297,6 +314,21 @@ try {
 const server = createServer(async (req, res) => {
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "127.0.0.1"}`);
   const path = decodeURIComponent(url.pathname);
+
+  if (path === "/api/sessions/archive" && req.method === "POST") {
+    try {
+      const body = await readJsonBody(req);
+      const id = String(body.id ?? "");
+      if (!id) return json(res, 400, { error: "id required" });
+      if (body.archived) archivedIds.add(id);
+      else archivedIds.delete(id);
+      await saveArchivedIds();
+      broadcastSessionList();
+      return json(res, 200, { ok: true, archived: archivedIds.has(id) });
+    } catch (e) {
+      return json(res, 500, { error: String(e) });
+    }
+  }
 
   if (path === "/api/sessions" && req.method === "GET") {
     return json(res, 200, await listSessions());

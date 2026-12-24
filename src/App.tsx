@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   gitCheckout,
+  setSessionArchived,
   rpcAbort,
   rpcClose,
   rpcCommand,
@@ -46,10 +47,11 @@ export function App() {
   const [activeId, setActiveId] = useState<string | null>(null);
   const [panelOpen, setPanelOpen] = useState(false);
   const [sbOpen, setSbOpen] = useState(true);
+  const [archivedOverrides, setArchivedOverrides] = useState<Record<string, boolean>>({});
   const [sbWidth, setSbWidth] = useState<number>(() => {
     try {
       const n = Number(localStorage.getItem("pi-station:sb-width"));
-      return n >= 170 && n <= 440 ? n : 224;
+      return n >= 180 && n <= 560 ? n : 224;
     } catch {
       return 224;
     }
@@ -274,7 +276,7 @@ export function App() {
     document.body.style.userSelect = "none";
     document.body.style.cursor = "col-resize";
     const onMove = (ev: PointerEvent) => {
-      lastW = Math.min(440, Math.max(170, Math.round(startW + ev.clientX - startX)));
+      lastW = Math.min(560, Math.max(180, Math.round(startW + ev.clientX - startX)));
       setSbWidth(lastW);
     };
     const onUp = () => {
@@ -286,6 +288,19 @@ export function App() {
     };
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
+  }
+
+  function toggleArchiveSession(s: SessionSummary) {
+    const nextArchived = !(archivedOverrides[s.id] ?? s.archived);
+    setArchivedOverrides((prev) => ({ ...prev, [s.id]: nextArchived }));
+    void setSessionArchived(s.id, nextArchived).catch(() => {});
+    if (nextArchived && activeRef.current?.id === s.id) {
+      // 归档当前打开的会话时，自动切到下一个未归档会话
+      const rest = sessions.filter((x) => x.id !== s.id && !(archivedOverrides[x.id] ?? x.archived));
+      const next = rest[0];
+      if (next) selectSession(next);
+      else { setActiveId(null); resetLiveState(); }
+    }
   }
 
   function selectSession(s: SessionSummary) {
@@ -605,7 +620,9 @@ export function App() {
 
   const messages = liveMessage ? [...persisted, liveMessage] : persisted;
   const knownCwds = Array.from(new Set(sessions.map((s) => s.cwd).filter((c): c is string => Boolean(c))));
-  const sidebarSessions = [...drafts, ...sessions];
+  const sidebarSessions = [...drafts, ...sessions].map((s) =>
+    s.id in archivedOverrides ? { ...s, archived: archivedOverrides[s.id] } : s,
+  );
   const onDraft = Boolean(current && isDraftId(current.id));
   const draftPending = Boolean(current && current.file.startsWith("local-draft:"));
 
@@ -619,6 +636,7 @@ export function App() {
             onSelect={selectSession}
             onNew={() => newSession()}
             onNewIn={(cwd) => newSession(cwd)}
+            onToggleArchive={toggleArchiveSession}
           />
           <div
             className="sb-resizer"
@@ -670,12 +688,6 @@ export function App() {
             )}
             <span className="spacer" />
             {(streaming || pendingSend) && <span className="branch">运行中…</span>}
-            {current && !onDraft && (
-              <button className="link" onClick={startRename} title="重命名会话">重命名</button>
-            )}
-            {current && !onDraft && (
-              <button className="link" onClick={() => void exportHtml()} title="导出 HTML">导出</button>
-            )}
             <button
               className={`icon-btn ${panelOpen ? "on" : ""}`}
               aria-label="文件面板"
@@ -777,7 +789,13 @@ export function App() {
         />
       </main>
 
-      <ContextPanel open={panelOpen} cwd={current?.cwd ?? null} />
+      <ContextPanel
+        open={panelOpen}
+        cwd={current?.cwd ?? null}
+        canRename={Boolean(current && !onDraft)}
+        onRename={startRename}
+        onExport={current ? () => void exportHtml() : undefined}
+      />
     </div>
   );
 }
