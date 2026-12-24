@@ -439,7 +439,7 @@ server.on("request", async (req, res) => {
         key,
         cwd,
         cancelled: false,
-        model: d.model?.id ?? "",
+        model: d.model ? `${d.model.provider}/${d.model.id}` : "",
         modelName: d.model?.name ?? "",
         thinkingLevel: d.thinkingLevel ?? "",
       });
@@ -462,7 +462,8 @@ server.on("request", async (req, res) => {
         host: true,
         key: host.key,
         sessionFile: host.sessionFile,
-        model: d.model?.id ?? "",
+        model: d.model?.provider ? `${d.model.provider}/${d.model.id}` : (d.model?.id ?? ""),
+        modelName: d.model?.name ?? "",
         thinkingLevel: d.thinkingLevel ?? "",
       });
     } catch (e) {

@@ -222,6 +222,7 @@ export interface RpcLive {
   key?: string;
   sessionFile?: string;
   model?: string;
+  modelName?: string;
   thinkingLevel?: string;
 }
 

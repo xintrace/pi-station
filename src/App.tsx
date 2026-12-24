@@ -307,7 +307,7 @@ export function App() {
     // 确保 RPC 进程指向当前会话文件，并取回状态
     try {
       const st = await rpcState(cur.cwd, cur.file);
-      if (st.model?.id) setStateModel(st.model.id);
+      if (st.model?.id) setStateModel(st.model.provider ? `${st.model.provider}/${st.model.id}` : st.model.id);
       if (st.thinkingLevel) setThinkingLevel(String(st.thinkingLevel));
       const res = await rpcCommand(cur.cwd, cur.file, {
         id: "prompt-" + Date.now(),
