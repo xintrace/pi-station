@@ -979,19 +979,19 @@ export function App() {
       )}
 
       <main className="main">
-        <header className="head">
+        <header className={`head ${sbOpen ? "" : "sb-closed"}`}>
+          {!sbOpen && (
+            <button
+              className="icon-btn head-expand-btn"
+              onClick={() => setSbOpen(true)}
+              aria-label="展开侧边栏"
+              aria-expanded={false}
+              title="展开侧边栏 (⌘B)"
+            >
+              <PanelLeftIcon />
+            </button>
+          )}
           <div className="head-inner">
-            {!sbOpen && (
-              <button
-                className="icon-btn"
-                onClick={() => setSbOpen(true)}
-                aria-label="展开侧边栏"
-                aria-expanded={false}
-                title="展开侧边栏 (⌘B)"
-              >
-                <PanelLeftIcon />
-              </button>
-            )}
             {renaming ? (
               <input
                 className="rename-input"

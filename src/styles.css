@@ -80,7 +80,7 @@ button:focus-visible, textarea:focus-visible {
 
 /* ===== 主区 ===== */
 .main { display: flex; flex-direction: column; min-width: 0; min-height: 0; flex: 1 1 auto; }
-.head { display: flex; align-items: center; gap: 8px; padding: 10px 24px; min-height: 45px; }
+.head { position: relative; display: flex; align-items: center; gap: 8px; padding: 10px 24px; min-height: 45px; }
 .head-inner {
   width: 100%; max-width: 1040px; margin: 0 auto; padding-right: 120px;
   display: flex; align-items: center; gap: 8px;
@@ -493,12 +493,6 @@ button:focus-visible, textarea:focus-visible {
 .md img { max-width: 100%; border-radius: 6px; }
 .md input[type="checkbox"] { margin-right: 6px; vertical-align: middle; }
 
-/* 工具卡 details/summary 基础样式保留原 .tool-head */
-details.tool > summary { list-style: none; cursor: pointer; }
-details.tool > summary::-webkit-details-marker { display: none; }
-details.tool > summary .arrow { display: inline-block; transition: transform .1s; }
-details.tool[open] > summary .arrow { transform: rotate(90deg); }
-
 /* ===== 上下文用量卡（输入框下方右侧） ===== */
 .hint-pop.ctx-pop {
   left: auto; right: 0; bottom: calc(100% + 6px);
@@ -702,3 +696,12 @@ details.tool[open] > summary .arrow { transform: rotate(90deg); }
 .ctx-menu-item:hover { background: #f3f3f5; }
 .ctx-menu-sep { height: 1px; background: var(--line-soft); margin: 4px 2px; }
 .window-actions { right: 14px; }
+
+/* 侧边栏收起后：展开按钮固定在窗口最左侧，不受中间内容居中影响 */
+.head-expand-btn {
+  position: absolute; left: 12px; top: 9px; z-index: 5;
+  background: var(--bg);
+}
+@media (max-width: 1130px) {
+  .head.sb-closed .head-inner { padding-left: 32px; }
+}

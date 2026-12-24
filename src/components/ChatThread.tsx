@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Marked } from "marked";
 import DOMPurify from "dompurify";
 import type { Message, ToolPart } from "../types";
@@ -53,9 +53,25 @@ function UserMessage({
 }
 
 function ToolRow({ tool }: { tool: ToolPart }) {
+  const [open, setOpen] = useState(Boolean(tool.open));
+  // 工具身份变了（切会话/重新加载出不同命令）时跟随默认展开状态；同一工具的内容更新保持用户当前的展开状态
+  const identity = `${tool.name}\u0000${tool.arg}`;
+  useEffect(() => {
+    setOpen(Boolean(tool.open));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [identity]);
+  useEffect(() => {
+    if (tool.open) setOpen(true);
+  }, [tool.open]);
+
   return (
-    <details className="tool" open={Boolean(tool.open)}>
-      <summary className="tool-head">
+    <div className={`tool ${open ? "open" : ""}`}>
+      <button
+        type="button"
+        className="tool-head"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+      >
         <span className="arrow">▸</span>
         <span className="name">{tool.name}</span>
         <span className="arg">{tool.arg}</span>
@@ -63,9 +79,9 @@ function ToolRow({ tool }: { tool: ToolPart }) {
           {tool.status === "run" && <span className="spinner" />}
           {tool.statusText}
         </span>
-      </summary>
+      </button>
       {tool.body && <div className="tool-body">{tool.body}</div>}
-    </details>
+    </div>
   );
 }
 
