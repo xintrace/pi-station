@@ -129,6 +129,17 @@ test("server: 安全校验、ETag 与崩溃兜底", async (t) => {
     assert.equal(cached.status, 304);
   });
 
+  await t.test("静态资源支持 gzip 压缩且不返回 404", async () => {
+    const html = await fetch(`${BASE}/`).then((r) => r.text());
+    const asset = html.match(/\/assets\/[^"']+\.js/)?.[0];
+    assert.ok(asset, "dist/index.html 应引用打包后的 JS");
+    const plain = await fetch(`${BASE}${asset}`);
+    assert.equal(plain.status, 200);
+    const zipped = await fetch(`${BASE}${asset}`, { headers: { "accept-encoding": "gzip" } });
+    assert.equal(zipped.status, 200);
+    assert.equal(zipped.headers.get("content-encoding"), "gzip");
+  });
+
   await t.test("路径穿越不会读取 dist 之外的文件", async () => {
     const res = await fetch(`${BASE}/%2e%2e%2f%2e%2e%2fetc%2fhosts`);
     assert.equal(res.status, 200);

@@ -14,6 +14,7 @@ import { listProjectFiles, rankProjectFiles } from "./server/project-files.mjs";
 import {
   json,
   jsonWithEtag,
+  gzipAsync,
   looksBinaryBuffer,
   parseRequestUrl,
   readBufferBody,

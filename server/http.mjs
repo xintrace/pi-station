@@ -175,6 +175,7 @@ function parseRequestUrl(req) {
 }
 
 export {
+  gzipAsync,
   json,
   jsonWithEtag,
   looksBinaryBuffer,
