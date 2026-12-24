@@ -288,3 +288,22 @@ export async function rpcCommands(cwd: string, sessionFile: string): Promise<Com
   const data = (rec.data ?? {}) as { commands?: CommandInfo[] };
   return Array.isArray(data.commands) ? data.commands : [];
 }
+
+export interface SessionStats {
+  sessionFile?: string;
+  sessionId?: string;
+  userMessages?: number;
+  assistantMessages?: number;
+  toolCalls?: number;
+  toolResults?: number;
+  totalMessages?: number;
+  tokens?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; total?: number };
+  cost?: number;
+  contextUsage?: { tokens: number | null; contextWindow: number; percent: number | null };
+}
+
+export async function rpcSessionStats(cwd: string, sessionFile: string): Promise<SessionStats> {
+  const rec = await rpcCommand(cwd, sessionFile, { id: "stats-" + Date.now(), type: "get_session_stats" });
+  if (rec.success === false) throw new Error(String(rec.error ?? "get_session_stats failed"));
+  return (rec.data ?? {}) as SessionStats;
+}

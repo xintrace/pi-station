@@ -16,6 +16,7 @@ import {
 } from "./api";
 import { ChatThread } from "./components/ChatThread";
 import { Composer, type QueueItem } from "./components/Composer";
+import { ContextMeter } from "./components/ContextMeter";
 import { ContextPanel } from "./components/ContextPanel";
 import { ModelMenu } from "./components/ModelMenu";
 import { Sidebar } from "./components/Sidebar";
@@ -445,7 +446,7 @@ export function App() {
               aria-expanded={panelOpen}
               onClick={() => setPanelOpen((v) => !v)}
             >
-              上下文
+              文件
             </button>
           </div>
         </header>
@@ -479,6 +480,16 @@ export function App() {
           running={streaming}
           queue={queue}
           commandsSource={current?.cwd ? { cwd: current.cwd, sessionFile: current.file } : null}
+          meta={
+            current?.cwd ? (
+              <ContextMeter
+                cwd={current.cwd}
+                sessionFile={current.file}
+                refreshKey={reloadTick}
+                running={streaming}
+              />
+            ) : null
+          }
           controls={
             current?.cwd ? (
               <>

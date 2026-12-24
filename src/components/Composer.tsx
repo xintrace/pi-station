@@ -12,6 +12,8 @@ interface ComposerProps {
   running?: boolean;
   /** 输入框下方的控件：模型选择 + 思考强度（由 App 传入，避免耦合 RPC） */
   controls?: React.ReactNode;
+  /** 提示文字右侧的补充控件（如上下文用量） */
+  meta?: React.ReactNode;
   queue?: QueueItem[];
   /** 加载斜杠命令补全（提供 cwd/sessionFile 时启用） */
   commandsSource?: { cwd: string; sessionFile: string } | null;
@@ -31,6 +33,7 @@ export function Composer({
   disabled = false,
   running = false,
   controls = null,
+  meta = null,
   queue = [],
   commandsSource = null,
 }: ComposerProps) {
@@ -200,6 +203,7 @@ export function Composer({
       <div className="hint">
         {controls}
         <span className="grow" />
+        {meta}
         <span>{running ? "运行中 · ⌘Enter 排队 · Esc 中断" : "⌘Enter 发送 · Enter 换行"}</span>
       </div>
     </div>
