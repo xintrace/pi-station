@@ -106,3 +106,12 @@ export function DownloadIcon() {
     </Base>
   );
 }
+
+export function SearchIcon() {
+  return (
+    <Base size={13}>
+      <circle cx="7" cy="7" r="4.2" />
+      <path d="M10.2 10.2L13 13" />
+    </Base>
+  );
+}

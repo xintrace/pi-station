@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { SessionSummary } from "../types";
-import { ArchiveIcon, PlusIcon } from "./Icons";
+import { ArchiveIcon, PlusIcon, SearchIcon } from "./Icons";
 
 interface SidebarProps {
   sessions: SessionSummary[];
@@ -46,6 +46,7 @@ export function Sidebar({
   onToggleArchive,
 }: SidebarProps) {
   const [query, setQuery] = useState("");
+  const [searchOpen, setSearchOpen] = useState(false);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>(loadCollapsed);
   const [showArchived, setShowArchived] = useState(false);
   const [projectOrder, setProjectOrder] = useState<string[]>(loadProjectOrder);
@@ -56,6 +57,17 @@ export function Sidebar({
   useEffect(() => {
     try { localStorage.setItem(COLLAPSE_KEY, JSON.stringify(collapsed)); } catch {}
   }, [collapsed]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        setSearchOpen(true);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   useEffect(() => {
     if (archivedSessionsEmpty() && !query.trim()) setShowArchived(false);
@@ -138,21 +150,59 @@ export function Sidebar({
 
   return (
     <aside className="sidebar" aria-label="会话列表">
-      <button className="new-btn" onClick={onNew}>
-        <span className="plus"><PlusIcon /></span>
-        新会话
-      </button>
-      <div className="sb-search">
-        <input
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="筛选会话…"
-          aria-label="筛选会话"
-        />
-        {query && (
-          <button className="sb-search-clear" onClick={() => setQuery("")} aria-label="清空筛选">×</button>
+      <div className="sb-top-row">
+        <button className="new-btn" onClick={onNew}>
+          <span className="plus"><PlusIcon /></span>
+          新会话
+        </button>
+        {!searchOpen && !query && (
+          <button
+            className="icon-btn search-toggle"
+            aria-label="筛选会话"
+            title="筛选会话 (⌘F)"
+            onClick={() => setSearchOpen(true)}
+          >
+            <SearchIcon />
+          </button>
         )}
       </div>
+      {(searchOpen || query) && (
+        <div className="sb-search">
+          <input
+            autoFocus
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onBlur={() => {
+              if (!query.trim()) setSearchOpen(false);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                e.preventDefault();
+                setQuery("");
+                setSearchOpen(false);
+              } else if (e.key === "Enter" && document.querySelector('.sidebar .session')) {
+                const first = document.querySelector('.sidebar .session') as HTMLButtonElement | null;
+                first?.click();
+              }
+            }}
+            placeholder="筛选会话…"
+            aria-label="筛选会话"
+          />
+          {query && (
+            <button
+              className="sb-search-clear"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                setQuery("");
+                setSearchOpen(false);
+              }}
+              aria-label="清空筛选"
+            >
+              ×
+            </button>
+          )}
+        </div>
+      )}
 
       <div className="list">
         {orderedEntries.map(([cwd, list]) => {
