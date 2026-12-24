@@ -157,6 +157,29 @@ export async function gitStatus(cwd: string): Promise<GitStatus> {
   return (await r.json()) as GitStatus;
 }
 
+export interface GitBranches {
+  isRepo: boolean;
+  current: string;
+  branches: string[];
+}
+
+export async function gitBranches(cwd: string): Promise<GitBranches> {
+  const r = await fetch(`/api/git/branches?${new URLSearchParams({ cwd })}`, { cache: "no-store" });
+  if (!r.ok) throw new Error(`git branches ${r.status}`);
+  return (await r.json()) as GitBranches;
+}
+
+export async function gitCheckout(cwd: string, branch: string): Promise<{ current: string; created: boolean }> {
+  const r = await fetch("/api/git/checkout", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ cwd, branch }),
+  });
+  const body = (await r.json().catch(() => ({}))) as { current?: string; created?: boolean; error?: string };
+  if (!r.ok) throw new Error(body.error || `git checkout ${r.status}`);
+  return { current: body.current ?? branch, created: Boolean(body.created) };
+}
+
 export async function gitDiff(cwd: string, path: string): Promise<string> {
   const r = await fetch(`/api/git/diff?${new URLSearchParams({ cwd, path })}`, { cache: "no-store" });
   if (!r.ok) throw new Error(`git diff ${r.status}`);

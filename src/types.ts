@@ -11,6 +11,8 @@ export interface SessionSummary {
   running?: boolean;
   contextTokens?: number | null;
   contextWindow?: number | null;
+  /** 草稿新会话选择的目标分支（空表示保持当前分支） */
+  branch?: string;
 }
 
 export interface RawEntry {

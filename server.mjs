@@ -533,6 +533,32 @@ server.on("request", async (req, res) => {
     }
   }
 
+  // 新会话前切换/创建分支（不用 --force，工作区冲突时原样返回 git 错误）
+  if (path === "/api/git/checkout" && req.method === "POST") {
+    try {
+      const body = await readJsonBody(req);
+      const cwd = String(body.cwd ?? "");
+      const branch = String(body.branch ?? "").trim();
+      if (!cwd || !existsSync(cwd)) return json(res, 400, { error: "cwd 不存在" });
+      if (!branch || branch.startsWith("-") || branch.includes("..")) {
+        return json(res, 400, { error: "非法的分支名" });
+      }
+      const branchOut = await runGit(cwd, ["branch", "--format=%(refname:short)"]).catch(() => "");
+      const existing = branchOut.split("\n").map((s) => s.trim()).includes(branch);
+      const args = existing ? ["switch", branch] : ["switch", "-c", branch];
+      await new Promise((resolveP, rejectP) => {
+        execFile("git", args, { cwd, maxBuffer: 2 * 1024 * 1024 }, (err, stdout, stderr) => {
+          if (err) return rejectP(new Error(String(stderr || stdout || err.message).trim()));
+          resolveP(String(stdout ?? ""));
+        });
+      });
+      const current = (await runGit(cwd, ["branch", "--show-current"]).catch(() => branch)).trim() || branch;
+      return json(res, 200, { ok: true, current, created: !existing });
+    } catch (e) {
+      return json(res, 400, { error: String(e?.message ?? e) });
+    }
+  }
+
   // 查询某个 sessionFile 对应 host 的运行态（切换回会话时恢复 streaming/模型/思考强度）
   if (path === "/api/rpc/live" && req.method === "GET") {
     try {
@@ -610,6 +636,20 @@ server.on("request", async (req, res) => {
       const cwd = url.searchParams.get("cwd") ?? "";
       const rel = url.searchParams.get("path") ?? "";
       if (!cwd || !existsSync(cwd)) return json(res, 400, { error: "cwd required" });
+      if (path === "/api/git/branches") {
+        try {
+          await runGit(cwd, ["rev-parse", "--is-inside-work-tree"]);
+        } catch {
+          return json(res, 200, { isRepo: false, current: "", branches: [] });
+        }
+        const listOut = await runGit(cwd, ["branch", "--format=%(refname:short)"]);
+        const branches = listOut.split("\n").map((s) => s.trim()).filter(Boolean);
+        let current = "";
+        try { current = (await runGit(cwd, ["branch", "--show-current"])).trim(); } catch {}
+        if (current && !branches.includes(current)) branches.unshift(current);
+        return json(res, 200, { isRepo: true, current, branches });
+      }
+
       if (path === "/api/git/status") {
         const out = await runGit(cwd, ["status", "--porcelain=v1", "-b"]);
         const lines = out.split("\n").filter(Boolean);

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  gitCheckout,
   rpcAbort,
   rpcClose,
   rpcCommand,
@@ -20,6 +21,7 @@ import { ContextMeter } from "./components/ContextMeter";
 import { PanelLeftIcon, PanelRightIcon } from "./components/Icons";
 import { ContextPanel } from "./components/ContextPanel";
 import { ModelMenu } from "./components/ModelMenu";
+import { NewSessionSetup } from "./components/NewSessionSetup";
 import { Sidebar } from "./components/Sidebar";
 import { ThinkingMenu } from "./components/ThinkingMenu";
 import { entriesToMessages } from "./messages";
@@ -350,6 +352,49 @@ export function App() {
     draftHostPromisesRef.current.set(localId, p);
   }
 
+  function changeDraftCwd(nextCwd: string) {
+    const cur = activeRef.current;
+    if (!cur || !isDraftId(cur.id) || !nextCwd || cur.cwd === nextCwd) return;
+    const draftId = cur.id;
+    const oldHostKey = hostKeyByDraftIdRef.current.get(draftId);
+
+    setDrafts((prev) => prev.map((d) => (d.id === draftId ? { ...d, cwd: nextCwd, branch: "" } : d)));
+    setStateModel("");
+    setThinkingLevel("");
+
+    // 立即替换后台建 host 的 Promise：用户若马上发送，send 会 await 这个新 Promise
+    const p = rpcNewSession(nextCwd)
+      .then((res) => {
+        const stillThere = draftsRef.current.find((d) => d.id === draftId);
+        if (res.cancelled || !stillThere || stillThere.cwd !== nextCwd) {
+          // 目录又被改了或草稿已不存在：关掉这次多起的 host
+          rpcClose(res.key).catch(() => {});
+          return "";
+        }
+        hostKeyByDraftIdRef.current.set(draftId, res.key);
+        setDrafts((prev) => prev.map((d) => (d.id === draftId ? { ...d, file: res.key } : d)));
+        // 关掉旧目录的草稿 host（仅限非落盘的新 host）
+        if (oldHostKey && !oldHostKey.endsWith(".jsonl") && oldHostKey !== res.key) {
+          void rpcClose(oldHostKey).catch(() => {});
+        }
+        void rpcState(res.cwd, res.key)
+          .then((st) => {
+            if (activeRef.current?.id !== draftId) return;
+            if (st.model?.id) {
+              setStateModel(st.model.provider ? `${st.model.provider}/${st.model.id}` : st.model.id);
+            }
+            if (st.thinkingLevel) setThinkingLevel(String(st.thinkingLevel));
+          })
+          .catch(() => {});
+        return res.key;
+      })
+      .catch((e: unknown) => {
+        setRpcError(String(e));
+        return "";
+      });
+    draftHostPromisesRef.current.set(draftId, p);
+  }
+
   async function answerUi(answer: Record<string, unknown>) {
     if (!uiRequest) return;
     const key = String(uiRequest._key ?? current?.file ?? "");
@@ -425,14 +470,29 @@ export function App() {
         targetFile = resolved;
       }
 
+      // 草稿选择了目标分支：发送第一条消息前先切换（冲突失败则不发送、保留输入内容）
+      const freshDraft = draftsRef.current.find((d) => d.id === cur.id);
+      const cwdToUse = freshDraft?.cwd ?? cur.cwd;
+      const branchToUse = (freshDraft?.branch ?? "").trim();
+      if (isDraftId(cur.id) && branchToUse) {
+        try {
+          await gitCheckout(cwdToUse, branchToUse);
+        } catch (e) {
+          setRpcError(`切换分支失败：${String(e instanceof Error ? e.message : e)}`);
+          setPendingSend(false);
+          setInput((prev) => (prev.trim() ? prev : text));
+          return;
+        }
+      }
+
       promptedDraftIdsRef.current.add(cur.id);
       setLive({ sessionFile: targetFile, text: "", thinking: "", running: true });
-      const st = await rpcState(cur.cwd, targetFile);
+      const st = await rpcState(cwdToUse, targetFile);
       if (st.model?.id) {
         setStateModel(st.model.provider ? `${st.model.provider}/${st.model.id}` : st.model.id);
       }
       if (st.thinkingLevel) setThinkingLevel(String(st.thinkingLevel));
-      const res = await rpcCommand(cur.cwd, targetFile, {
+      const res = await rpcCommand(cwdToUse, targetFile, {
         id: "prompt-" + Date.now(),
         type: "prompt",
         message: text,
@@ -520,6 +580,7 @@ export function App() {
       : null;
 
   const messages = liveMessage ? [...persisted, liveMessage] : persisted;
+  const knownCwds = Array.from(new Set(sessions.map((s) => s.cwd).filter((c): c is string => Boolean(c))));
   const sidebarSessions = [...drafts, ...sessions];
   const onDraft = Boolean(current && isDraftId(current.id));
   const draftPending = Boolean(current && current.file.startsWith("local-draft:"));
@@ -610,13 +671,24 @@ export function App() {
             {sessions.length === 0 ? "没有找到会话，先在终端里运行 pi。" : "从左侧选择一个会话"}
           </div>
         ) : current && messages.length === 0 && !streaming ? (
-          <div className="placeholder">
-            {detailLoading
-              ? "加载中…"
-              : onDraft
-                ? "新会话已就绪，发送第一条消息开始"
-                : "这个会话还没有消息"}
-          </div>
+          onDraft ? (
+            <div className="placeholder ns-placeholder">
+              <NewSessionSetup
+                cwd={current.cwd ?? ""}
+                knownCwds={knownCwds}
+                branch={current.branch ?? ""}
+                onChangeCwd={changeDraftCwd}
+                onChangeBranch={(b) => {
+                  const id = current.id;
+                  setDrafts((prev) => prev.map((d) => (d.id === id ? { ...d, branch: b } : d)));
+                }}
+              />
+            </div>
+          ) : (
+            <div className="placeholder">
+              {detailLoading ? "加载中…" : "这个会话还没有消息"}
+            </div>
+          )
         ) : current ? (
           <ChatThread messages={messages} />
         ) : null}
