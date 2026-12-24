@@ -6,6 +6,7 @@ import { homedir } from "node:os";
 import { join, resolve, extname, relative, sep, dirname, basename, isAbsolute } from "node:path";
 import { execFile, spawn } from "node:child_process";
 import { createRequire } from "node:module";
+import { pathToFileURL } from "node:url";
 import * as pty from "node-pty";
 import { WebSocket, WebSocketServer } from "ws";
 
@@ -727,6 +728,18 @@ function slimMessage(msg, file, entryId) {
     ...(msg.toolCallId ? { toolCallId: msg.toolCallId } : {}),
     ...(msg.toolName ? { toolName: msg.toolName } : {}),
     ...(msg.isError ? { isError: true } : {}),
+    ...(msg.model ? { model: msg.model } : {}),
+    ...(msg.stopReason ? { stopReason: msg.stopReason } : {}),
+    ...(msg.usage ? {
+      usage: {
+        input: Number(msg.usage.input ?? 0),
+        output: Number(msg.usage.output ?? 0),
+        cacheRead: Number(msg.usage.cacheRead ?? 0),
+        cacheWrite: Number(msg.usage.cacheWrite ?? 0),
+        totalTokens: Number(msg.usage.totalTokens ?? 0),
+        cost: { total: Number(msg.usage.cost?.total ?? 0) },
+      },
+    } : {}),
   };
 }
 
@@ -854,6 +867,82 @@ const server = createServer(async (req, res) => {
     }
   }
 
+  // 从指定 entry（通常为某轮对话末尾）之后分叉出新会话文件，不改动原会话与现有 RPC host
+  if (path === "/api/sessions/branch" && req.method === "POST") {
+    try {
+      const body = await readJsonBody(req);
+      const file = String(body.file ?? "");
+      const entryId = String(body.entryId ?? "");
+      if (!file || !entryId) return json(res, 400, { error: "file and entryId required" });
+      const root = await realpathSafe(SESSIONS_ROOT);
+      const target = await realpathSafe(file);
+      if (!isWithin(root, target) || !target.endsWith(".jsonl")) {
+        return json(res, 403, { error: "forbidden" });
+      }
+      const SessionManager = await loadSessionManager();
+      const sm = SessionManager.open(target);
+      const all = sm.getEntries();
+      if (!all.some((e) => e.id === entryId)) {
+        return json(res, 404, { error: "分叉点不存在于该会话中" });
+      }
+      // 沿该 entry 的下游子节点补齐紧邻的 toolResult / label，避免截出没有 toolResult 的 toolCall；
+      // 严格按 parentId 向下走，不会串到其它分支或下一轮对话
+      let leafId = entryId;
+      for (;;) {
+        const children = all.filter((e) => e.parentId === leafId);
+        const next =
+          children.find((e) => e.type === "message" && e.message?.role === "toolResult") ??
+          (children.length === 1 && children[0].type === "label" ? children[0] : null);
+        if (!next) break;
+        leafId = next.id;
+      }
+      const origName = sm.getSessionName();
+      const newFile = sm.createBranchedSession(leafId);
+      if (!newFile) return json(res, 500, { error: "创建分支会话失败" });
+      if (!existsSync(newFile) && typeof sm._rewriteFile === "function") sm._rewriteFile();
+      // 给新分支一个易区分且不重复的标题（支持自定义名称；默认在原会话名/首条用户消息后加“· 分支”，冲突时递增序号）
+      const branchPath = sm.getBranch(leafId);
+      const firstUserEntry = branchPath.find((e) => e.type === "message" && e.message?.role === "user");
+      const baseTitle = origName || (firstUserEntry ? userMessagePreview(firstUserEntry.message) : "");
+      const cleanBase = baseTitle.replace(/\s*·\s*分支\s*\d*$/, "").trim().slice(0, 50);
+      const base = cleanBase ? `${cleanBase} · 分支` : "分叉分支";
+      const existingNames = new Set((await listSessions()).map((s) => s.name));
+      let finalName = base;
+      for (let seq = 2; existingNames.has(finalName); seq += 1) finalName = `${base} ${seq}`;
+      sm.appendSessionInfo(finalName);
+      if (!existsSync(newFile) && typeof sm._rewriteFile === "function") sm._rewriteFile();
+      broadcastSessionList();
+      // 与 listSessions 的 file 路径拼接方式保持一致（避免 realpath 前后 /private 前缀差异），并附上会话 UUID 便于精确匹配
+      const listedFile = join(dirname(file), basename(newFile));
+      return json(res, 200, { ok: true, file: listedFile, id: sm.getSessionId?.() });
+    } catch (e) {
+      return json(res, 500, { error: String(e?.message ?? e) });
+    }
+  }
+
+  // 写入/清除 Pi 原生标签（label entry 追加到 session 文件末尾，按 targetId 全局生效，CLI /tree 同样可见）
+  if (path === "/api/sessions/label" && req.method === "POST") {
+    try {
+      const body = await readJsonBody(req);
+      const file = String(body.file ?? "");
+      const targetId = String(body.targetId ?? "");
+      const label = String(body.label ?? "").trim().slice(0, 80);
+      if (!file || !targetId) return json(res, 400, { error: "file and targetId required" });
+      const root = await realpathSafe(SESSIONS_ROOT);
+      const target = await realpathSafe(file);
+      if (!isWithin(root, target) || !target.endsWith(".jsonl")) {
+        return json(res, 403, { error: "forbidden" });
+      }
+      const SessionManager = await loadSessionManager();
+      const sm = SessionManager.open(target);
+      sm.appendLabelChange(targetId, label);
+      broadcastSessionList();
+      return json(res, 200, { ok: true, label: label || null });
+    } catch (e) {
+      return json(res, 500, { error: String(e?.message ?? e) });
+    }
+  }
+
   if (path === "/api/sessions" && req.method === "GET") {
     return json(res, 200, await listSessions());
   }
@@ -965,6 +1054,39 @@ const rpcHosts = new Map();            // sessionFile/cwd/new-key -> { child, pe
 // 每个 sessionFile 当前流式输出的快照：新窗口/切回会话时恢复实时文本，不必等下一段 delta
 const liveTurns = new Map();           // sessionFile -> { running, text, thinking, startedAt }
 const PI_BIN = process.env.PI_STATION_PI_BIN ?? "pi";
+
+// 动态定位并加载 Pi 自带的 SessionManager（用于官方 createBranchedSession，保证 entry/label/compaction 处理一致）
+let sessionManagerClassPromise = null;
+function loadSessionManager() {
+  sessionManagerClassPromise ??= (async () => {
+    const candidates = [];
+    try {
+      const ver = (await readFile(join(AGENT_DIR, "install", "current-version"), "utf8")).trim();
+      if (ver) {
+        candidates.push(join(AGENT_DIR, "install", "releases", ver, "node_modules", "@earendil-works", "pi-coding-agent", "dist", "index.js"));
+      }
+    } catch {}
+    try {
+      let dir = dirname(await realpathSafe(PI_BIN));
+      for (let i = 0; i < 8; i += 1) {
+        candidates.push(join(dir, "node_modules", "@earendil-works", "pi-coding-agent", "dist", "index.js"));
+        const parent = dirname(dir);
+        if (parent === dir) break;
+        dir = parent;
+      }
+    } catch {}
+    for (const p of candidates) {
+      if (!existsSync(p)) continue;
+      const mod = await import(pathToFileURL(p).href);
+      if (mod.SessionManager) return mod.SessionManager;
+    }
+    throw new Error("无法加载 Pi 的 SessionManager 模块");
+  })().catch((e) => {
+    sessionManagerClassPromise = null;
+    throw e;
+  });
+  return sessionManagerClassPromise;
+}
 
 function updateLiveTurn(sessionFile, patch) {
   if (!sessionFile) return;

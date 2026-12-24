@@ -49,6 +49,15 @@ export interface RawBlock {
   mimeType?: string;
 }
 
+export interface RawUsage {
+  input: number;
+  output: number;
+  cacheRead?: number;
+  cacheWrite?: number;
+  totalTokens?: number;
+  cost?: { total?: number };
+}
+
 export interface RawMessage {
   command?: string;
   output?: string;
@@ -58,6 +67,9 @@ export interface RawMessage {
   toolCallId?: string;
   toolName?: string;
   isError?: boolean;
+  model?: string;
+  stopReason?: string;
+  usage?: RawUsage;
 }
 
 export type ToolStatus = "ok" | "run" | "err";
@@ -98,6 +110,7 @@ export interface UserMessage {
   key?: string;
   /** 本地乐观消息：sending 表示请求尚未被 pi 接受，sent 表示已接受等待落盘 */
   pending?: "sending" | "sent";
+  timestamp?: string;
 }
 
 export interface AssistantMessage {
@@ -105,6 +118,10 @@ export interface AssistantMessage {
   key?: string;
   entryId?: string;
   parts: (TextPart | ToolPart | ThinkingPart)[];
+  timestamp?: string;
+  usage?: RawUsage;
+  model?: string;
+  stopReason?: string;
 }
 
 /** 会话里的分隔事件：上下文压缩、分支摘要、上下文编辑等 */

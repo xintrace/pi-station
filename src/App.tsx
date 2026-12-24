@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+
 import {
   expandFileRefs,
   gitCheckout,
@@ -13,6 +14,7 @@ import {
   rpcRename,
   rpcState,
   rpcUiResponse,
+  branchSessionAt,
   uploadFile,
   useRpcEvents,
   useSessionDetail,
@@ -20,6 +22,7 @@ import {
   type RpcRecord,
   type UploadedFile,
 } from "./api";
+
 import { ChatThread, type BranchView, type RunStatusKind } from "./components/ChatThread";
 import { Composer, formatFileSize, type AttachedFile, type AttachedImage, type QueueItem } from "./components/Composer";
 import { ContextMeter } from "./components/ContextMeter";
@@ -45,20 +48,49 @@ interface LiveTurn {
   startedAt: number;
 }
 
-const EMPTY_TURN: LiveTurn = { sessionFile: "", text: "", thinking: "", running: false, startedAt: 0 };
+const EMPTY_TURN: LiveTurn = {
+  sessionFile: "",
+  text: "",
+  thinking: "",
+  running: false,
+  startedAt: 0,
+};
+
 const DRAFT_PREFIX = "draft:";
 
 /** 清洗扩展状态文本：去掉 ANSI 颜色/样式转义序列与控制字符，合并多行 */
+
+// biome-ignore lint/suspicious/noControlCharactersInRegex: 清洗 ANSI 序列与控制字符需匹配控制字符本身
+const ANSI_CSI_RE = /\u001b\[[0-9;]*[A-Za-z]/g;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: 清洗 ANSI 残留与控制字符需匹配控制字符本身
+const CONTROL_CHARS_RE = /[\u0000-\u0008\u000b-\u001a\u001c-\u001f\u007f]/g;
+
+function emptyStateText(
+  detailLoading: boolean,
+  onDraft: boolean,
+  hasFile: boolean,
+  tr: (s: string) => string,
+): string {
+  if (detailLoading) return tr("加载中…");
+  if (onDraft) {
+    if (hasFile) return tr("分叉已就绪，确认或修改输入框中的内容后发送");
+    return tr("新会话已就绪，选择目录或分支后直接输入消息");
+  }
+  return tr("这个会话还没有消息");
+}
+
 function cleanStatusText(raw: string): string {
-  return raw
-    // 标准 CSI 序列（ESC[...m 等）
-    .replace(/\u001b\[[0-9;]*[A-Za-z]/g, "")
-    // ESC 字节被剥离后残留的 SGR 片段（如 [39m、[2m）
-    .replace(/\[\d+(?:;\d+)*m/g, "")
-    // 其余控制字符（保留换行稍后合并）
-    .replace(/[\u0000-\u0008\u000b-\u001a\u001c-\u001f\u007f]/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
+  return (
+    raw
+      // 标准 CSI 序列（ESC[...m 等）
+      .replace(ANSI_CSI_RE, "")
+      // ESC 字节被剥离后残留的 SGR 片段（如 [39m、[2m）
+      .replace(/\[\d+(?:;\d+)*m/g, "")
+      // 其余控制字符（保留换行稍后合并）
+      .replace(CONTROL_CHARS_RE, "")
+      .replace(/\s+/g, " ")
+      .trim()
+  );
 }
 
 interface Toast {
@@ -124,7 +156,11 @@ export function App() {
   const [activeId, setActiveId] = useState<string | null>(null);
   const [panelOpen, setPanelOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [fileOpenRequest, setFileOpenRequest] = useState<{ path: string; cwd: string; tick: number } | null>(null);
+  const [fileOpenRequest, setFileOpenRequest] = useState<{
+    path: string;
+    cwd: string;
+    tick: number;
+  } | null>(null);
   const [sbOpen, setSbOpen] = useState(true);
   const [archivedOverrides, setArchivedOverrides] = useState<Record<string, boolean>>({});
   // 已发起删除的会话 id：服务端 SSE 刷新前先在界面上隐藏
@@ -143,7 +179,11 @@ export function App() {
   /** 查看历史分支：保存选中的分支 leafId；null 表示跟随当前分支 */
   const [viewBranchLeaf, setViewBranchLeaf] = useState<string | null>(null);
   /** 全文搜索命中后的跳转目标：打开会话后滚动到对应条目 */
-  const [jumpTarget, setJumpTarget] = useState<{ file: string; entryId: string | null; tick: number } | null>(null);
+  const [jumpTarget, setJumpTarget] = useState<{
+    file: string;
+    entryId: string | null;
+    tick: number;
+  } | null>(null);
   /** 后台会话完成后标记（侧栏绿点），选中会话时清除 */
   const [doneFiles, setDoneFiles] = useState<Set<string>>(() => new Set());
   const [streaming, setStreaming] = useState(false);
@@ -159,10 +199,18 @@ export function App() {
   const [files, setFiles] = useState<AttachedFile[]>([]);
   const filesRef = useRef<AttachedFile[]>([]);
   filesRef.current = files;
-  const [bashRun, setBashRun] = useState<{ id: string; command: string; output: string } | null>(null);
+  const [bashRun, setBashRun] = useState<{
+    id: string;
+    command: string;
+    output: string;
+  } | null>(null);
   // 草稿会话的 bash 记录：pi 在首条 prompt 前不会把 JSONL 落盘，本地先展示，切到真实会话后由文件接管
   const [draftBash, setDraftBash] = useState<Record<string, { id: string; command: string; output: string; exitCode: number }[]>>({});
-  const bashRunRef = useRef<{ id: string; command: string; output: string } | null>(null);
+  const bashRunRef = useRef<{
+    id: string;
+    command: string;
+    output: string;
+  } | null>(null);
   bashRunRef.current = bashRun;
   const [compacting, setCompacting] = useState(false);
   const [focusTick, setFocusTick] = useState(0);
@@ -172,7 +220,37 @@ export function App() {
   const [uiRequests, setUiRequests] = useState<Record<string, RpcRecord>>({});
   const [uiInput, setUiInput] = useState("");
   const [queue, setQueue] = useState<QueueItem[]>([]);
-  const [input, setInput] = useState("");
+  // 输入框草稿按会话 id 隔离存储，切换会话时各自保留未发送内容
+  const [inputBySession, setInputBySession] = useState<Record<string, string>>({});
+  const activeIdRef = useRef<string | null>(activeId);
+  activeIdRef.current = activeId;
+  const input = inputBySession[activeId ?? ""] ?? "";
+  const setInput = (value: string | ((prev: string) => string), sessionId?: string | null) => {
+    const key = (sessionId === undefined ? activeIdRef.current : sessionId) ?? "";
+    setInputBySession((prev) => {
+      const prevVal = prev[key] ?? "";
+      const nextVal = typeof value === "function" ? value(prevVal) : value;
+      if (nextVal === prevVal) return prev;
+      const next = { ...prev };
+      if (nextVal) next[key] = nextVal;
+      else delete next[key];
+      return next;
+    });
+  };
+  // 草稿会话落盘后 id 变为真实会话 id，同步迁移未发送的输入草稿
+  const migrateInputDrafts = (pairs: Iterable<[string, string]>) => {
+    setInputBySession((prev) => {
+      let next: Record<string, string> | null = null;
+      for (const [fromId, toId] of pairs) {
+        if (fromId === toId || !(fromId in prev)) continue;
+        next ??= { ...prev };
+        const val = next[fromId]!;
+        delete next[fromId];
+        if (val && !next[toId]) next[toId] = val;
+      }
+      return next ?? prev;
+    });
+  };
   const [stateModel, setStateModel] = useState<string>("");
   const [thinkingLevel, setThinkingLevel] = useState<string>("");
   const [renaming, setRenaming] = useState(false);
@@ -181,11 +259,29 @@ export function App() {
   /** 扩展状态按会话分组缓存，key 为会话文件（草稿为 host 占位 key），切换会话不丢失 */
   const [extStatusMap, setExtStatusMap] = useState<Record<string, Record<string, string>>>({});
   const [extWidgets, setExtWidgets] = useState<Record<string, { lines: string[]; placement: string }>>({});
-  const [retryInfo, setRetryInfo] = useState<{ attempt?: number; maxAttempts?: number; errorMessage?: string } | null>(null);
+  const [retryInfo, setRetryInfo] = useState<{
+    attempt?: number;
+    maxAttempts?: number;
+    errorMessage?: string;
+  } | null>(null);
   const [queueMode, setQueueMode] = useState<"steer" | "followUp">("steer");
   const [drafts, setDrafts] = useState<SessionSummary[]>([]);
   // 草稿落盘瞬间真实会话已知道但 SSE 会话列表还没更新，先拿它做过渡避免界面闪空
   const [optimisticSessions, setOptimisticSessions] = useState<SessionSummary[]>([]);
+  // 草稿 id -> 落盘后的真实会话 id：供侧栏继承原位置，避免首次对话后跳到列表最前
+  const [sessionIdAliases, setSessionIdAliases] = useState<ReadonlyMap<string, string>>(() => new Map());
+  // 每次对话发送时递增序号并记录会话 id，通知侧栏把该会话移到最前
+  const [chatBump, setChatBump] = useState<{ id: string; seq: number } | null>(null);
+  const bumpCurrentSession = (id: string) => setChatBump((b) => ({ id, seq: (b?.seq ?? 0) + 1 }));
+  const recordSessionAliases = (entries: Iterable<[string, string]>) => {
+    const valid = [...entries].filter(([from, to]) => from && to && from !== to);
+    if (valid.length === 0) return;
+    setSessionIdAliases((prev) => {
+      const next = new Map(prev);
+      for (const [from, to] of valid) next.set(from, to);
+      return next;
+    });
+  };
   const [savedDirs, setSavedDirs] = useState<string[]>(() => {
     try {
       const raw = JSON.parse(localStorage.getItem("pi-station:saved-dirs") ?? "[]");
@@ -218,19 +314,10 @@ export function App() {
   const forkSourceRef = useRef<Map<string, string>>(new Map());
 
   draftsRef.current = drafts;
-  const activeDraft = isDraftId(activeId)
-    ? (drafts.find((d) => d.id === activeId) ?? null)
-    : null;
-  const current =
-    activeDraft ??
-    sessions.find((s) => s.id === activeId) ??
-    optimisticSessions.find((s) => s.id === activeId) ??
-    null;
+  const activeDraft = isDraftId(activeId) ? (drafts.find((d) => d.id === activeId) ?? null) : null;
+  const current = activeDraft ?? sessions.find((s) => s.id === activeId) ?? optimisticSessions.find((s) => s.id === activeId) ?? null;
   activeRef.current = current;
-  const { detail, loading: detailLoading } = useSessionDetail(
-    activeDraft ? null : (current?.id ?? null),
-    reloadTick,
-  );
+  const { detail, loading: detailLoading } = useSessionDetail(activeDraft ? null : (current?.id ?? null), reloadTick);
 
   // 首次拿到会话列表后默认选中最近的一条，避免进来是空屏
   useEffect(() => {
@@ -256,11 +343,13 @@ export function App() {
     if (replaced.length === 0) return;
     const replacedIds = new Set(replaced.map((d) => d.id));
     const idMap = new Map(replaced.map((d) => [d.id, byFile.get(d.file)!.id]));
+    recordSessionAliases(idMap);
     setDrafts((prev) => prev.filter((d) => !replacedIds.has(d.id)));
     setActiveId((prev) => {
       if (!prev || !replacedIds.has(prev)) return prev;
       return idMap.get(prev) ?? prev;
     });
+    migrateInputDrafts(idMap);
     // 乐观消息从草稿 id 迁到真实会话 id，避免加载详情时消息短暂消失
     setOutgoing((prev) => {
       if (!prev.some((o) => idMap.has(o.sessionId))) return prev;
@@ -300,17 +389,18 @@ export function App() {
     return entriesToMessages(viewed ? viewed.entries : detail.entries);
   }, [detail, viewBranchLeaf]);
   const detailBranches: BranchView[] = useMemo(
-    () => (detail?.branches ?? []).map((b) => ({ leafId: b.leafId, name: b.name, active: b.active })),
-    [detail],
+    () =>
+      (detail?.branches ?? []).map((b) => ({
+        leafId: b.leafId,
+        name: b.name,
+        active: b.active,
+      })),
+    [detail]
   );
-  const viewedBranch = viewBranchLeaf
-    ? (detail?.branches ?? []).find((b) => b.leafId === viewBranchLeaf) ?? null
-    : null;
+  const viewedBranch = viewBranchLeaf ? ((detail?.branches ?? []).find((b) => b.leafId === viewBranchLeaf) ?? null) : null;
   const viewingHistory = Boolean(viewedBranch && !viewedBranch.active);
-  const curHostKeyForUi = current ? hostKeyByDraftIdRef.current.get(current.id) ?? null : null;
-  const activeUiRequest: RpcRecord | null = current
-    ? (uiRequests[current.file] ?? (curHostKeyForUi ? uiRequests[curHostKeyForUi] : undefined) ?? null)
-    : null;
+  const curHostKeyForUi = current ? (hostKeyByDraftIdRef.current.get(current.id) ?? null) : null;
+  const activeUiRequest: RpcRecord | null = current ? (uiRequests[current.file] ?? (curHostKeyForUi ? uiRequests[curHostKeyForUi] : undefined) ?? null) : null;
 
   // 全文搜索跳转：若目标条目不在当前分支，自动切到包含它的分支（历史分支以只读方式展示）
   useEffect(() => {
@@ -363,9 +453,7 @@ export function App() {
   useRpcEvents((rec, event) => {
     // host 退出/异常：丢弃该 host 的扩展状态缓存
     if (event === "rpc" && (rec.type === "host_exit" || rec.type === "host_error")) {
-      const keys = [rec._sessionFile, rec._key].filter(
-        (k): k is string => typeof k === "string" && k.length > 0,
-      );
+      const keys = [rec._sessionFile, rec._key].filter((k): k is string => typeof k === "string" && k.length > 0);
       if (keys.length > 0) {
         setExtStatusMap((prev) => {
           if (!keys.some((k) => k in prev)) return prev;
@@ -407,22 +495,23 @@ export function App() {
       const cur = activeRef.current;
       if (!cur) return;
       const curHostKey = hostKeyByDraftIdRef.current.get(cur.id);
-      if (
-        rec._key &&
-        rec._key !== cur.file &&
-        rec._sessionFile !== cur.file &&
-        (!curHostKey || rec._key !== curHostKey)
-      ) return;
+      if (rec._key && rec._key !== cur.file && rec._sessionFile !== cur.file && (!curHostKey || rec._key !== curHostKey)) return;
       if (method === "notify") {
         const nt = String(rec.notifyType ?? "info");
-        const type: Toast["type"] = nt === "error" ? "error" : nt === "warning" ? "warning" : "info";
+        let type: Toast["type"] = "info";
+        if (nt === "error") type = "error";
+        else if (nt === "warning") type = "warning";
         notify(String(rec.message ?? ""), type);
       } else if (method === "setWidget") {
         const key = String(rec.widgetKey ?? "ext");
         const lines = Array.isArray(rec.widgetLines) ? rec.widgetLines.map(String) : [];
         setExtWidgets((prev) => {
           const next = { ...prev };
-          if (lines.length > 0) next[key] = { lines, placement: String(rec.widgetPlacement ?? "aboveEditor") };
+          if (lines.length > 0)
+            next[key] = {
+              lines,
+              placement: String(rec.widgetPlacement ?? "aboveEditor"),
+            };
           else delete next[key];
           return next;
         });
@@ -445,32 +534,18 @@ export function App() {
       });
       const curNow = activeRef.current;
       const curHostKey = curNow ? hostKeyByDraftIdRef.current.get(curNow.id) : undefined;
-      const isActive = Boolean(
-        curNow &&
-          (rec._sessionFile === curNow.file ||
-            rec._key === curNow.file ||
-            (curHostKey && rec._key === curHostKey)),
-      );
+      const isActive = Boolean(curNow && (rec._sessionFile === curNow.file || rec._key === curNow.file || (curHostKey && rec._key === curHostKey)));
       setUiInput("");
       if (!isActive || document.visibilityState === "hidden") {
         const method = String(rec.method ?? "");
-        const kind =
-          method === "confirm"
-            ? tr("需要你的确认")
-            : method === "select"
-              ? tr("需要你选择")
-              : tr("需要你的输入");
+        let kind = tr("需要你的输入");
+        if (method === "confirm") kind = tr("需要你的确认");
+        else if (method === "select") kind = tr("需要你选择");
         const sf = typeof rec._sessionFile === "string" ? rec._sessionFile : "";
-        const name =
-          (curNow && isActive ? curNow.name : sessionsRef.current.find((s) => s.file === sf)?.name) ??
-          tr("后台会话");
+        const name = (curNow && isActive ? curNow.name : sessionsRef.current.find((s) => s.file === sf)?.name) ?? tr("后台会话");
         const title = String(rec.title ?? "");
         notify(tr("「{name}」{kind}", { name, kind }), "warning");
-        desktopNotify(
-          tr("Pi Station · {kind}", { kind }),
-          `${name}${title ? ` — ${title}` : ""}`,
-          `ui-${String(rec.id ?? key)}`,
-        );
+        desktopNotify(tr("Pi Station · {kind}", { kind }), `${name}${title ? ` — ${title}` : ""}`, `ui-${String(rec.id ?? key)}`);
       }
       return;
     }
@@ -479,10 +554,7 @@ export function App() {
       const curNow = activeRef.current;
       const curHostKey = curNow ? hostKeyByDraftIdRef.current.get(curNow.id) : undefined;
       const sf = typeof rec._sessionFile === "string" ? rec._sessionFile : "";
-      const isActive = Boolean(
-        curNow &&
-          (sf === curNow.file || rec._key === curNow.file || (curHostKey && rec._key === curHostKey)),
-      );
+      const isActive = Boolean(curNow && (sf === curNow.file || rec._key === curNow.file || (curHostKey && rec._key === curHostKey)));
       if (sf && !isActive) {
         setDoneFiles((prev) => (prev.has(sf) ? prev : new Set([...prev, sf])));
         const name = sessionsRef.current.find((s) => s.file === sf)?.name ?? tr("后台会话");
@@ -493,12 +565,7 @@ export function App() {
       }
     }
     const cur = activeRef.current;
-    const matchedDraft = draftsRef.current.find(
-      (d) =>
-        rec._key === d.file ||
-        (hostKeyByDraftIdRef.current.get(d.id) && rec._key === hostKeyByDraftIdRef.current.get(d.id)) ||
-        rec._sessionFile === d.file,
-    );
+    const matchedDraft = draftsRef.current.find((d) => rec._key === d.file || (hostKeyByDraftIdRef.current.get(d.id) && rec._key === hostKeyByDraftIdRef.current.get(d.id)) || rec._sessionFile === d.file);
     // 草稿会话无论是否激活，落盘后都要切换成真实会话
     if (matchedDraft) {
       const hostKey = hostKeyByDraftIdRef.current.get(matchedDraft.id) ?? matchedDraft.file;
@@ -514,12 +581,7 @@ export function App() {
     if (!cur) return;
     // 事件可能来自真实 sessionFile，也可能来自新建会话的 host key
     const curHostKey = hostKeyByDraftIdRef.current.get(cur.id);
-    if (
-      rec._key &&
-      rec._key !== cur.file &&
-      rec._sessionFile !== cur.file &&
-      (!curHostKey || rec._key !== curHostKey)
-    ) return;
+    if (rec._key && rec._key !== cur.file && rec._sessionFile !== cur.file && (!curHostKey || rec._key !== curHostKey)) return;
     if (rec.type === "host_exit" && String(rec.reason ?? "") === "restart") {
       // 用户主动重启 host（配置更新）：不是错误，按当前状态收束即可
       setStreaming(false);
@@ -550,7 +612,11 @@ export function App() {
     if (rec.type === "tool_execution_start") {
       const toolName = String(rec.toolName ?? "tool");
       const args = (rec.args && typeof rec.args === "object" ? rec.args : {}) as Record<string, unknown>;
-      const block: RawBlock = { type: "toolCall", name: toolName, arguments: args };
+      const block: RawBlock = {
+        type: "toolCall",
+        name: toolName,
+        arguments: args,
+      };
       const id = String(rec.toolCallId ?? `live-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
       const part: ToolPart = {
         kind: "tool",
@@ -586,9 +652,7 @@ export function App() {
         // 新的一段助手消息开始：重置流式文本，避免多轮输出叠在一起
         const blocks = Array.isArray(msg.content) ? msg.content : [];
         const initialText = blocks
-          .filter((b): b is { type?: string; text?: string } =>
-            Boolean(b) && typeof b === "object" && (b as { type?: string }).type === "text",
-          )
+          .filter((b): b is { type?: string; text?: string } => Boolean(b) && typeof b === "object" && (b as { type?: string }).type === "text")
           .map((b) => b.text ?? "")
           .join("");
         setLive({
@@ -610,10 +674,7 @@ export function App() {
     if (rec.type === "queue_update") {
       const steering = Array.isArray(rec.steering) ? (rec.steering as string[]) : [];
       const followUp = Array.isArray(rec.followUp) ? (rec.followUp as string[]) : [];
-      setQueue([
-        ...steering.map((text) => ({ text, kind: "steer" as const })),
-        ...followUp.map((text) => ({ text, kind: "followUp" as const })),
-      ]);
+      setQueue([...steering.map((text) => ({ text, kind: "steer" as const })), ...followUp.map((text) => ({ text, kind: "followUp" as const }))]);
       return;
     }
     if (rec.type === "bash_execution_update") {
@@ -639,7 +700,14 @@ export function App() {
     if (rec.type === "summarization_retry_scheduled") {
       const a = typeof rec.attempt === "number" ? rec.attempt : "?";
       const m = typeof rec.maxAttempts === "number" ? rec.maxAttempts : "?";
-      notify(tr("摘要生成重试（{a}/{m}）：{msg}", { a, m, msg: String(rec.errorMessage ?? "") }), "warning");
+      notify(
+        tr("摘要生成重试（{a}/{m}）：{msg}", {
+          a,
+          m,
+          msg: String(rec.errorMessage ?? ""),
+        }),
+        "warning"
+      );
       return;
     }
     if (rec.type === "compaction_start") {
@@ -652,7 +720,12 @@ export function App() {
       const result = rec.result as { tokensBefore?: number; estimatedTokensAfter?: number } | undefined;
       if (result && !rec.aborted && (rec.errorMessage === undefined || rec.errorMessage === null)) {
         if (result.tokensBefore && result.estimatedTokensAfter) {
-          notify(tr("已压缩上下文：{before}k → {after}k tokens", { before: Math.round(result.tokensBefore / 1000), after: Math.round(result.estimatedTokensAfter / 1000) }));
+          notify(
+            tr("已压缩上下文：{before}k → {after}k tokens", {
+              before: Math.round(result.tokensBefore / 1000),
+              after: Math.round(result.estimatedTokensAfter / 1000),
+            })
+          );
         } else {
           notify(tr("上下文压缩已完成"));
         }
@@ -699,9 +772,7 @@ export function App() {
 
   // 草稿会话第一条消息落盘后，把草稿换成真实会话
   async function finalizeDraft(key: string, cwd: string) {
-    const targetDraft = draftsRef.current.find(
-      (d) => d.file === key || hostKeyByDraftIdRef.current.get(d.id) === key,
-    );
+    const targetDraft = draftsRef.current.find((d) => d.file === key || hostKeyByDraftIdRef.current.get(d.id) === key);
     if (!cwd || !targetDraft || finalizingRef.current.has(key)) return;
     const draftId = targetDraft.id;
     finalizingRef.current.add(key);
@@ -713,16 +784,14 @@ export function App() {
           const list = (await fetch("/api/sessions", { cache: "no-store" })
             .then((r) => r.json())
             .catch(() => [])) as SessionSummary[];
-          const real = list.find(
-            (s) => s.file === st.sessionFile || (st.sessionId && s.id === st.sessionId),
-          );
+          const real = list.find((s) => s.file === st.sessionFile || (st.sessionId && s.id === st.sessionId));
           if (real) {
-            setOptimisticSessions((prev) =>
-              prev.some((s) => s.id === real.id) ? prev : [real, ...prev],
-            );
+            setOptimisticSessions((prev) => (prev.some((s) => s.id === real.id) ? prev : [real, ...prev]));
             setDrafts((prev) => prev.filter((d) => d.id !== draftId));
             const wasActive = activeRef.current?.id === draftId;
             setActiveId((prev) => (prev === draftId ? real.id : prev));
+            recordSessionAliases([[draftId, real.id]]);
+            migrateInputDrafts([[draftId, real.id]]);
             if (wasActive) {
               if (st.model?.id) {
                 setStateModel(st.model.provider ? `${st.model.provider}/${st.model.id}` : st.model.id);
@@ -807,8 +876,7 @@ export function App() {
   const pendingUiCount = Object.keys(uiRequests).length;
   useEffect(() => {
     const base = document.title.replace(/^●\s*(?:\(\d+\)\s*)?/, "");
-    document.title =
-      pendingUiCount > 0 ? `● ${pendingUiCount > 1 ? `(${pendingUiCount}) ` : ""}${base}` : base;
+    document.title = pendingUiCount > 0 ? `● ${pendingUiCount > 1 ? `(${pendingUiCount}) ` : ""}${base}` : base;
   }, [pendingUiCount]);
 
   // ⌘B / Ctrl+B 收起或展开左侧栏；⌘, / Ctrl+, 打开设置
@@ -842,7 +910,9 @@ export function App() {
       window.removeEventListener("pointerup", onUp);
       document.body.style.userSelect = "";
       document.body.style.cursor = "";
-      try { localStorage.setItem("pi-station:sb-width", String(lastW)); } catch {
+      try {
+        localStorage.setItem("pi-station:sb-width", String(lastW));
+      } catch {
         // 忽略无痕模式/禁用存储导致的写入失败
       }
     };
@@ -882,7 +952,10 @@ export function App() {
       const rest = sessions.filter((x) => x.id !== s.id && !(archivedOverrides[x.id] ?? x.archived));
       const next = rest[0];
       if (next) selectSession(next);
-      else { setActiveId(null); resetLiveState(); }
+      else {
+        setActiveId(null);
+        resetLiveState();
+      }
     }
   }
 
@@ -901,7 +974,10 @@ export function App() {
       const rest = sessions.filter((x) => !ids.includes(x.id));
       const next = rest.find((x) => !(archivedOverrides[x.id] ?? x.archived)) ?? rest[0];
       if (next) selectSession(next);
-      else { setActiveId(null); resetLiveState(); }
+      else {
+        setActiveId(null);
+        resetLiveState();
+      }
     }
     try {
       const res = await deleteSessions(ids);
@@ -949,9 +1025,7 @@ export function App() {
     const target = cwd || current?.cwd || defaultCwd || sessions[0]?.cwd || null;
     if (!target) return;
     // 先清理从未发送过消息的旧草稿，避免空 host 堆积
-    const stale = draftsRef.current.filter(
-      (d) => !promptedDraftIdsRef.current.has(d.id) && !runningFilesRef.current.has(d.file),
-    );
+    const stale = draftsRef.current.filter((d) => !promptedDraftIdsRef.current.has(d.id) && !runningFilesRef.current.has(d.file));
     for (const d of stale) {
       const hk = hostKeyByDraftIdRef.current.get(d.id);
       if (hk && !hk.endsWith(".jsonl")) void rpcClose(hk).catch(() => {});
@@ -1014,7 +1088,9 @@ export function App() {
   function saveDir(dir: string) {
     setSavedDirs((prev) => {
       const next = prev.includes(dir) ? prev : [dir, ...prev];
-      try { localStorage.setItem("pi-station:saved-dirs", JSON.stringify(next)); } catch {
+      try {
+        localStorage.setItem("pi-station:saved-dirs", JSON.stringify(next));
+      } catch {
         // 忽略存储不可用
       }
       return next;
@@ -1024,7 +1100,9 @@ export function App() {
   function removeSavedDir(dir: string) {
     setSavedDirs((prev) => {
       const next = prev.filter((d) => d !== dir);
-      try { localStorage.setItem("pi-station:saved-dirs", JSON.stringify(next)); } catch {
+      try {
+        localStorage.setItem("pi-station:saved-dirs", JSON.stringify(next));
+      } catch {
         // 忽略存储不可用
       }
       return next;
@@ -1035,7 +1113,9 @@ export function App() {
     if (patch.sbWidth !== undefined) {
       const width = Math.min(560, Math.max(180, Math.round(patch.sbWidth)));
       setSbWidth(width);
-      try { localStorage.setItem("pi-station:sb-width", String(width)); } catch {
+      try {
+        localStorage.setItem("pi-station:sb-width", String(width));
+      } catch {
         // 忽略存储不可用
       }
     }
@@ -1052,7 +1132,9 @@ export function App() {
     if (patch.savedDirs !== undefined) {
       const next = Array.from(new Set(patch.savedDirs.map((d) => d.trim()).filter(Boolean)));
       setSavedDirs(next);
-      try { localStorage.setItem("pi-station:saved-dirs", JSON.stringify(next)); } catch {
+      try {
+        localStorage.setItem("pi-station:saved-dirs", JSON.stringify(next));
+      } catch {
         // 忽略存储不可用
       }
     }
@@ -1125,9 +1207,15 @@ export function App() {
     if (method === "confirm") {
       return (
         <div className="ui-request">
-          <span className="ui-request-text">{title || tr("是否允许？")} {message}</span>
-          <button className="btn" onClick={() => void answerUi({ cancelled: true })}>{tr("拒绝")}</button>
-          <button className="btn primary" onClick={() => void answerUi({ confirmed: true })}>{tr("允许")}</button>
+          <span className="ui-request-text">
+            {title || tr("是否允许？")} {message}
+          </span>
+          <button type="button" className="btn" onClick={() => void answerUi({ cancelled: true })}>
+            {tr("拒绝")}
+          </button>
+          <button type="button" className="btn primary" onClick={() => void answerUi({ confirmed: true })}>
+            {tr("允许")}
+          </button>
         </div>
       );
     }
@@ -1137,7 +1225,9 @@ export function App() {
         <div className="ui-request">
           <span className="ui-request-text">{title}</span>
           {options.map((opt) => (
-            <button key={opt} className="btn" onClick={() => void answerUi({ value: opt })}>{opt}</button>
+            <button type="button" key={opt} className="btn" onClick={() => void answerUi({ value: opt })}>
+              {opt}
+            </button>
           ))}
         </div>
       );
@@ -1146,13 +1236,13 @@ export function App() {
       return (
         <div className="ui-request">
           <span className="ui-request-text">{title}</span>
-          <input
-            value={uiInput}
-            onChange={(e) => setUiInput(e.target.value)}
-            placeholder={String(req.placeholder ?? "")}
-          />
-          <button className="btn" onClick={() => void answerUi({ cancelled: true })}>{tr("取消")}</button>
-          <button className="btn primary" onClick={() => void answerUi({ value: uiInput })}>{tr("确定")}</button>
+          <input value={uiInput} onChange={(e) => setUiInput(e.target.value)} placeholder={String(req.placeholder ?? "")} />
+          <button type="button" className="btn" onClick={() => void answerUi({ cancelled: true })}>
+            {tr("取消")}
+          </button>
+          <button type="button" className="btn primary" onClick={() => void answerUi({ value: uiInput })}>
+            {tr("确定")}
+          </button>
         </div>
       );
     }
@@ -1172,7 +1262,11 @@ export function App() {
     if (!targetSessionFile.endsWith(".jsonl")) return;
     const st = await rpcState(cwd, hostKey);
     if (st.sessionFile && st.sessionFile !== targetSessionFile) {
-      await rpcCommand(cwd, hostKey, { id: "sw-" + Date.now(), type: "switch_session", sessionPath: targetSessionFile });
+      await rpcCommand(cwd, hostKey, {
+        id: `sw-${Date.now()}`,
+        type: "switch_session",
+        sessionPath: targetSessionFile,
+      });
     }
   }
 
@@ -1186,7 +1280,10 @@ export function App() {
 
   function quoteToInput(text: string) {
     const clipped = text.length > 1200 ? `${text.slice(0, 1200)}…` : text;
-    const quoted = clipped.split("\n").map((l) => `> ${l}`).join("\n");
+    const quoted = clipped
+      .split("\n")
+      .map((l) => `> ${l}`)
+      .join("\n");
     setInput((prev) => (prev.trim() ? `${quoted}\n\n${prev}` : `${quoted}\n\n`));
     setFocusTick((v) => v + 1);
   }
@@ -1201,7 +1298,7 @@ export function App() {
       const reader = new FileReader();
       reader.onload = () => {
         const dataUrl = String(reader.result ?? "");
-        const base64 = dataUrl.includes(",") ? dataUrl.split(",")[1] ?? "" : dataUrl;
+        const base64 = dataUrl.includes(",") ? (dataUrl.split(",")[1] ?? "") : dataUrl;
         setImages((prev) => {
           if (prev.length >= 5) return prev;
           return [
@@ -1236,7 +1333,11 @@ export function App() {
         break;
       }
       if (file.size > MAX_UPLOAD_BYTES) {
-        setRpcError(tr("文件 {name} 超过 50MB，已跳过", { name: file.name || tr("未命名文件") }));
+        setRpcError(
+          tr("文件 {name} 超过 50MB，已跳过", {
+            name: file.name || tr("未命名文件"),
+          })
+        );
         continue;
       }
       next.push({
@@ -1256,8 +1357,8 @@ export function App() {
     const cur = activeRef.current;
     if (!cur?.cwd || !commandText) return;
     setRpcError(null);
-    setInput("");
-    const bashId = "bash-" + Date.now();
+    setInput("", cur.id);
+    const bashId = `bash-${Date.now()}`;
     const runningBash = { id: bashId, command: commandText, output: "" };
     bashRunRef.current = runningBash;
     setBashRun(runningBash);
@@ -1265,7 +1366,11 @@ export function App() {
       const targetFile = await ensureTargetFile(cur);
       if (!targetFile) throw new Error(tr("会话 host 未就绪"));
       promptedDraftIdsRef.current.add(cur.id);
-      const rec = await rpcCommand(cur.cwd, targetFile, { id: bashId, type: "bash", command: commandText });
+      const rec = await rpcCommand(cur.cwd, targetFile, {
+        id: bashId,
+        type: "bash",
+        command: commandText,
+      });
       const data = (rec.data ?? {}) as { output?: string; exitCode?: number };
       if (rec.success === false) setRpcError(String(rec.error ?? tr("bash 执行失败")));
       bashRunRef.current = null;
@@ -1273,15 +1378,25 @@ export function App() {
       if (isDraftId(cur.id)) {
         // 草稿尚未建文件：本地保留结果卡；若恰好已落盘则切到真实会话
         const exitCode = typeof data.exitCode === "number" ? data.exitCode : 0;
-        const item = { id: bashId, command: commandText, output: data.output ?? "", exitCode };
-        setDraftBash((prev) => ({ ...prev, [cur.id]: [...(prev[cur.id] ?? []), item] }));
-        setDrafts((prev) => prev.map((d) => (d.id === cur.id && d.name === "新会话" ? { ...d, name: "$ " + commandText.slice(0, 30) } : d)));
+        const item = {
+          id: bashId,
+          command: commandText,
+          output: data.output ?? "",
+          exitCode,
+        };
+        setDraftBash((prev) => ({
+          ...prev,
+          [cur.id]: [...(prev[cur.id] ?? []), item],
+        }));
+        setDrafts((prev) => prev.map((d) => (d.id === cur.id && d.name === "新会话" ? { ...d, name: `$ ${commandText.slice(0, 30)}` } : d)));
         const stAfter = await rpcState(cur.cwd, targetFile).catch(() => null);
         if (stAfter?.sessionFile && draftsRef.current.some((d) => d.id === cur.id)) {
           const real = await findRealSession(stAfter.sessionFile);
           if (real && draftsRef.current.some((d) => d.id === cur.id)) {
             setDrafts((prev) => prev.filter((d) => d.id !== cur.id));
             setActiveId((prev) => (prev === cur.id ? real.id : prev));
+            recordSessionAliases([[cur.id, real.id]]);
+            migrateInputDrafts([[cur.id, real.id]]);
             setDraftBash((prev) => {
               const next = { ...prev };
               delete next[cur.id];
@@ -1308,16 +1423,24 @@ export function App() {
     try {
       await ensureHostOnFile(cur.cwd, cur.file, cur.file);
       const rec = await rpcCommand(cur.cwd, cur.file, {
-        id: "compact-" + Date.now(),
+        id: `compact-${Date.now()}`,
         type: "compact",
         ...(customInstructions ? { customInstructions } : {}),
       });
       if (rec.success === false) throw new Error(String(rec.error ?? tr("压缩失败")));
-      const d = (rec.data ?? {}) as { tokensBefore?: number; estimatedTokensAfter?: number };
+      const d = (rec.data ?? {}) as {
+        tokensBefore?: number;
+        estimatedTokensAfter?: number;
+      };
       setCompacting(false);
       setReloadTick((v) => v + 1);
       if (d.tokensBefore && d.estimatedTokensAfter) {
-        notify(tr("已压缩上下文：{before}k → {after}k tokens", { before: Math.round(d.tokensBefore / 1000), after: Math.round(d.estimatedTokensAfter / 1000) }));
+        notify(
+          tr("已压缩上下文：{before}k → {after}k tokens", {
+            before: Math.round(d.tokensBefore / 1000),
+            after: Math.round(d.estimatedTokensAfter / 1000),
+          })
+        );
       }
     } catch (e) {
       setCompacting(false);
@@ -1325,12 +1448,12 @@ export function App() {
     }
   }
 
-  async function findRealSession(targetFile: string): Promise<SessionSummary | null> {
+  async function findRealSession(targetFile: string, targetId?: string): Promise<SessionSummary | null> {
     for (let i = 0; i < 15; i += 1) {
       const list = (await fetch("/api/sessions", { cache: "no-store" })
         .then((r) => r.json())
         .catch(() => [])) as SessionSummary[];
-      const hit = list.find((s) => s.file === targetFile);
+      const hit = list.find((s) => s.file === targetFile || (targetId && s.id === targetId));
       if (hit) return hit;
       await new Promise((r) => setTimeout(r, 250));
     }
@@ -1344,23 +1467,22 @@ export function App() {
     setRpcError(null);
     // 分叉点之前没有其它对话时，fork 出的新会话是空分支，原会话会被完全取代：
     // 记录来源，等编辑后的消息发送成功时归档原会话，避免列表留下两个重复会话
-    const branchEntries = viewedBranch ? viewedBranch.entries : detail?.entries ?? [];
+    const branchEntries = viewedBranch ? viewedBranch.entries : (detail?.entries ?? []);
     const forkIdx = branchEntries.findIndex((e) => e.id === entryId);
-    const replacesSource =
-      !viewingHistory &&
-      (forkIdx >= 0
-        ? !branchEntries.slice(0, forkIdx).some((e) => e.type === "message" && e.message?.role === "user")
-        : cur.messageCount <= 1);
+    const replacesSource = !viewingHistory && (forkIdx >= 0 ? !branchEntries.slice(0, forkIdx).some((e) => e.type === "message" && e.message?.role === "user") : cur.messageCount <= 1);
     try {
       await ensureHostOnFile(cur.cwd, cur.file, cur.file);
       const rec = await rpcCommand(cur.cwd, cur.file, {
-        id: "fork-" + Date.now() + "-" + Math.random().toString(36).slice(2, 5),
+        id: `fork-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
         type: "fork",
         entryId,
       });
       if (rec.success === false) throw new Error(String(rec.error ?? tr("fork 失败")));
       const data = (rec.data ?? {}) as { text?: string; cancelled?: boolean };
-      if (data.cancelled) { notify(tr("分叉已取消")); return; }
+      if (data.cancelled) {
+        notify(tr("分叉已取消"));
+        return;
+      }
       const st = await rpcState(cur.cwd, cur.file);
       const forkFile = st.sessionFile;
       if (forkFile) {
@@ -1380,12 +1502,47 @@ export function App() {
         setDrafts((prev) => [forkDraft, ...prev]);
         setActiveId(forkDraft.id);
         resetLiveState();
-        setInput(data.text ?? "");
+        setInput(data.text ?? "", forkDraft.id);
         setFocusTick((v) => v + 1);
         notify(tr("已就绪：修改输入框内容后发送即在新分支继续，原会话保持不变"));
       }
     } catch (e) {
       setRpcError(String(e));
+    }
+  }
+
+  // 在某轮对话之后分叉出新会话：后端直接按 entry 链生成新 session 文件（原会话与当前 host 均不受影响）
+  const branchingRef = useRef(false);
+  async function branchAtEntry(entryId: string) {
+    const cur = activeRef.current;
+    if (!cur?.cwd || isDraftId(cur.id) || !cur.file.endsWith(".jsonl") || branchingRef.current) return;
+    branchingRef.current = true;
+    try {
+      const { file: newFile, id: newSessionId } = await branchSessionAt(cur.file, entryId);
+      let real = await findRealSession(newFile, newSessionId);
+      if (!real) {
+        // 极端兜底：服务端列表尚未收录时先用乐观条目切换，SSE 收录后自动接管
+        real = {
+          id: newSessionId ?? newFile,
+          file: newFile,
+          cwd: cur.cwd,
+          name: "分叉分支",
+          title: "分叉分支",
+          model: stateModel || cur.model,
+          thinkingLevel: thinkingLevel || cur.thinkingLevel || null,
+          messageCount: 0,
+          mtime: Date.now(),
+        };
+        setOptimisticSessions((prev) => [real!, ...prev.filter((s) => s.file !== newFile)]);
+      }
+      pickedOnce.current = true;
+      selectSession(real);
+      setReloadTick((v) => v + 1);
+      notify(tr("已在此轮后创建分支会话，原会话保持不变"));
+    } catch (e) {
+      notify(`${tr("分支失败")}：${String(e instanceof Error ? e.message : e)}`, "error");
+    } finally {
+      branchingRef.current = false;
     }
   }
 
@@ -1395,9 +1552,15 @@ export function App() {
     setRpcError(null);
     try {
       await ensureHostOnFile(cur.cwd, cur.file, cur.file);
-      const rec = await rpcCommand(cur.cwd, cur.file, { id: "clone-" + Date.now(), type: "clone" });
+      const rec = await rpcCommand(cur.cwd, cur.file, {
+        id: `clone-${Date.now()}`,
+        type: "clone",
+      });
       if (rec.success === false) throw new Error(String(rec.error ?? tr("clone 失败")));
-      if ((rec.data as { cancelled?: boolean } | undefined)?.cancelled) { notify(tr("克隆已取消")); return; }
+      if ((rec.data as { cancelled?: boolean } | undefined)?.cancelled) {
+        notify(tr("克隆已取消"));
+        return;
+      }
       const st = await rpcState(cur.cwd, cur.file);
       if (st.sessionFile) {
         const real = await findRealSession(st.sessionFile);
@@ -1421,11 +1584,7 @@ export function App() {
       if (!target) return prev;
       const rest = prev.filter((o) => o.id !== id);
       // 失败回滚后递减同文本后续消息的序号，避免去重基准偏大
-      return rest.map((o) =>
-        o.sessionId === target.sessionId && o.text === target.text && o.ord > target.ord
-          ? { ...o, ord: o.ord - 1 }
-          : o,
-      );
+      return rest.map((o) => (o.sessionId === target.sessionId && o.text === target.text && o.ord > target.ord ? { ...o, ord: o.ord - 1 } : o));
     });
   }
 
@@ -1437,8 +1596,7 @@ export function App() {
       const dropped = new Map<string, number>();
       const rest: OutgoingMessage[] = [];
       for (const o of prev) {
-        const shouldDrop =
-          o.sessionId === sessionId && texts.some((t) => matches(o.text, t));
+        const shouldDrop = o.sessionId === sessionId && texts.some((t) => matches(o.text, t));
         if (shouldDrop) {
           dropped.set(o.text, (dropped.get(o.text) ?? 0) + 1);
           continue;
@@ -1457,6 +1615,7 @@ export function App() {
 
     // ! 前缀直接走 pi 的 bash（不进模型）
     if (t.startsWith("!") && t.length > 1) {
+      bumpCurrentSession(cur.id);
       void runBash(t.slice(1).trim());
       return;
     }
@@ -1468,14 +1627,27 @@ export function App() {
       void compactSession(instructions);
       return;
     }
-    if (t === "/export") { setInput(""); void exportHtml(); return; }
-    if (t === "/new") { setInput(""); newSession(); return; }
-    if (t === "/clone") { setInput(""); void cloneCurrentSession(); return; }
+    if (t === "/export") {
+      setInput("");
+      void exportHtml();
+      return;
+    }
+    if (t === "/new") {
+      setInput("");
+      newSession();
+      return;
+    }
+    if (t === "/clone") {
+      setInput("");
+      void cloneCurrentSession();
+      return;
+    }
 
     const curImages = imagesRef.current;
     const curFiles = filesRef.current;
     if (!t && curImages.length === 0 && curFiles.length === 0) return;
 
+    bumpCurrentSession(cur.id);
     setRpcError(null);
     ensureNotificationPermission();
     let uploadedFiles: UploadedFile[] = [];
@@ -1483,7 +1655,11 @@ export function App() {
       try {
         uploadedFiles = await Promise.all(curFiles.map((f) => uploadFile(f.file)));
       } catch (e) {
-        setRpcError(tr("上传文件失败：{error}", { error: String(e instanceof Error ? e.message : e) }));
+        setRpcError(
+          tr("上传文件失败：{error}", {
+            error: String(e instanceof Error ? e.message : e),
+          })
+        );
         return;
       }
     }
@@ -1493,7 +1669,10 @@ export function App() {
         if (typeof f.text === "string") {
           return `<file name="${f.name}">\n${f.text.replace(/\s+$/, "")}\n</file>`;
         }
-        const note = tr("已上传文件：{path}（{size}），可用工具读取", { path: f.path, size: formatFileSize(f.size) });
+        const note = tr("已上传文件：{path}（{size}），可用工具读取", {
+          path: f.path,
+          size: formatFileSize(f.size),
+        });
         return `<file name="${f.name}">\n${note}\n</file>`;
       })
       .join("\n");
@@ -1506,13 +1685,9 @@ export function App() {
       filesRef.current = curFiles;
     };
     // 乐观显示：发送瞬间就把它放进消息流，不必等 RPC / 落盘
-    const displayText = [promptText, curImages.length > 0 ? `[图片×${curImages.length}]` : ""]
-      .filter(Boolean)
-      .join("\n");
+    const displayText = [promptText, curImages.length > 0 ? `[图片×${curImages.length}]` : ""].filter(Boolean).join("\n");
     const outgoingId = `out-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    const samePending = outgoingRef.current.filter(
-      (o) => o.sessionId === cur.id && o.text === displayText,
-    ).length;
+    const samePending = outgoingRef.current.filter((o) => o.sessionId === cur.id && o.text === displayText).length;
     const base = persistedUserTextsRef.current.filter((x) => x === displayText).length;
     const optimistic: OutgoingMessage = {
       id: outgoingId,
@@ -1527,7 +1702,7 @@ export function App() {
     outgoingRef.current = nextOutgoing;
     setOutgoing(nextOutgoing);
     setPinSignal((v) => v + 1);
-    setInput("");
+    setInput("", cur.id);
     setImages([]);
     imagesRef.current = [];
     setFiles([]);
@@ -1541,7 +1716,7 @@ export function App() {
         removeOutgoing(outgoingId);
         if (!targetFile) {
           setRpcError(tr("新会话启动失败，请重试"));
-          setInput(text);
+          setInput(text, cur.id);
           restoreAttachments();
         }
         return;
@@ -1553,17 +1728,27 @@ export function App() {
         try {
           await gitCheckout(cwdToUse, branchToUse);
         } catch (e) {
-          setRpcError(tr("切换分支失败：{error}", { error: String(e instanceof Error ? e.message : e) }));
+          setRpcError(
+            tr("切换分支失败：{error}", {
+              error: String(e instanceof Error ? e.message : e),
+            })
+          );
           setPendingSend(false);
           removeOutgoing(outgoingId);
-          setInput((prev) => (prev.trim() ? prev : t));
+          setInput((prev) => (prev.trim() ? prev : t), cur.id);
           restoreAttachments();
           return;
         }
       }
 
       promptedDraftIdsRef.current.add(cur.id);
-      setLive({ sessionFile: targetFile, text: "", thinking: "", running: true, startedAt: Date.now() });
+      setLive({
+        sessionFile: targetFile,
+        text: "",
+        thinking: "",
+        running: true,
+        startedAt: Date.now(),
+      });
       const st = await rpcState(cwdToUse, targetFile);
       if (st.model?.id) {
         setStateModel(st.model.provider ? `${st.model.provider}/${st.model.id}` : st.model.id);
@@ -1572,11 +1757,17 @@ export function App() {
       await ensureHostOnFile(cwdToUse, targetFile, cur.file.endsWith(".jsonl") ? cur.file : targetFile);
 
       const res = await rpcCommand(cwdToUse, targetFile, {
-        id: "prompt-" + Date.now(),
+        id: `prompt-${Date.now()}`,
         type: "prompt",
         message: promptText,
         ...(curImages.length > 0
-          ? { images: curImages.map((i) => ({ type: "image", data: i.base64, mimeType: i.mimeType })) }
+          ? {
+              images: curImages.map((i) => ({
+                type: "image",
+                data: i.base64,
+                mimeType: i.mimeType,
+              })),
+            }
           : {}),
         ...(streaming ? { streamingBehavior: queueMode === "steer" ? "steer" : "followUp" } : {}),
       });
@@ -1584,7 +1775,7 @@ export function App() {
       if (res.success === false) {
         removeOutgoing(outgoingId);
         setRpcError(String(res.error ?? tr("提示被拒绝")));
-        setInput((prev) => (prev.trim() ? prev : t));
+        setInput((prev) => (prev.trim() ? prev : t), cur.id);
         restoreAttachments();
       } else {
         markOutgoing(outgoingId, "sent");
@@ -1603,7 +1794,7 @@ export function App() {
       setLive(EMPTY_TURN);
       setStreaming(false);
       setPendingSend(false);
-      setInput((prev) => (prev.trim() ? prev : t));
+      setInput((prev) => (prev.trim() ? prev : t), cur.id);
       restoreAttachments();
     }
   }
@@ -1613,7 +1804,10 @@ export function App() {
     if (!cur?.cwd) return;
     try {
       if (bashRunRef.current) {
-        await rpcCommand(cur.cwd, cur.file, { id: "abash-" + Date.now(), type: "abort_bash" });
+        await rpcCommand(cur.cwd, cur.file, {
+          id: `abash-${Date.now()}`,
+          type: "abort_bash",
+        });
       }
       await rpcAbort(cur.cwd, cur.file);
       setStreaming(false);
@@ -1629,13 +1823,19 @@ export function App() {
     const cur = activeRef.current;
     if (!cur?.cwd) return;
     try {
-      const rec = await rpcCommand(cur.cwd, cur.file, { id: "clear-" + Date.now(), type: "clear_queue" });
-      const data = (rec.data ?? {}) as { steering?: string[]; followUp?: string[] };
+      const rec = await rpcCommand(cur.cwd, cur.file, {
+        id: `clear-${Date.now()}`,
+        type: "clear_queue",
+      });
+      const data = (rec.data ?? {}) as {
+        steering?: string[];
+        followUp?: string[];
+      };
       const texts = [...(data.steering ?? []), ...(data.followUp ?? [])];
       setQueue([]);
       if (texts.length > 0) {
         dropOutgoingForTexts(cur.id, texts);
-        setInput((prev) => (prev.trim() ? `${prev}\n${texts.join("\n")}` : texts.join("\n")));
+        setInput((prev) => (prev.trim() ? `${prev}\n${texts.join("\n")}` : texts.join("\n")), cur.id);
       }
     } catch (e) {
       setRpcError(String(e));
@@ -1646,7 +1846,10 @@ export function App() {
     const cur = activeRef.current;
     if (!cur?.cwd) return;
     try {
-      await rpcCommand(cur.cwd, cur.file, { id: "abortretry-" + Date.now(), type: "abort_retry" });
+      await rpcCommand(cur.cwd, cur.file, {
+        id: `abortretry-${Date.now()}`,
+        type: "abort_retry",
+      });
       setRetryInfo(null);
     } catch (e) {
       setRpcError(String(e));
@@ -1686,26 +1889,13 @@ export function App() {
 
   // 持久化快照已包含该助手文本/思考时隐藏流式层，避免重复显示（刷新完成后无缝接管）
   const lastPersisted = persisted[persisted.length - 1];
-  const lastPersistedText =
-    lastPersisted?.kind === "assistant"
-      ? lastPersisted.parts.map((p) => (p.kind === "text" ? p.text : "")).join("")
-      : "";
-  const lastPersistedThinking =
-    lastPersisted?.kind === "assistant"
-      ? lastPersisted.parts.map((p) => (p.kind === "thinking" ? p.text : "")).join("")
-      : "";
-  const liveDuplicate =
-    Boolean(live.text || live.thinking) &&
-    lastPersisted?.kind === "assistant" &&
-    lastPersistedText.trim() === live.text.trim() &&
-    lastPersistedThinking.trim() === live.thinking.trim();
+  const lastPersistedText = lastPersisted?.kind === "assistant" ? lastPersisted.parts.map((p) => (p.kind === "text" ? p.text : "")).join("") : "";
+  const lastPersistedThinking = lastPersisted?.kind === "assistant" ? lastPersisted.parts.map((p) => (p.kind === "thinking" ? p.text : "")).join("") : "";
+  const liveDuplicate = Boolean(live.text || live.thinking) && lastPersisted?.kind === "assistant" && lastPersistedText.trim() === live.text.trim() && lastPersistedThinking.trim() === live.thinking.trim();
   const liveParts: Extract<Message, { kind: "assistant" }>["parts"] = [];
   if (live.thinking) liveParts.push({ kind: "thinking", text: live.thinking });
   if (live.text) liveParts.push({ kind: "text", text: live.text });
-  const liveMessage: Message | null =
-    !viewingHistory && liveParts.length > 0 && !liveDuplicate
-      ? { kind: "assistant", key: "live-assistant", parts: liveParts }
-      : null;
+  const liveMessage: Message | null = !viewingHistory && liveParts.length > 0 && !liveDuplicate ? { kind: "assistant", key: "live-assistant", parts: liveParts } : null;
 
   // 实时工具卡去重：持久化快照里已经出现过的工具卡交给持久化渲染
   const persistedToolIds = new Set<string>();
@@ -1713,45 +1903,43 @@ export function App() {
     if (m.kind !== "assistant") continue;
     for (const p of m.parts) if (p.kind === "tool" && p.id) persistedToolIds.add(p.id);
   }
-  const visibleLiveTools = viewingHistory
-    ? []
-    : liveTools.filter((t) => !t.id || !persistedToolIds.has(t.id));
-  const liveToolsMessage: Message | null =
-    visibleLiveTools.length > 0 ? { kind: "assistant", key: "live-tools", parts: visibleLiveTools } : null;
+  const visibleLiveTools = viewingHistory ? [] : liveTools.filter((t) => !t.id || !persistedToolIds.has(t.id));
+  const liveToolsMessage: Message | null = visibleLiveTools.length > 0 ? { kind: "assistant", key: "live-tools", parts: visibleLiveTools } : null;
 
-  const liveBashMsg: Message | null = !viewingHistory && bashRun
-    ? {
-        kind: "assistant",
-        parts: [
-          {
-            kind: "tool",
-            name: "bash",
-            arg: bashRun.command,
-            status: "run",
-            statusText: tr("运行中"),
-            open: true,
-            body: bashRun.output || tr("运行中…"),
-          },
-        ],
-      }
-    : null;
-  const draftBashMsgs: Message[] = (!viewingHistory && current ? draftBash[current.id] ?? [] : []).map((b) => ({
+  const liveBashMsg: Message | null =
+    !viewingHistory && bashRun
+      ? {
+          kind: "assistant",
+          parts: [
+            {
+              kind: "tool",
+              name: "bash",
+              arg: bashRun.command,
+              status: "run",
+              statusText: tr("运行中"),
+              open: true,
+              body: bashRun.output || tr("运行中…"),
+            },
+          ],
+        }
+      : null;
+  const draftBashMsgs: Message[] = (!viewingHistory && current ? (draftBash[current.id] ?? []) : []).map((b) => ({
     kind: "assistant",
     key: `db:${b.id}`,
-    parts: [{
-      kind: "tool",
-      name: "bash",
-      arg: b.command,
-      status: b.exitCode === 0 ? "ok" : "err",
-      statusText: b.exitCode === 0 ? tr("✓ 完成") : `exit ${b.exitCode}`,
-      open: false,
-      body: b.output.trim() || tr("(无输出)"),
-    }],
+    parts: [
+      {
+        kind: "tool",
+        name: "bash",
+        arg: b.command,
+        status: b.exitCode === 0 ? "ok" : "err",
+        statusText: b.exitCode === 0 ? tr("✓ 完成") : `exit ${b.exitCode}`,
+        open: false,
+        body: b.output.trim() || tr("(无输出)"),
+      },
+    ],
   }));
   // 乐观用户消息：位于本轮助手流式输出之前的排在前，steer 排队等在本轮输出之后
-  const visibleOutgoing = viewingHistory
-    ? []
-    : outgoing.filter((o) => o.sessionId === current?.id && !resolvedOutgoingIds.has(o.id));
+  const visibleOutgoing = viewingHistory ? [] : outgoing.filter((o) => o.sessionId === current?.id && !resolvedOutgoingIds.has(o.id));
   const toUserMessages = (list: OutgoingMessage[]): Message[] =>
     list.map((o) => ({
       kind: "user",
@@ -1759,12 +1947,8 @@ export function App() {
       text: o.text,
       pending: o.status,
     }));
-  const pendingBeforeLive = liveMessage
-    ? visibleOutgoing.filter((o) => o.createdAt <= live.startedAt)
-    : visibleOutgoing;
-  const pendingAfterLive = liveMessage
-    ? visibleOutgoing.filter((o) => o.createdAt > live.startedAt)
-    : [];
+  const pendingBeforeLive = liveMessage ? visibleOutgoing.filter((o) => o.createdAt <= live.startedAt) : visibleOutgoing;
+  const pendingAfterLive = liveMessage ? visibleOutgoing.filter((o) => o.createdAt > live.startedAt) : [];
   const messages = [
     ...persisted,
     ...draftBashMsgs,
@@ -1775,49 +1959,30 @@ export function App() {
     ...(liveBashMsg ? [liveBashMsg] : []),
   ];
   // 仅在目标条目已存在于当前显示的分支时传给 ChatThread，避免分支切换前无效滚动
-  const displayedEntries = viewedBranch ? viewedBranch.entries : detail?.entries ?? [];
-  const activeJumpTarget =
-    jumpTarget?.entryId && current && jumpTarget.file === current.file &&
-    displayedEntries.some((e) => e.id === jumpTarget.entryId)
-      ? { entryId: jumpTarget.entryId, tick: jumpTarget.tick }
-      : null;
+  const displayedEntries = viewedBranch ? viewedBranch.entries : (detail?.entries ?? []);
+  const activeJumpTarget = jumpTarget?.entryId && current && jumpTarget.file === current.file && displayedEntries.some((e) => e.id === jumpTarget.entryId) ? { entryId: jumpTarget.entryId, tick: jumpTarget.tick } : null;
   // 每轮修改的文件在 ChatThread 内按轮次计算，此处不再全局汇总
   const knownCwds = Array.from(new Set(sessions.map((s) => s.cwd).filter((c): c is string => Boolean(c))));
-  const sidebarSessions = [
-    ...drafts,
-    ...optimisticSessions.filter((s) => !sessions.some((x) => x.id === s.id)),
-    ...sessions,
-  ]
+  const sidebarSessions = [...drafts, ...optimisticSessions.filter((s) => !sessions.some((x) => x.id === s.id)), ...sessions]
     .filter((s) => !deletedIds.has(s.id))
-    .map((s) =>
-      s.id in archivedOverrides ? { ...s, archived: archivedOverrides[s.id] } : s,
-    );
+    .map((s) => (s.id in archivedOverrides ? { ...s, archived: archivedOverrides[s.id] } : s));
   const onDraft = Boolean(current && isDraftId(current.id));
   const draftPending = Boolean(current && current.file.startsWith("local-draft:"));
-  const activeSavedSession =
-    current && current.cwd && current.file.endsWith(".jsonl") && !draftPending
-      ? { cwd: current.cwd, file: current.file, name: current.name }
-      : null;
+  const activeSavedSession = current && current.cwd && current.file.endsWith(".jsonl") && !draftPending ? { cwd: current.cwd, file: current.file, name: current.name } : null;
   // 会话运行状态：统一显示在消息流末尾，不再占用右上角
-  const runStatus: RunStatusKind | null = compacting
-    ? "compacting"
-    : bashRun
-      ? "bash"
-      : streaming || pendingSend
-        ? "running"
-        : null;
+  let runStatus: RunStatusKind | null = null;
+  if (compacting) runStatus = "compacting";
+  else if (bashRun) runStatus = "bash";
+  else if (streaming || pendingSend) runStatus = "running";
 
   return (
     <div className="app">
-      <div
-        className={`sidebar-slot ${sbOpen ? "open" : "closed"}`}
-        style={{ width: sbOpen ? sbWidth : 0 }}
-        aria-hidden={!sbOpen}
-        inert={!sbOpen}
-      >
+      <div className={`sidebar-slot ${sbOpen ? "open" : "closed"}`} style={{ width: sbOpen ? sbWidth : 0 }} aria-hidden={!sbOpen} inert={!sbOpen}>
         <div className="sidebar-slot-inner" style={{ width: sbWidth }}>
           <Sidebar
             sessions={sidebarSessions}
+            sessionIdAliases={sessionIdAliases}
+            bumpSession={chatBump}
             activeId={current?.id ?? null}
             doneFiles={doneFiles}
             onSelect={selectSession}
@@ -1840,6 +2005,7 @@ export function App() {
               setJumpTarget(entryId ? { file, entryId, tick: Date.now() } : null);
             }}
           />
+          {/* biome-ignore lint/a11y/useSemanticElements: 拖拽分隔条使用带 ARIA 属性的 div */}
           <div
             className="sb-resizer"
             role="separator"
@@ -1848,7 +2014,9 @@ export function App() {
             onPointerDown={startSidebarResize}
             onDoubleClick={() => {
               setSbWidth(224);
-              try { localStorage.setItem("pi-station:sb-width", "224"); } catch {
+              try {
+                localStorage.setItem("pi-station:sb-width", "224");
+              } catch {
                 // 忽略存储不可用
               }
             }}
@@ -1861,24 +2029,10 @@ export function App() {
         <header className={`head ${sbOpen ? "" : "sb-closed"}`}>
           {!sbOpen && (
             <>
-              <button
-                type="button"
-                className="icon-btn head-expand-btn"
-                onClick={() => setSbOpen(true)}
-                aria-label={tr("展开侧边栏")}
-                aria-expanded={false}
-                title={tr("展开侧边栏 (⌘B)")}
-              >
+              <button type="button" className="icon-btn head-expand-btn" onClick={() => setSbOpen(true)} aria-label={tr("展开侧边栏")} aria-expanded={false} title={tr("展开侧边栏 (⌘B)")}>
                 <PanelLeftIcon />
               </button>
-              <button
-                type="button"
-                className={`icon-btn head-settings-btn ${settingsOpen ? "on" : ""}`}
-                onClick={() => setSettingsOpen(true)}
-                aria-label={tr("设置")}
-                aria-expanded={settingsOpen}
-                title={tr("设置 (⌘,)")}
-              >
+              <button type="button" className={`icon-btn head-settings-btn ${settingsOpen ? "on" : ""}`} onClick={() => setSettingsOpen(true)} aria-label={tr("设置")} aria-expanded={settingsOpen} title={tr("设置 (⌘,)")}>
                 <SettingsIcon />
               </button>
             </>
@@ -1888,7 +2042,7 @@ export function App() {
               <input
                 className="rename-input"
                 value={renameValue}
-                autoFocus
+                ref={(el) => el?.focus()}
                 onChange={(e) => setRenameValue(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === "Enter") void confirmRename();
@@ -1897,11 +2051,8 @@ export function App() {
                 onBlur={() => void confirmRename()}
               />
             ) : (
-              <span
-                className="title"
-                onDoubleClick={onDraft ? undefined : startRename}
-                title={onDraft ? tr("新会话") : tr("双击重命名")}
-              >
+              // biome-ignore lint/a11y/noStaticElementInteractions: 标题双击重命名是辅助快捷方式
+              <span className="title" onDoubleClick={onDraft ? undefined : startRename} title={onDraft ? tr("新会话") : tr("双击重命名")}>
                 {current?.name ? tr(current.name) : "Pi Station"}
               </span>
             )}
@@ -1916,24 +2067,19 @@ export function App() {
             <span>{t.message}</span>
           </div>
         ))}
-        {!error && !rpcError && !current ? (
-          <div className="placeholder">
-            {sessions.length === 0 ? tr("没有找到会话，先在终端里运行 pi。") : tr("从左侧选择一个会话")}
-          </div>
-        ) : current && messages.length === 0 && !streaming && !bashRun && !compacting ? (
-          <div className="placeholder">
-            {detailLoading
-              ? tr("加载中…")
-              : onDraft
-                ? current.file.endsWith(".jsonl")
-                  ? tr("分叉已就绪，确认或修改输入框中的内容后发送")
-                  : tr("新会话已就绪，选择目录或分支后直接输入消息")
-                : tr("这个会话还没有消息")}
-          </div>
-        ) : current ? (
+        {!error && !rpcError && !current && (
+          <div className="placeholder">{sessions.length === 0 ? tr("没有找到会话，先在终端里运行 pi。") : tr("从左侧选择一个会话")}</div>
+        )}
+        {current && messages.length === 0 && !streaming && !bashRun && !compacting && (
+          <div className="placeholder">{emptyStateText(detailLoading, onDraft, current.file.endsWith(".jsonl"), tr)}</div>
+        )}
+        {current && (messages.length > 0 || streaming || bashRun || compacting) && (
           <ChatThread
             messages={messages}
             onFork={!onDraft && !streaming && !bashRun ? (id) => void forkFromEntry(id) : undefined}
+            onBranchAt={!onDraft && !streaming && !bashRun ? (id) => void branchAtEntry(id) : undefined}
+            sessionFile={current?.file ?? null}
+            onLabelsChanged={() => setReloadTick((v) => v + 1)}
             pinSignal={pinSignal}
             streaming={streaming}
             runStatus={viewingHistory ? null : runStatus}
@@ -1949,7 +2095,7 @@ export function App() {
               if (current) openEditedFile(current, path);
             }}
           />
-        ) : null}
+        )}
 
         {renderUiRequest()}
         {retryInfo && (
@@ -1957,10 +2103,17 @@ export function App() {
             <span className="ui-request-text">
               <RefreshIcon size={13} />
               {tr("自动重试中")}
-              {retryInfo.attempt ? tr("（第 {a}/{m} 次）", { a: retryInfo.attempt, m: retryInfo.maxAttempts ?? "?" }) : ""}
+              {retryInfo.attempt
+                ? tr("（第 {a}/{m} 次）", {
+                    a: retryInfo.attempt,
+                    m: retryInfo.maxAttempts ?? "?",
+                  })
+                : ""}
               {retryInfo.errorMessage ? `：${retryInfo.errorMessage}` : ""}
             </span>
-            <button className="btn" onClick={() => void abortRetry()}>{tr("停止重试")}</button>
+            <button type="button" className="btn" onClick={() => void abortRetry()}>
+              {tr("停止重试")}
+            </button>
           </div>
         )}
         <Composer
@@ -1989,21 +2142,14 @@ export function App() {
             <>
               {Object.entries(extWidgets).map(([key, w]) => (
                 <div key={key} className="ext-widget" role="status">
-                  {w.lines.map((line, i) => <div key={i}>{line}</div>)}
+                  {w.lines.map((line, i) => (
+                    <div key={i}>{line}</div>
+                  ))}
                 </div>
               ))}
               {current && onDraft && current.cwd ? (
                 <div className="draft-picker-bar">
-                  {!current.file.endsWith(".jsonl") && (
-                  <DirPicker
-                    cwd={current.cwd}
-                    options={knownCwds}
-                    savedDirs={savedDirs}
-                    onSelect={changeDraftCwd}
-                    onSaveDir={saveDir}
-                    onRemoveSavedDir={removeSavedDir}
-                  />
-                  )}
+                  {!current.file.endsWith(".jsonl") && <DirPicker cwd={current.cwd} options={knownCwds} savedDirs={savedDirs} onSelect={changeDraftCwd} onSaveDir={saveDir} onRemoveSavedDir={removeSavedDir} />}
                   <BranchPicker
                     cwd={current.cwd}
                     branch={current.branch ?? ""}
@@ -2071,13 +2217,7 @@ export function App() {
                       .catch(() => {});
                   }}
                 />
-                <ThinkingMenu
-                  key={`think-${current.file}`}
-                  cwd={current.cwd}
-                  sessionFile={current.file}
-                  level={thinkingLevel || current.thinkingLevel || ""}
-                  onPicked={(lv) => setThinkingLevel(lv)}
-                />
+                <ThinkingMenu key={`think-${current.file}`} cwd={current.cwd} sessionFile={current.file} level={thinkingLevel || current.thinkingLevel || ""} onPicked={(lv) => setThinkingLevel(lv)} />
               </>
             ) : null
           }

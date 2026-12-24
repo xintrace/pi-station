@@ -1,3 +1,5 @@
+/* biome-ignore-all lint/a11y/useSemanticElements: 会话行与分组沿用 div 布局及既有样式（同下方 eslint-disable 约定） */
+/* biome-ignore-all lint/a11y/noStaticElementInteractions: 会话行右键/拖放沿用 div 布局（同下方 eslint-disable 约定） */
 /* eslint-disable jsx-a11y/prefer-tag-over-role, jsx-a11y/no-static-element-interactions -- 会话行/分组保留 div 以沿用既有布局样式 */
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { SessionSummary } from "../types";
@@ -25,6 +27,10 @@ import { useT } from "../i18n";
 
 interface SidebarProps {
   sessions: SessionSummary[];
+  /** 草稿落盘后旧草稿 id -> 真实会话 id，用于让真实会话继承草稿原位置 */
+  sessionIdAliases?: ReadonlyMap<string, string>;
+  /** 每次对话发送时更新（seq 递增），触发当前会话移到未归档列表最前 */
+  bumpSession?: { id: string; seq: number } | null;
   activeId: string | null;
   onSelect: (session: SessionSummary) => void;
   onNew: () => void;
@@ -108,6 +114,8 @@ function projectOf(cwd: string | null): string {
 
 export function Sidebar({
   sessions,
+  sessionIdAliases,
+  bumpSession,
   activeId,
   onSelect,
   onNew,
@@ -179,22 +187,58 @@ export function Sidebar({
   }, [sessions]);
 
   const kw = query.trim().toLowerCase();
-  // 保持未归档会话的相对顺序稳定：避免多个会话同时运行、文件 mtime 交替刷新导致列表上下跳动。
-  // 已有会话沿用上次顺序；新出现的会话（新建草稿、刚落盘或取消归档）插在最前面。
+  // 平时保持未归档会话的相对顺序稳定，避免后台 mtime 刷新或文件写入抖动导致列表上下跳动。
+  // 每次用户对话发送（bumpSession.seq 变化）时把当前会话移到最前；草稿落盘换成真实 id 时继承原位置。
   const sessionOrderRef = useRef<string[]>([]);
+  const lastBumpSeqRef = useRef<number>(0);
   const activeSessions = useMemo(() => {
     const actives = sessions.filter((s) => !s.archived);
     const prev = sessionOrderRef.current;
     const prevSet = new Set(prev);
     const byId = new Map(actives.map((s) => [s.id, s]));
-    const kept = prev
-      .map((id) => byId.get(id))
-      .filter((s): s is SessionSummary => Boolean(s));
-    const fresh = actives.filter((s) => !prevSet.has(s.id));
+    const successorOf = new Map<string, string>();
+    if (sessionIdAliases) {
+      for (const [oldId, newId] of sessionIdAliases) {
+        if (prevSet.has(oldId) && byId.has(newId)) successorOf.set(oldId, newId);
+      }
+    }
+    const usedIds = new Set<string>();
+    const kept: SessionSummary[] = [];
+    for (const id of prev) {
+      const direct = byId.get(id);
+      if (direct) {
+        if (!usedIds.has(direct.id)) {
+          kept.push(direct);
+          usedIds.add(direct.id);
+        }
+        continue;
+      }
+      const successorId = successorOf.get(id);
+      if (successorId && !usedIds.has(successorId)) {
+        const successor = byId.get(successorId)!;
+        kept.push(successor);
+        usedIds.add(successor.id);
+      }
+    }
+    const fresh = actives.filter((s) => !usedIds.has(s.id) && !prevSet.has(s.id));
     const next = [...fresh, ...kept];
+    if (bumpSession && bumpSession.seq !== lastBumpSeqRef.current) {
+      lastBumpSeqRef.current = bumpSession.seq;
+      // 草稿 bump 后可能已落盘换 id，沿别名链解析到当前列表中存在的 id
+      let targetId: string | undefined = bumpSession.id;
+      const seenAliases = new Set<string>();
+      while (targetId && !byId.has(targetId) && !seenAliases.has(targetId)) {
+        seenAliases.add(targetId);
+        targetId = sessionIdAliases?.get(targetId);
+      }
+      if (targetId && byId.has(targetId)) {
+        const idx = next.findIndex((s) => s.id === targetId);
+        if (idx > 0) next.unshift(...next.splice(idx, 1));
+      }
+    }
     sessionOrderRef.current = next.map((s) => s.id);
     return next;
-  }, [sessions]);
+  }, [sessions, sessionIdAliases, bumpSession]);
   const archivedSessions = sessions.filter((s) => s.archived);
 
   const matches = (s: SessionSummary) =>
@@ -427,6 +471,7 @@ export function Sidebar({
           title={stateTitle}
         >
           <span className="session-name">{tr(s.name)}</span>
+          {state === "running" && <span className="side-loading" aria-hidden="true" />}
           <span className="mark" />
         </button>
         <div className="session-actions">
@@ -551,7 +596,10 @@ export function Sidebar({
         {orderedEntries.map(([cwd, list]) => {
           const project = projectOf(list[0]?.cwd ?? null);
           const isCollapsed = !kw && Boolean(collapsed[cwd]);
-          const dropClass = dropTarget?.cwd !== cwd ? "" : dropTarget.pos === "before" ? " drop-before" : " drop-after";
+            let dropClass = "";
+            if (dropTarget?.cwd === cwd) {
+              dropClass = dropTarget.pos === "before" ? " drop-before" : " drop-after";
+            }
           return (
             <div
               key={cwd}
@@ -614,6 +662,9 @@ export function Sidebar({
                 >
                   <PlusIcon />
                 </button>
+                {list.some((s) => s.running) && (
+                  <span className="side-loading" aria-hidden="true" />
+                )}
               </div>
                   {!isCollapsed && (() => {
                 const limit = kw ? list.length : (sessionLimits[cwd] ?? SESSION_PAGE_SIZE);

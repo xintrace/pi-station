@@ -2,6 +2,7 @@ import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import type { Message, ToolPart } from "../types";
 import { copyToClipboard } from "../clipboard";
 import { Markdown } from "../markdown";
+import { setSessionLabel } from "../api";
 import {
   AlertIcon,
   ArrowDownIcon,
@@ -12,6 +13,7 @@ import {
   ChevronDownIcon,
   ChevronRightIcon,
   CopyIcon,
+  DiffIcon,
   FileIcon,
   FolderIcon,
   GitBranchIcon,
@@ -97,6 +99,12 @@ function UserMessage({
       )}
     </div>
   );
+}
+
+function toolBodyText(tool: ToolPart, tr: (s: string) => string): string {
+  if (tool.body) return tr(tool.body);
+  if (tool.status === "run") return tr("运行中…");
+  return "";
 }
 
 function toolKindIcon(name: string) {
@@ -265,7 +273,7 @@ function ToolRow({ tool }: { tool: ToolPart }) {
           {!tool.edit && tool.write && <WritePreview write={tool.write} />}
           {!tool.edit && !tool.write && (
             <>
-              {tool.body ? tr(tool.body) : tool.status === "run" ? tr("运行中…") : ""}
+              {toolBodyText(tool, tr)}
               {tool.images && tool.images.length > 0 && (
                 <div className="tool-images">
                   {tool.images.map((src, i) => (
@@ -363,34 +371,377 @@ export interface BranchView {
   active: boolean;
 }
 
-/** 汇总一轮对话（一条用户消息到下一轮之前）中成功编辑/写入的文件，去重并尽量转为相对 cwd 的路径 */
-function collectRoundEditedFiles(round: Message[], cwd: string | null): string[] {
-  const out: string[] = [];
-  const seen = new Set<string>();
-  const root = cwd ? (cwd.endsWith("/") ? cwd : `${cwd}/`) : "";
-  const add = (raw: string) => {
-    let p = raw.trim();
-    if (!p) return;
-    if (root && p.startsWith(root)) p = p.slice(root.length);
-    else if (p.startsWith("./")) p = p.slice(2);
-    if (!p || seen.has(p)) return;
-    seen.add(p);
-    out.push(p);
+type RoundFileOp = { kind: "edit"; oldText: string; newText: string } | { kind: "write"; content: string };
+
+interface RoundFileChange {
+  path: string;
+  added: number;
+  removed: number;
+  ops: RoundFileOp[];
+}
+
+interface RoundStats {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  cost: number;
+  durationSec: number | null;
+  model: string | null;
+  toolCalls: number;
+  toolErrors: number;
+  stopReason: string | null;
+  hasUsage: boolean;
+}
+
+interface RoundMeta {
+  branchEntryId?: string;
+  labelEntryId?: string;
+  files: RoundFileChange[];
+  stats: RoundStats;
+}
+
+function normalizeRoundPath(raw: string, cwd: string | null): string {
+  let p = raw.trim();
+  let root = "";
+  if (cwd) root = cwd.endsWith("/") ? cwd : `${cwd}/`;
+  if (root && p.startsWith(root)) p = p.slice(root.length);
+  else if (p.startsWith("./")) p = p.slice(2);
+  return p;
+}
+
+function countLineDiff(oldText: string, newText: string): { add: number; del: number } {
+  let add = 0;
+  let del = 0;
+  for (const r of diffRows(oldText, newText)) {
+    if (r.t === "add") add += 1;
+    else if (r.t === "del") del += 1;
+  }
+  return { add, del };
+}
+
+/** 汇总一轮对话中成功 edit/write 的文件、增删行数与具体操作序列（供轮末 diff 展开预览） */
+function collectRoundFileChanges(round: Message[], cwd: string | null): RoundFileChange[] {
+  const byPath = new Map<string, RoundFileChange>();
+  const ensure = (raw: string): RoundFileChange | null => {
+    const p = normalizeRoundPath(raw, cwd);
+    if (!p) return null;
+    let item = byPath.get(p);
+    if (!item) {
+      item = { path: p, added: 0, removed: 0, ops: [] };
+      byPath.set(p, item);
+    }
+    return item;
   };
   for (const m of round) {
     if (m.kind !== "assistant") continue;
     for (const part of m.parts) {
       if (part.kind !== "tool" || part.status === "err") continue;
-      if (part.edit?.path) add(part.edit.path);
-      if (part.write?.path) add(part.write.path);
+      if (part.edit?.path) {
+        const item = ensure(part.edit.path);
+        if (!item) continue;
+        for (const e of part.edit.edits) {
+          const { add, del } = countLineDiff(e.oldText, e.newText);
+          item.added += add;
+          item.removed += del;
+          item.ops.push({ kind: "edit", oldText: e.oldText, newText: e.newText });
+        }
+      }
+      if (part.write?.path) {
+        const item = ensure(part.write.path);
+        if (!item) continue;
+        item.added += part.write.content.split("\n").length;
+        item.ops.push({ kind: "write", content: part.write.content });
+      }
     }
   }
-  return out;
+  return [...byPath.values()];
+}
+
+function collectRoundStats(round: Message[]): RoundStats {
+  const s: RoundStats = {
+    input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0,
+    durationSec: null, model: null, toolCalls: 0, toolErrors: 0, stopReason: null, hasUsage: false,
+  };
+  let startTs: number | null = null;
+  let endTs: number | null = null;
+  for (const m of round) {
+    if (m.kind === "user" || m.kind === "assistant") {
+      const ts = m.timestamp ? Date.parse(m.timestamp) : NaN;
+      if (Number.isFinite(ts)) {
+        if (startTs === null) startTs = ts;
+        endTs = ts;
+      }
+    }
+    if (m.kind !== "assistant") continue;
+    if (m.usage) {
+      s.hasUsage = true;
+      s.input += m.usage.input ?? 0;
+      s.output += m.usage.output ?? 0;
+      s.cacheRead += m.usage.cacheRead ?? 0;
+      s.cacheWrite += m.usage.cacheWrite ?? 0;
+      s.cost += m.usage.cost?.total ?? 0;
+    }
+    if (m.model) s.model = m.model.split("/").pop() ?? m.model;
+    if (m.stopReason) s.stopReason = m.stopReason;
+    for (const part of m.parts) {
+      if (part.kind !== "tool") continue;
+      s.toolCalls += 1;
+      if (part.status === "err") s.toolErrors += 1;
+    }
+  }
+  if (startTs !== null && endTs !== null && endTs >= startTs) {
+    s.durationSec = Math.round((endTs - startTs) / 100) / 10;
+  }
+  return s;
+}
+
+function buildRoundMeta(messages: Message[], cwd: string | null): Map<number, RoundMeta> {
+  const map = new Map<number, RoundMeta>();
+  let start = 0;
+  for (let i = 0; i <= messages.length; i += 1) {
+    if (i !== messages.length && messages[i]?.kind !== "user") continue;
+    if (i > start) {
+      const round = messages.slice(start, i);
+      const meta: RoundMeta = { files: collectRoundFileChanges(round, cwd), stats: collectRoundStats(round) };
+      for (let k = round.length - 1; k >= 0; k -= 1) {
+        const m = round[k];
+        if (!m || !m.entryId || meta.branchEntryId) continue;
+        meta.branchEntryId = m.entryId;
+      }
+      for (let k = round.length - 1; k >= 0; k -= 1) {
+        const m = round[k];
+        if (m && (m.kind === "user" || m.kind === "assistant") && m.entryId) {
+          meta.labelEntryId = m.entryId;
+          break;
+        }
+      }
+      map.set(i - 1, meta);
+    }
+    start = i;
+  }
+  return map;
+}
+
+function fmtTokenShort(n: number): string {
+  if (n < 1000) return String(n);
+  if (n < 1_000_000) return `${(n / 1000).toFixed(n >= 10_000 ? 1 : 1).replace(/\.0$/, "")}k`;
+  return `${(n / 1_000_000).toFixed(1)}M`;
+}
+
+function fmtDuration(sec: number): string {
+  if (sec < 60) return `${Number(sec.toFixed(1))}s`;
+  const m = Math.floor(sec / 60);
+  return `${m}m${Math.round(sec % 60)}s`;
+}
+
+/** 本轮修改文件卡片：文件级 +N −M 汇总，支持单文件或整轮展开本轮 diff */
+function EditedFilesSection({ files, onOpenFile }: { files: RoundFileChange[]; onOpenFile?: (path: string) => void }) {
+  const tr = useT();
+  const [openMap, setOpenMap] = useState<Record<string, boolean>>({});
+  const totalAdd = files.reduce((acc, f) => acc + f.added, 0);
+  const totalDel = files.reduce((acc, f) => acc + f.removed, 0);
+  const allOpen = files.length > 0 && files.every((f) => openMap[f.path]);
+  return (
+    <section className="edited-files" aria-label={tr("编辑的文件")}>
+      <div className="edited-files-head">
+        <PencilIcon size={12} />
+        <span>{tr("本轮编辑的文件")}</span>
+        <span className="edited-files-count">{files.length}</span>
+        <span className="edited-files-sum"><span className="add">+{totalAdd}</span> <span className="del">−{totalDel}</span></span>
+        <button
+          type="button"
+          className="round-diff-toggle"
+          onClick={() => {
+            const next: Record<string, boolean> = {};
+            for (const f of files) next[f.path] = !allOpen;
+            setOpenMap(next);
+          }}
+        >
+          <DiffIcon size={11} />
+          <span>{allOpen ? tr("收起 diff") : tr("查看本轮 diff")}</span>
+        </button>
+      </div>
+      <div className="edited-files-list">
+        {files.map((f) => {
+          const isOpen = Boolean(openMap[f.path]);
+          return (
+            <div key={f.path} className="edited-file-row">
+              <div className="edited-file-item">
+                <button
+                  type="button"
+                  className="edited-file-expand"
+                  title={isOpen ? tr("收起本轮 diff") : tr("展开本轮 diff")}
+                  aria-expanded={isOpen}
+                  onClick={() => setOpenMap((prev) => ({ ...prev, [f.path]: !prev[f.path] }))}
+                >
+                  {isOpen ? <ChevronDownIcon size={11} /> : <ChevronRightIcon size={11} />}
+                </button>
+                <button
+                  type="button"
+                  className="edited-file"
+                  title={tr("点击查看 {path}（完整文件）", { path: f.path })}
+                  onClick={() => onOpenFile?.(f.path)}
+                >
+                  <FileIcon size={12} />
+                  <span className="edited-file-path">{f.path}</span>
+                  <span className="edited-file-diff"><span className="add">+{f.added}</span> <span className="del">−{f.removed}</span></span>
+                </button>
+              </div>
+              {isOpen && (
+                <div className="round-file-diff">
+                  {f.ops.map((op, i) =>
+                    op.kind === "edit"
+                      ? <EditDiff key={i} edit={{ path: f.path, edits: [{ oldText: op.oldText, newText: op.newText }] }} />
+                      : <WritePreview key={i} write={{ path: f.path, content: op.content }} />
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+/** 轮末摘要与操作栏：分支（自动序号命名）、Pi 标签写入、token/费用/耗时/工具统计 */
+function RoundFooter({
+  meta,
+  sessionFile,
+  labels,
+  onBranchAt,
+  onLabelsChanged,
+}: {
+  meta: RoundMeta;
+  sessionFile: string | null;
+  labels?: Record<string, string>;
+  onBranchAt?: (entryId: string) => void;
+  onLabelsChanged?: () => void;
+}) {
+  const tr = useT();
+  const [labelOpen, setLabelOpen] = useState(false);
+  const [labelText, setLabelText] = useState("");
+  const [labelErr, setLabelErr] = useState<string | null>(null);
+  const [savingLabel, setSavingLabel] = useState(false);
+
+  const s = meta.stats;
+  const cacheDenom = s.input + s.cacheRead + s.cacheWrite;
+  const cachePct = s.cacheRead > 0 && cacheDenom > 0 ? Math.round((s.cacheRead / cacheDenom) * 100) : null;
+  const labelTargetId = meta.labelEntryId;
+  const currentPiLabel = (labelTargetId && labels?.[labelTargetId]) || "";
+
+  const statTitle = [
+    `${tr("输入")} ${s.input} · ${tr("输出")} ${s.output}`,
+    `${tr("缓存读取")} ${s.cacheRead} · ${tr("缓存写入")} ${s.cacheWrite}`,
+    `${tr("费用")} $${s.cost.toFixed(6)}`,
+    s.durationSec === null ? "" : `${tr("耗时")} ${s.durationSec}s`,
+    s.model ? `${tr("模型")} ${s.model}` : "",
+  ].filter(Boolean).join("\n");
+
+  async function saveLabel(value: string) {
+    if (!sessionFile || !labelTargetId || savingLabel) return;
+    setSavingLabel(true);
+    setLabelErr(null);
+    try {
+      await setSessionLabel(sessionFile, labelTargetId, value);
+      onLabelsChanged?.();
+      setLabelOpen(false);
+    } catch (e) {
+      setLabelErr(String(e instanceof Error ? e.message : e));
+    } finally {
+      setSavingLabel(false);
+    }
+  }
+
+  return (
+    <div className="round-footer-block">
+      <div className="round-end-bar">
+        {meta.branchEntryId && onBranchAt && (
+          <button
+            type="button"
+            className="round-branch-btn"
+            title={tr("从这一轮之后分叉为新会话，原会话保持不变")}
+            onClick={() => onBranchAt(meta.branchEntryId!)}
+          >
+            <GitBranchIcon size={12} />
+            <span>{tr("分支")}</span>
+          </button>
+        )}
+        {labelTargetId && sessionFile && (
+          <button
+            type="button"
+            className={`round-label-btn ${currentPiLabel ? "on" : ""}`}
+            title={currentPiLabel ? tr("当前 Pi 标签：{name}（点击修改）", { name: currentPiLabel }) : tr("打 Pi 标签（写入会话文件，同步到顶部书签栏与 CLI /tree）")}
+            onClick={() => {
+              setLabelText(currentPiLabel);
+              setLabelErr(null);
+              setLabelOpen((v) => !v);
+            }}
+          >
+            <BookmarkIcon size={11} filled={Boolean(currentPiLabel)} />
+            <span>{currentPiLabel || tr("标签")}</span>
+          </button>
+        )}
+        <div className="round-stats" title={statTitle}>
+          {s.hasUsage && (
+            <span className="round-stat">↑ {fmtTokenShort(s.input)} ↓ {fmtTokenShort(s.output)}</span>
+          )}
+          {cachePct !== null && (
+            <span className="round-stat cache">{tr("缓存 {p}%", { p: cachePct })}</span>
+          )}
+          {s.cost > 0 && (
+            <span className="round-stat">${s.cost < 0.01 ? s.cost.toFixed(4) : s.cost.toFixed(3)}</span>
+          )}
+          {s.durationSec !== null && s.durationSec > 0 && (
+            <span className="round-stat">{fmtDuration(s.durationSec)}</span>
+          )}
+          {s.toolCalls > 0 && (
+            <span className={`round-stat ${s.toolErrors > 0 ? "has-err" : ""}`}>
+              {s.toolErrors > 0 ? tr("{n} 次工具 · {e} 失败", { n: s.toolCalls, e: s.toolErrors }) : tr("{n} 次工具", { n: s.toolCalls })}
+            </span>
+          )}
+          {s.model && <span className="round-stat model">{s.model}</span>}
+          {s.stopReason === "length" && <span className="round-flag warn">{tr("已截断")}</span>}
+          {s.stopReason === "aborted" && <span className="round-flag warn">{tr("已中止")}</span>}
+        </div>
+      </div>
+      {labelOpen && labelTargetId && (
+        <form
+          className="round-inline-form"
+          onSubmit={(e) => { e.preventDefault(); void saveLabel(labelText); }}
+        >
+          <input
+            ref={(el) => el?.focus()}
+            value={labelText}
+            onChange={(e) => setLabelText(e.target.value)}
+            placeholder={tr("输入标签名，回车写入 Pi 会话…")}
+          />
+          <button type="submit" className="round-mini-btn primary" disabled={savingLabel}>
+            {savingLabel ? tr("保存中…") : tr("保存标签")}
+          </button>
+          {currentPiLabel && (
+            <button type="button" className="round-mini-btn" disabled={savingLabel} onClick={() => void saveLabel("")}>
+              {tr("清除")}
+            </button>
+          )}
+          <button type="button" className="round-mini-btn" onClick={() => setLabelOpen(false)}>{tr("取消")}</button>
+          {labelErr && <span className="round-form-err">{labelErr}</span>}
+        </form>
+      )}
+    </div>
+  );
 }
 
 interface ChatThreadProps {
   messages: Message[];
   onFork?: (entryId: string) => void;
+  /** 在某轮对话末尾点击「分支」：从该 entry 之后创建新分支会话 */
+  onBranchAt?: (entryId: string) => void;
+  /** 当前会话的 sessionFile（.jsonl），用于写入 Pi 原生标签 */
+  sessionFile?: string | null;
+  /** Pi 标签写入成功后刷新会话详情 */
+  onLabelsChanged?: () => void;
   /** 递增时表示用户主动发送了消息：强制滚到底部 */
   pinSignal?: number;
   /** 是否正在流式输出（用于“回到底部”提示文案） */
@@ -470,6 +821,9 @@ function messagePreview(m: Message): string {
 export function ChatThread({
   messages,
   onFork,
+  onBranchAt,
+  sessionFile = null,
+  onLabelsChanged,
   pinSignal = 0,
   streaming = false,
   runStatus = null,
@@ -585,20 +939,10 @@ export function ChatThread({
     if (el) el.scrollTop = el.scrollHeight;
   }
 
-  // 每轮对话（以 user 消息为界）结束时对应的修改文件列表，key 为该轮最后一条消息的下标
-  const roundEndFiles = new Map<number, string[]>();
-  {
-    let start = 0;
-    for (let i = 0; i <= messages.length; i += 1) {
-      const boundary = i === messages.length || messages[i]?.kind === "user";
-      if (!boundary) continue;
-      if (i > start) {
-        const files = collectRoundEditedFiles(messages.slice(start, i), cwd);
-        if (files.length > 0) roundEndFiles.set(i - 1, files);
-      }
-      start = i;
-    }
-  }
+  // 每轮对话的轮末元数据（修改文件与 diff、token/费用/工具统计、分支/标签锚点 entryId）
+  const roundMeta = useMemo(() => buildRoundMeta(messages, cwd), [messages, cwd]);
+  // 会话运行中不展示更改的文件，等会话结束（空闲）后再显示
+  const sessionRunning = streaming || runStatus !== null;
 
   function toggleBookmark(entryId: string, name: string) {
     setLocalBookmarks((prev) => {
@@ -750,7 +1094,7 @@ export function ChatThread({
                 </div>
               );
             }
-            const roundFiles = roundEndFiles.get(index);
+            const meta = roundMeta.get(index);
             return (
               <Fragment key={key}>
               <div className="msg-wrap" data-entry-id={entryId}>
@@ -801,28 +1145,17 @@ export function ChatThread({
                 )}
               </div>
               {index === messages.length - 1 && runStatus && <RunStatusLine kind={runStatus} />}
-              {roundFiles && (
-                <section className="edited-files" aria-label={tr("编辑的文件")}>
-                  <div className="edited-files-head">
-                    <PencilIcon size={12} />
-                    <span>{tr("本轮编辑的文件")}</span>
-                    <span className="edited-files-count">{roundFiles.length}</span>
-                  </div>
-                  <div className="edited-files-list">
-                    {roundFiles.map((f) => (
-                      <button
-                        key={f}
-                        type="button"
-                        className="edited-file"
-                        title={tr("点击查看 {path}", { path: f })}
-                        onClick={() => onOpenFile?.(f)}
-                      >
-                        <FileIcon size={12} />
-                        <span className="edited-file-path">{f}</span>
-                      </button>
-                    ))}
-                  </div>
-                </section>
+              {meta && meta.files.length > 0 && !sessionRunning && (
+                <EditedFilesSection files={meta.files} onOpenFile={onOpenFile} />
+              )}
+              {meta && (meta.files.length > 0 || meta.branchEntryId || meta.stats.hasUsage || meta.stats.toolCalls > 0) && (
+                <RoundFooter
+                  meta={meta}
+                  sessionFile={sessionFile && !sessionFile.startsWith("local-draft:") ? sessionFile : null}
+                  labels={labels}
+                  onBranchAt={onBranchAt}
+                  onLabelsChanged={onLabelsChanged}
+                />
               )}
               </Fragment>
             );

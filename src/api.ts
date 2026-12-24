@@ -284,6 +284,29 @@ export async function gitCheckout(cwd: string, branch: string): Promise<{ curren
   return { current: body.current ?? branch, created: Boolean(body.created) };
 }
 
+/** 从指定 entry 之后分叉出新会话文件，返回新会话的 sessionFile */
+export async function branchSessionAt(file: string, entryId: string): Promise<{ file: string; id?: string }> {
+  const r = await fetch("/api/sessions/branch", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ file, entryId }),
+  });
+  const body = (await r.json().catch(() => ({}))) as { file?: string; id?: string; error?: string };
+  if (!r.ok || !body.file) throw new Error(translateServerError(body.error ?? "") || `branch session ${r.status}`);
+  return { file: body.file, ...(body.id ? { id: body.id } : {}) };
+}
+
+/** 写入或清除 Pi 原生标签（label 为空字符串时清除） */
+export async function setSessionLabel(file: string, targetId: string, label: string): Promise<void> {
+  const r = await fetch("/api/sessions/label", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ file, targetId, label }),
+  });
+  const body = (await r.json().catch(() => ({}))) as { error?: string };
+  if (!r.ok) throw new Error(translateServerError(body.error ?? "") || `set label ${r.status}`);
+}
+
 export async function gitDiff(cwd: string, path: string): Promise<string> {
   const r = await fetch(`/api/git/diff?${new URLSearchParams({ cwd, path })}`, { cache: "no-store" });
   if (!r.ok) throw new Error(`git diff ${r.status}`);
@@ -444,7 +467,7 @@ export interface SessionStats {
 
 export async function rpcSetAutoCompaction(cwd: string, sessionFile: string, enabled: boolean) {
   const rec = await rpcCommand(cwd, sessionFile, {
-    id: "autocompact-" + Date.now(),
+    id: `autocompact-${Date.now()}`,
     type: "set_auto_compaction",
     enabled,
   });
@@ -453,7 +476,7 @@ export async function rpcSetAutoCompaction(cwd: string, sessionFile: string, ena
 
 export async function rpcSetAutoRetry(cwd: string, sessionFile: string, enabled: boolean) {
   const rec = await rpcCommand(cwd, sessionFile, {
-    id: "autoretry-" + Date.now(),
+    id: `autoretry-${Date.now()}`,
     type: "set_auto_retry",
     enabled,
   });
@@ -462,7 +485,7 @@ export async function rpcSetAutoRetry(cwd: string, sessionFile: string, enabled:
 
 export async function rpcSetSteeringMode(cwd: string, sessionFile: string, mode: string) {
   const rec = await rpcCommand(cwd, sessionFile, {
-    id: "steer-" + Date.now(),
+    id: `steer-${Date.now()}`,
     type: "set_steering_mode",
     mode,
   });
@@ -471,7 +494,7 @@ export async function rpcSetSteeringMode(cwd: string, sessionFile: string, mode:
 
 export async function rpcSetFollowUpMode(cwd: string, sessionFile: string, mode: string) {
   const rec = await rpcCommand(cwd, sessionFile, {
-    id: "followup-" + Date.now(),
+    id: `followup-${Date.now()}`,
     type: "set_follow_up_mode",
     mode,
   });
@@ -479,7 +502,7 @@ export async function rpcSetFollowUpMode(cwd: string, sessionFile: string, mode:
 }
 
 export async function rpcAbortRetry(cwd: string, sessionFile: string) {
-  await rpcCommand(cwd, sessionFile, { id: "abortretry-" + Date.now(), type: "abort_retry" });
+  await rpcCommand(cwd, sessionFile, { id: `abortretry-${Date.now()}`, type: "abort_retry" });
 }
 
 export async function rpcSessionStats(cwd: string, sessionFile: string): Promise<SessionStats> {

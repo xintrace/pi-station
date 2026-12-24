@@ -136,6 +136,7 @@ export function entriesToMessages(entries: RawEntry[]): Message[] {
           ...(images.length > 0 ? { images } : {}),
           key: `u:${entryKey}`,
           ...(entry.id ? { entryId: entry.id } : {}),
+          ...(entry.timestamp ? { timestamp: entry.timestamp } : {}),
         });
       }
       return;
@@ -187,7 +188,18 @@ export function entriesToMessages(entries: RawEntry[]): Message[] {
         }
       }
 
-      if (parts.length > 0) out.push({ kind: "assistant", key: `a:${entryKey}`, ...(entry.id ? { entryId: entry.id } : {}), parts });
+      if (parts.length > 0) {
+        out.push({
+          kind: "assistant",
+          key: `a:${entryKey}`,
+          ...(entry.id ? { entryId: entry.id } : {}),
+          ...(entry.timestamp ? { timestamp: entry.timestamp } : {}),
+          ...(msg.usage ? { usage: msg.usage } : {}),
+          ...(msg.model ? { model: msg.model } : {}),
+          ...(msg.stopReason ? { stopReason: msg.stopReason } : {}),
+          parts,
+        });
+      }
       return;
     }
 
