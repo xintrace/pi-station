@@ -44,3 +44,22 @@ export function PlusIcon() {
     </Base>
   );
 }
+
+export function FolderIcon() {
+  return (
+    <Base>
+      <path d="M2.5 4.5a1 1 0 0 1 1-1h3l1.4 1.6h5.6a1 1 0 0 1 1 1V11a1 1 0 0 1-1 1h-10a1 1 0 0 1-1-1V4.5z" />
+    </Base>
+  );
+}
+
+export function GitBranchIcon() {
+  return (
+    <Base>
+      <circle cx="4.5" cy="3.8" r="1.6" />
+      <circle cx="4.5" cy="12.2" r="1.6" />
+      <circle cx="11.5" cy="4.5" r="1.6" />
+      <path d="M4.5 5.4v5.2M11.5 6.1c0 2.6-7 2-7 4.5" />
+    </Base>
+  );
+}

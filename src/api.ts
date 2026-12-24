@@ -331,3 +331,10 @@ export async function rpcSessionStats(cwd: string, sessionFile: string): Promise
   if (rec.success === false) throw new Error(String(rec.error ?? "get_session_stats failed"));
   return (rec.data ?? {}) as SessionStats;
 }
+
+export async function chooseDirectory(): Promise<{ path?: string; cancelled?: boolean }> {
+  const r = await fetch("/api/fs/choose-dir", { method: "POST" });
+  const body = (await r.json().catch(() => ({}))) as { path?: string; cancelled?: boolean; error?: string };
+  if (!r.ok) throw new Error(body.error || `choose dir ${r.status}`);
+  return body;
+}

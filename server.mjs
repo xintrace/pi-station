@@ -15,6 +15,13 @@ function realpathSafe(p) {
   return import("node:fs/promises").then((m) => m.realpath(p));
 }
 
+async function normalizeCwd(raw) {
+  let p = String(raw ?? "").trim();
+  if (p === "~") p = homedir();
+  else if (p.startsWith("~/")) p = join(homedir(), p.slice(2));
+  return realpathSafe(p);
+}
+
 function isWithin(root, target) {
   const rel = relative(root, target);
   return rel === "" || (!rel.startsWith("..") && !rel.startsWith(sep) && !/^[a-zA-Z]:/.test(rel));
@@ -521,8 +528,9 @@ server.on("request", async (req, res) => {
   if (path === "/api/sessions/new" && req.method === "POST") {
     try {
       const body = await readJsonBody(req);
-      const cwd = String(body.cwd ?? "");
-      if (!cwd || !existsSync(cwd)) return json(res, 400, { error: "cwd required" });
+      let cwd = "";
+      try { cwd = await normalizeCwd(body.cwd); } catch { return json(res, 400, { error: "目录不存在" }); }
+      if (!existsSync(cwd)) return json(res, 400, { error: "目录不存在" });
       // 不带 --session 的 pi RPC 启动时本身就是一个全新会话，直接复用它的初始 session，
       // 不再额外发 new_session / get_state（省去等扩展初始化的 1~2 秒），立即把 key 交给前端。
       const key = `new:${cwd}:${Date.now()}`;
@@ -533,13 +541,35 @@ server.on("request", async (req, res) => {
     }
   }
 
+  // 系统原生目录选择器（macOS osascript）
+  if (path === "/api/fs/choose-dir" && req.method === "POST") {
+    try {
+      const script = 'tell application "System Events"\nactivate\nPOSIX path of (choose folder with prompt "选择项目目录")\nend tell';
+      const out = await new Promise((resolveP, rejectP) => {
+        execFile("osascript", ["-e", script], { timeout: 180_000 }, (err, stdout, stderr) => {
+          if (err) {
+            const msg = String(stderr || err.message);
+            if (msg.includes("-128") || msg.toLowerCase().includes("user cancel")) {
+              return resolveP({ cancelled: true });
+            }
+            return rejectP(new Error(msg.trim()));
+          }
+          resolveP({ path: String(stdout).trim() });
+        });
+      });
+      return json(res, 200, out);
+    } catch (e) {
+      return json(res, 500, { error: String(e?.message ?? e) });
+    }
+  }
+
   // 新会话前切换/创建分支（不用 --force，工作区冲突时原样返回 git 错误）
   if (path === "/api/git/checkout" && req.method === "POST") {
     try {
       const body = await readJsonBody(req);
-      const cwd = String(body.cwd ?? "");
+      let cwd = "";
+      try { cwd = await normalizeCwd(body.cwd); } catch { return json(res, 400, { error: "cwd 不存在" }); }
       const branch = String(body.branch ?? "").trim();
-      if (!cwd || !existsSync(cwd)) return json(res, 400, { error: "cwd 不存在" });
       if (!branch || branch.startsWith("-") || branch.includes("..")) {
         return json(res, 400, { error: "非法的分支名" });
       }
@@ -597,9 +627,9 @@ server.on("request", async (req, res) => {
   // ---- 文件系统 / Git（只读，限制在 cwd 内） ----
   if (path.startsWith("/api/fs/") && req.method === "GET") {
     try {
-      const cwd = url.searchParams.get("cwd") ?? "";
+      let cwd = "";
+      try { cwd = await normalizeCwd(url.searchParams.get("cwd")); } catch { return json(res, 400, { error: "cwd required" }); }
       const rel = url.searchParams.get("path") ?? "";
-      if (!cwd || !existsSync(cwd)) return json(res, 400, { error: "cwd required" });
       const root = await realpathSafe(cwd);
       const target = await realpathSafe(resolve(cwd, rel));
       if (!isWithin(root, target)) return json(res, 403, { error: "path outside cwd" });
@@ -633,9 +663,9 @@ server.on("request", async (req, res) => {
 
   if (path.startsWith("/api/git/") && req.method === "GET") {
     try {
-      const cwd = url.searchParams.get("cwd") ?? "";
+      let cwd = "";
+      try { cwd = await normalizeCwd(url.searchParams.get("cwd")); } catch { return json(res, 200, { isRepo: false, current: "", branches: [] }); }
       const rel = url.searchParams.get("path") ?? "";
-      if (!cwd || !existsSync(cwd)) return json(res, 400, { error: "cwd required" });
       if (path === "/api/git/branches") {
         try {
           await runGit(cwd, ["rev-parse", "--is-inside-work-tree"]);

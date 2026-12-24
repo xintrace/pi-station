@@ -21,7 +21,7 @@ import { ContextMeter } from "./components/ContextMeter";
 import { PanelLeftIcon, PanelRightIcon } from "./components/Icons";
 import { ContextPanel } from "./components/ContextPanel";
 import { ModelMenu } from "./components/ModelMenu";
-import { NewSessionSetup } from "./components/NewSessionSetup";
+import { BranchPicker, DirPicker } from "./components/DirBranchPicker";
 import { Sidebar } from "./components/Sidebar";
 import { ThinkingMenu } from "./components/ThinkingMenu";
 import { entriesToMessages } from "./messages";
@@ -69,6 +69,14 @@ export function App() {
   const [renameValue, setRenameValue] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<SessionSummary[]>([]);
+  const [savedDirs, setSavedDirs] = useState<string[]>(() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem("pi-station:saved-dirs") ?? "[]");
+      return Array.isArray(raw) ? raw.filter((x): x is string => typeof x === "string") : [];
+    } catch {
+      return [];
+    }
+  });
   const pickedOnce = useRef(false);
   const activeRef = useRef<SessionSummary | null>(null);
   const draftsRef = useRef<SessionSummary[]>([]);
@@ -352,6 +360,22 @@ export function App() {
     draftHostPromisesRef.current.set(localId, p);
   }
 
+  function saveDir(dir: string) {
+    setSavedDirs((prev) => {
+      const next = prev.includes(dir) ? prev : [dir, ...prev];
+      try { localStorage.setItem("pi-station:saved-dirs", JSON.stringify(next)); } catch {}
+      return next;
+    });
+  }
+
+  function removeSavedDir(dir: string) {
+    setSavedDirs((prev) => {
+      const next = prev.filter((d) => d !== dir);
+      try { localStorage.setItem("pi-station:saved-dirs", JSON.stringify(next)); } catch {}
+      return next;
+    });
+  }
+
   function changeDraftCwd(nextCwd: string) {
     const cur = activeRef.current;
     if (!cur || !isDraftId(cur.id) || !nextCwd || cur.cwd === nextCwd) return;
@@ -372,7 +396,7 @@ export function App() {
           return "";
         }
         hostKeyByDraftIdRef.current.set(draftId, res.key);
-        setDrafts((prev) => prev.map((d) => (d.id === draftId ? { ...d, file: res.key } : d)));
+        setDrafts((prev) => prev.map((d) => (d.id === draftId ? { ...d, file: res.key, cwd: res.cwd } : d)));
         // 关掉旧目录的草稿 host（仅限非落盘的新 host）
         if (oldHostKey && !oldHostKey.endsWith(".jsonl") && oldHostKey !== res.key) {
           void rpcClose(oldHostKey).catch(() => {});
@@ -693,21 +717,6 @@ export function App() {
           running={streaming || pendingSend}
           queue={queue}
           commandsSource={current?.cwd && !draftPending ? { cwd: current.cwd, sessionFile: current.file } : null}
-          above={
-            onDraft && !streaming ? (
-              <NewSessionSetup
-                cwd={current?.cwd ?? ""}
-                knownCwds={knownCwds}
-                branch={current?.branch ?? ""}
-                onChangeCwd={changeDraftCwd}
-                onChangeBranch={(b) => {
-                  if (!current) return;
-                  const id = current.id;
-                  setDrafts((prev) => prev.map((d) => (d.id === id ? { ...d, branch: b } : d)));
-                }}
-              />
-            ) : null
-          }
           meta={
             current?.cwd && !draftPending ? (
               <ContextMeter
@@ -725,6 +734,27 @@ export function App() {
           controls={
             current?.cwd && !draftPending ? (
               <>
+                {onDraft && (
+                  <>
+                    <DirPicker
+                      cwd={current.cwd}
+                      options={knownCwds}
+                      savedDirs={savedDirs}
+                      onSelect={changeDraftCwd}
+                      onSaveDir={saveDir}
+                      onRemoveSavedDir={removeSavedDir}
+                    />
+                    <BranchPicker
+                      cwd={current.cwd}
+                      branch={current.branch ?? ""}
+                      onSelect={(b) => {
+                        if (!current) return;
+                        const id = current.id;
+                        setDrafts((prev) => prev.map((d) => (d.id === id ? { ...d, branch: b } : d)));
+                      }}
+                    />
+                  </>
+                )}
                 <ModelMenu
                   key={current.file}
                   cwd={current.cwd}
