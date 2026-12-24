@@ -544,7 +544,7 @@ server.on("request", async (req, res) => {
   // 系统原生目录选择器（macOS osascript）
   if (path === "/api/fs/choose-dir" && req.method === "POST") {
     try {
-      const script = 'tell application "System Events"\nactivate\nPOSIX path of (choose folder with prompt "选择项目目录")\nend tell';
+      const script = 'POSIX path of (choose folder with prompt "选择项目目录")';
       const out = await new Promise((resolveP, rejectP) => {
         execFile("osascript", ["-e", script], { timeout: 180_000 }, (err, stdout, stderr) => {
           if (err) {

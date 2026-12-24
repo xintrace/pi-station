@@ -1,10 +1,10 @@
 import type { SVGProps } from "react";
 
-function Base({ children, ...props }: SVGProps<SVGSVGElement>) {
+function Base({ children, size = 16, ...props }: SVGProps<SVGSVGElement> & { size?: number }) {
   return (
     <svg
-      width="16"
-      height="16"
+      width={size}
+      height={size}
       viewBox="0 0 16 16"
       fill="none"
       stroke="currentColor"
@@ -45,9 +45,27 @@ export function PlusIcon() {
   );
 }
 
+export function SparkleIcon() {
+  return (
+    <Base size={13}>
+      <path d="M8 2.6c.35 2.9 2.5 5.05 5.4 5.4-2.9.35-5.05 2.5-5.4 5.4-.35-2.9-2.5-5.05-5.4-5.4 2.9-.35 5.05-2.5 5.4-5.4z" />
+      <path d="M12.6 10.6c.14 1.2.94 2 2.14 2.14-1.2.14-2 .94-2.14 2.14-.14-1.2-.94-2-2.14-2.14 1.2-.14 2-.94 2.14-2.14z" />
+    </Base>
+  );
+}
+
+export function BulbIcon() {
+  return (
+    <Base size={13}>
+      <path d="M8 2.6a3.9 3.9 0 0 0-2.2 7.1c.5.36.8.85.85 1.4h2.7c.05-.55.35-1.04.85-1.4A3.9 3.9 0 0 0 8 2.6z" />
+      <path d="M6.6 12.6h2.8M6.9 14h2.2" />
+    </Base>
+  );
+}
+
 export function FolderIcon() {
   return (
-    <Base>
+    <Base size={13}>
       <path d="M2.5 4.5a1 1 0 0 1 1-1h3l1.4 1.6h5.6a1 1 0 0 1 1 1V11a1 1 0 0 1-1 1h-10a1 1 0 0 1-1-1V4.5z" />
     </Base>
   );
@@ -55,7 +73,7 @@ export function FolderIcon() {
 
 export function GitBranchIcon() {
   return (
-    <Base>
+    <Base size={13}>
       <circle cx="4.5" cy="3.8" r="1.6" />
       <circle cx="4.5" cy="12.2" r="1.6" />
       <circle cx="11.5" cy="4.5" r="1.6" />

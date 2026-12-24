@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { rpcAvailableModels, rpcSetModel, type ModelInfo } from "../api";
+import { SparkleIcon } from "./Icons";
 
 const STORAGE_KEY = "pi-station:models";
 
@@ -118,13 +119,14 @@ export function ModelMenu({ cwd, sessionFile, label, onPicked }: ModelMenuProps)
   return (
     <div className="hint-menu" ref={wrapRef}>
       <button
-        className="hint-btn"
+        className="hint-btn with-icon"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
         title={label ? `当前模型：${label}` : "切换模型"}
         disabled={!label}
       >
-        {shortLabel || "模型"}
+        <SparkleIcon />
+        <span className="hint-btn-text">{shortLabel || "模型"}</span>
       </button>
       {open && (
         <div className="hint-pop model-pop">

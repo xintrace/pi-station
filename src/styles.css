@@ -199,7 +199,7 @@ button:focus-visible, textarea:focus-visible {
 .send-btn:hover { opacity: .85; }
 .send-btn:disabled { background: #eceef1; color: var(--faint); cursor: default; opacity: 1; }
 .hint {
-  max-width: 1040px; margin: 5px auto 0; padding: 0 3px;
+  max-width: 1040px; margin: 5px auto 0; padding: 0 3px 0 7px;
   display: flex; gap: 14px;
   font: 11px var(--mono); color: var(--faint);
 }
@@ -547,8 +547,26 @@ details.tool[open] > summary .arrow { transform: rotate(90deg); }
 
 /* 新会话目录/分支小按钮：位于输入框正上方左侧，与 hint-btn 同风格 */
 .draft-picker-bar {
-  max-width: 1040px; margin: 0 auto 3px;
+  max-width: 1040px; margin: 0 auto 4px;
+  padding: 0 3px 0 7px;
   display: flex; align-items: center; gap: 8px;
   font: 11px var(--mono); color: var(--faint);
 }
 .draft-picker-bar .hint-btn { font: inherit; padding: 2px 6px; }
+.hint-btn.with-icon { display: inline-flex; align-items: center; gap: 4px; }
+.hint-btn.with-icon svg { flex: none; opacity: .85; }
+.hint-btn-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 240px; }
+
+/* 添加新目录内联输入 */
+.dir-add-inline { padding: 6px 6px 4px; border-top: 1px solid var(--line-soft); margin-top: 4px; display: flex; flex-direction: column; gap: 6px; }
+.dir-add-input {
+  width: 100%; padding: 5px 7px; font: 11.5px var(--mono);
+  border: 1px solid var(--line); border-radius: 6px; outline: none; color: var(--text); background: #fff;
+}
+.dir-add-input:focus { border-color: #cfd4dc; }
+.dir-add-actions { display: flex; gap: 6px; justify-content: flex-end; }
+.dir-add-mini { padding: 3px 9px; font-size: 11.5px; border-radius: 5px; background: #f2f2f4; color: var(--text); }
+.dir-add-mini:hover:not(:disabled) { background: #e9e9ec; }
+.dir-add-mini.primary { background: var(--text); color: #fff; }
+.dir-add-mini.primary:hover:not(:disabled) { background: #333; opacity: .9; }
+.dir-add-mini:disabled { opacity: .45; cursor: default; }

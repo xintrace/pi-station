@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { rpcAvailableThinking, rpcSetThinking } from "../api";
+import { BulbIcon } from "./Icons";
 
 interface ThinkingMenuProps {
   cwd: string;
@@ -54,13 +55,14 @@ export function ThinkingMenu({ cwd, sessionFile, level, onPicked }: ThinkingMenu
   return (
     <div className="hint-menu" ref={wrapRef}>
       <button
-        className="hint-btn"
+        className="hint-btn with-icon"
         aria-expanded={open}
         disabled={!level}
         onClick={() => setOpen((v) => !v)}
         title="思考强度"
       >
-        思考 {level || "—"}
+        <BulbIcon />
+        <span>思考 {level || "—"}</span>
       </button>
       {open && (
         <div className="hint-pop">

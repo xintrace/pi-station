@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { chooseDirectory, gitBranches, type GitBranches } from "../api";
+import { FolderIcon, GitBranchIcon } from "./Icons";
 
 function shortDir(cwd: string): string {
   const parts = cwd.split("/").filter(Boolean);
@@ -51,8 +52,14 @@ export function DirPicker({
   const [kw, setKw] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const [newPath, setNewPath] = useState("");
   const wrapRef = useRef<HTMLDivElement>(null);
   usePopover(open, setOpen, wrapRef);
+
+  useEffect(() => {
+    if (!open) { setAdding(false); setNewPath(""); setError(null); }
+  }, [open]);
 
   const allDirs = useMemo(() => {
     const seen = new Set<string>();
@@ -94,12 +101,13 @@ export function DirPicker({
   return (
     <div className="hint-menu" ref={wrapRef}>
       <button
-        className="hint-btn"
+        className="hint-btn with-icon"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
         title={`工作目录：${cwd}（点击更换）`}
       >
-        {shortDir(cwd)}
+        <FolderIcon />
+        <span>{shortDir(cwd)}</span>
       </button>
       {open && (
         <div className="hint-pop model-pop dir-pop" role="listbox" aria-label="选择工作目录">
@@ -149,9 +157,47 @@ export function DirPicker({
               <div className="model-empty">没有匹配目录，可输入完整路径或点下方添加</div>
             )}
           </div>
-          <button className="dir-add" disabled={busy} onClick={() => void browseNative()}>
-            {busy ? "等待系统选择…" : "＋ 添加新目录…"}
-          </button>
+          {adding ? (
+            <div className="dir-add-inline">
+              <input
+                className="dir-add-input"
+                autoFocus
+                value={newPath}
+                spellCheck={false}
+                onChange={(e) => setNewPath(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    const t = newPath.trim();
+                    if (t) choosePath(t);
+                  } else if (e.key === "Escape") {
+                    e.stopPropagation();
+                    setAdding(false);
+                  }
+                }}
+                placeholder="输入目录路径，如 ~/code/project"
+              />
+              <div className="dir-add-actions">
+                <button
+                  className="dir-add-mini primary"
+                  disabled={!newPath.trim()}
+                  onClick={() => {
+                    const t = newPath.trim();
+                    if (t) choosePath(t);
+                  }}
+                >
+                  添加
+                </button>
+                <button className="dir-add-mini" disabled={busy} onClick={() => void browseNative()}>
+                  {busy ? "选择中…" : "浏览…"}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <button className="dir-add" onClick={() => { setAdding(true); setError(null); }}>
+              ＋ 添加新目录
+            </button>
+          )}
           {error && <div className="model-empty">{error}</div>}
         </div>
       )}
@@ -199,12 +245,13 @@ export function BranchPicker({ cwd, branch, onSelect }: BranchPickerProps) {
   return (
     <div className="hint-menu" ref={wrapRef}>
       <button
-        className="hint-btn"
+        className="hint-btn with-icon"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
         title={branch.trim() ? `将在发送时切到分支：${branch.trim()}` : `当前分支：${current}（点击切换或新建）`}
       >
-        {shown}
+        <GitBranchIcon />
+        <span>{shown}</span>
       </button>
       {open && (
         <div className="hint-pop branch-pop" role="listbox" aria-label="选择分支">
