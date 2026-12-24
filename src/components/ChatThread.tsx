@@ -27,9 +27,26 @@ function Markdown({ text }: { text: string }) {
   return <div className="md" dangerouslySetInnerHTML={{ __html: html }} />;
 }
 
-function UserMessage({ text }: { text: string }) {
+function UserMessage({
+  text,
+  entryId,
+  onFork,
+}: {
+  text: string;
+  entryId?: string;
+  onFork?: (entryId: string) => void;
+}) {
   return (
     <div className="user-row">
+      {entryId && onFork && (
+        <button
+          className="user-fork-btn"
+          title="从此消息分叉到新会话，原文放回输入框可修改重发"
+          onClick={() => onFork(entryId)}
+        >
+          编辑重发
+        </button>
+      )}
       <div className="user-msg">{text}</div>
     </div>
   );
@@ -54,9 +71,10 @@ function ToolRow({ tool }: { tool: ToolPart }) {
 
 interface ChatThreadProps {
   messages: Message[];
+  onFork?: (entryId: string) => void;
 }
 
-export function ChatThread({ messages }: ChatThreadProps) {
+export function ChatThread({ messages, onFork }: ChatThreadProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const pinnedRef = useRef(true);
 
@@ -77,7 +95,7 @@ export function ChatThread({ messages }: ChatThreadProps) {
       <div className="stream">
         {messages.map((m, index) => {
           if (m.kind === "user") {
-            return <UserMessage key={index} text={m.text} />;
+            return <UserMessage key={index} text={m.text} entryId={m.entryId} onFork={onFork} />;
           }
           return (
             <div key={index} className="assistant">

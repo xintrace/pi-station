@@ -17,6 +17,7 @@ export interface SessionSummary {
 }
 
 export interface RawEntry {
+  id?: string;
   type: string;
   timestamp?: string;
   message?: RawMessage;
@@ -32,6 +33,9 @@ export interface RawBlock {
 }
 
 export interface RawMessage {
+  command?: string;
+  output?: string;
+  exitCode?: number;
   role?: string;
   content?: string | RawBlock[];
   toolCallId?: string;
@@ -59,6 +63,7 @@ export interface TextPart {
 export interface UserMessage {
   kind: "user";
   text: string;
+  entryId?: string;
 }
 
 export interface AssistantMessage {

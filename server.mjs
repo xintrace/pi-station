@@ -187,9 +187,12 @@ async function parseSessionFile(file) {
     else if (e.type === "thinking_level_change" && typeof e.thinkingLevel === "string") thinkingLevel = e.thinkingLevel;
   }
 
-  // 取第一条 user 消息作为标题
+  // 取第一条 user 消息作为标题；纯 bash 会话退回用第一条 bash 命令作为标题
   let firstUser = null;
   for (const e of chain) {
+    if (!firstUser && e.type === "message" && e.message?.role === "bashExecution" && e.message?.command) {
+      firstUser = "$ " + String(e.message.command).slice(0, 38);
+    }
     if (e.type === "message" && e.message?.role === "user") {
       const c = e.message.content;
       const text = typeof c === "string" ? c : Array.isArray(c) ? c.find((b) => b.type === "text")?.text : "";
@@ -270,6 +273,7 @@ function json(res, code, body) {
 // 会话详情只传前端渲染需要的字段：去掉 thinking 正文/签名、图片 base64 等大块
 function slimBlock(b) {
   if (!b || typeof b !== "object") return null;
+  if (b.type === "image") return { type: "image" };
   if (b.type === "text") return { type: "text", text: b.text };
   if (b.type === "toolCall") return { type: "toolCall", id: b.id, name: b.name, arguments: b.arguments };
   return { type: b.type };
@@ -284,6 +288,9 @@ function slimMessage(msg) {
       : [];
   return {
     role: msg.role,
+    ...(msg.command ? { command: msg.command } : {}),
+    ...(typeof msg.output === "string" ? { output: msg.output } : {}),
+    ...(typeof msg.exitCode === "number" ? { exitCode: msg.exitCode } : {}),
     content,
     ...(msg.toolCallId ? { toolCallId: msg.toolCallId } : {}),
     ...(msg.toolName ? { toolName: msg.toolName } : {}),
@@ -292,7 +299,7 @@ function slimMessage(msg) {
 }
 
 function slimEntry(e) {
-  return { type: e.type, timestamp: e.timestamp, message: slimMessage(e.message) };
+  return { type: e.type, id: e.id, timestamp: e.timestamp, message: slimMessage(e.message) };
 }
 
 // SSE 订阅：文件变化时推送 session_list 更新
@@ -485,17 +492,24 @@ function startHost(cwd, sessionFile) {
   return host;
 }
 
+let rpcSeq = 0;
 function rpcSend(cwd, sessionFile, command) {
   const host = startHost(cwd, sessionFile);
-  const id = command.id ?? `c${host.nextId++}`;
-  const payload = { ...command, id };
+  // 使用服务端全局唯一 id 作为线协议 id，避免不同调用方/组件在同一毫秒生成相同 id 互相覆盖 pending
+  const wireId = `s${++rpcSeq}`;
+  const origId = command.id ?? wireId;
+  const payload = { ...command, id: wireId };
+  const id = wireId;
   return new Promise((resolve, reject) => {
+    const timeoutMs =
+      payload.type === "bash" ? 300_000 :
+      payload.type === "compact" ? 240_000 : 30_000;
     const timer = setTimeout(() => {
       host.pending.delete(id);
       reject(new Error("rpc timeout"));
-    }, 30_000);
+    }, timeoutMs);
     host.pending.set(id, {
-      resolve: (rec) => { clearTimeout(timer); resolve(rec); },
+      resolve: (rec) => { clearTimeout(timer); resolve({ ...rec, id: origId }); },
     });
     host.child.stdin.write(JSON.stringify(payload) + "\n");
     host.pending.get(id).reject = (err) => { clearTimeout(timer); reject(err); };

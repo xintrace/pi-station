@@ -4,10 +4,13 @@ function blockText(msg: RawMessage): string {
   const c = msg.content;
   if (typeof c === "string") return c;
   if (!Array.isArray(c)) return "";
-  return c
+  const text = c
     .filter((b) => b.type === "text" && typeof b.text === "string")
     .map((b) => b.text)
     .join("\n");
+  const imageCount = c.filter((b) => b.type === "image").length;
+  const imgLabel = imageCount > 0 ? `[图片×${imageCount}]` : "";
+  return [text, imgLabel].filter(Boolean).join("\n");
 }
 
 function firstLine(text: string): string {
@@ -43,7 +46,26 @@ export function entriesToMessages(entries: RawEntry[]): Message[] {
 
     if (role === "user") {
       const text = blockText(msg).trim();
-      if (text) out.push({ kind: "user", text });
+      if (text) out.push({ kind: "user", text, ...(entry.id ? { entryId: entry.id } : {}) });
+      continue;
+    }
+
+    // pi 的 `!` bash 结果以 message.role === "bashExecution" 写入 session
+    if (role === "bashExecution") {
+      const outText = typeof msg.output === "string" ? msg.output : "";
+      const exitCode = typeof msg.exitCode === "number" ? msg.exitCode : 0;
+      out.push({
+        kind: "assistant",
+        parts: [{
+          kind: "tool",
+          name: "bash",
+          arg: msg.command ?? "",
+          status: msg.isError || exitCode !== 0 ? "err" : "ok",
+          statusText: exitCode === 0 ? "✓ 完成" : `exit ${exitCode}`,
+          open: false,
+          body: outText.trim() || "(无输出)",
+        }],
+      });
       continue;
     }
 

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { SessionSummary } from "../types";
-import { ArchiveIcon, PlusIcon, SearchIcon } from "./Icons";
+import { MoreIcon, PlusIcon, SearchIcon } from "./Icons";
 
 interface SidebarProps {
   sessions: SessionSummary[];
@@ -9,6 +9,9 @@ interface SidebarProps {
   onNew: () => void;
   onNewIn: (cwd: string) => void;
   onToggleArchive: (session: SessionSummary) => void;
+  onRenameSession: (session: SessionSummary) => void;
+  onExportSession: (session: SessionSummary) => void;
+  onCloneSession: (session: SessionSummary) => void;
 }
 
 const COLLAPSE_KEY = "pi-station:collapsed-projects";
@@ -44,6 +47,9 @@ export function Sidebar({
   onNew,
   onNewIn,
   onToggleArchive,
+  onRenameSession,
+  onExportSession,
+  onCloneSession,
 }: SidebarProps) {
   const [query, setQuery] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
@@ -51,6 +57,7 @@ export function Sidebar({
   const [showArchived, setShowArchived] = useState(false);
   const [projectOrder, setProjectOrder] = useState<string[]>(loadProjectOrder);
   const [dragCwd, setDragCwd] = useState<string | null>(null);
+  const [menu, setMenu] = useState<{ s: SessionSummary; x: number; y: number } | null>(null);
   const dragCwdRef = useRef<string | null>(null);
   const [dropTarget, setDropTarget] = useState<{ cwd: string; pos: "before" | "after" } | null>(null);
 
@@ -146,6 +153,45 @@ export function Sidebar({
 
   function toggleProject(key: string) {
     setCollapsed((prev) => ({ ...prev, [key]: !prev[key] }));
+  }
+
+  function openMenu(s: SessionSummary, x: number, y: number) {
+    setMenu({ s, x, y });
+  }
+
+  function renderSessionRow(s: SessionSummary, inArchived: boolean) {
+    const isActive = s.id === activeId;
+    return (
+      <div
+        key={s.id}
+        className="session-row"
+        onContextMenu={(e) => {
+          e.preventDefault();
+          openMenu(s, e.clientX, e.clientY);
+        }}
+      >
+        <button
+          className={`session ${s.running && !inArchived ? "running" : "idle"} ${isActive ? "active" : ""}`}
+          onClick={() => onSelect(s)}
+          title={s.cwd ?? ""}
+        >
+          <span className="session-name">{s.name}</span>
+          <span className="mark" />
+        </button>
+        <button
+          className="session-more"
+          title="会话菜单（也可右键）"
+          aria-label={`会话菜单 ${s.name}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            const r = e.currentTarget.getBoundingClientRect();
+            openMenu(s, r.right, r.bottom + 2);
+          }}
+        >
+          <MoreIcon />
+        </button>
+      </div>
+    );
   }
 
   return (
@@ -262,30 +308,7 @@ export function Sidebar({
                   <PlusIcon />
                 </button>
               </div>
-              {!isCollapsed &&
-                list.map((s) => (
-                  <div key={s.id} className="session-row">
-                    <button
-                      className={`session ${s.running ? "running" : "idle"} ${s.id === activeId ? "active" : ""}`}
-                      onClick={() => onSelect(s)}
-                      title={s.cwd ?? ""}
-                    >
-                      <span className="session-name">{s.name}</span>
-                      <span className="mark" />
-                    </button>
-                    <button
-                      className="session-archive"
-                      title="归档会话（移入下方「已归档」，不删除会话文件）"
-                      aria-label={`归档 ${s.name}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onToggleArchive(s);
-                      }}
-                    >
-                      <ArchiveIcon />
-                    </button>
-                  </div>
-                ))}
+              {!isCollapsed && list.map((s) => renderSessionRow(s, false))}
             </div>
           );
         })}
@@ -304,31 +327,80 @@ export function Sidebar({
           </button>
           {showArchived && (
             <div className="sb-archived-list">
-              {filteredArchived.map((s) => (
-                <div key={s.id} className="session-row">
-                  <button
-                    className={`session ${s.id === activeId ? "active" : ""}`}
-                    onClick={() => onSelect(s)}
-                    title={s.cwd ?? ""}
-                  >
-                    <span className="session-name">{s.name}</span>
-                  </button>
-                  <button
-                    className="session-archive unarchive"
-                    title="取消归档（恢复到项目列表）"
-                    aria-label={`恢复 ${s.name}`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onToggleArchive(s);
-                    }}
-                  >
-                    ↺
-                  </button>
-                </div>
-              ))}
+              {filteredArchived.map((s) => renderSessionRow(s, true))}
               {filteredArchived.length === 0 && <div className="sb-archived-empty">无匹配归档</div>}
             </div>
           )}
+        </div>
+      )}
+
+      {menu && (
+        <div
+          className="menu-backdrop"
+          onMouseDown={() => setMenu(null)}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            setMenu(null);
+          }}
+        >
+          <div
+            className="ctx-menu"
+            role="menu"
+            style={{
+              left: Math.max(8, Math.min(menu.x, window.innerWidth - 176)),
+              top: Math.max(8, Math.min(menu.y, window.innerHeight - 196)),
+            }}
+            onMouseDown={(e) => e.stopPropagation()}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") setMenu(null);
+            }}
+          >
+            <button
+              className="ctx-menu-item"
+              role="menuitem"
+              onClick={() => {
+                const s = menu.s;
+                setMenu(null);
+                onRenameSession(s);
+              }}
+            >
+              重命名
+            </button>
+            <button
+              className="ctx-menu-item"
+              role="menuitem"
+              onClick={() => {
+                const s = menu.s;
+                setMenu(null);
+                onExportSession(s);
+              }}
+            >
+              导出 HTML
+            </button>
+            <button
+              className="ctx-menu-item"
+              role="menuitem"
+              onClick={() => {
+                const s = menu.s;
+                setMenu(null);
+                onCloneSession(s);
+              }}
+            >
+              克隆为新会话
+            </button>
+            <div className="ctx-menu-sep" />
+            <button
+              className="ctx-menu-item"
+              role="menuitem"
+              onClick={() => {
+                const s = menu.s;
+                setMenu(null);
+                onToggleArchive(s);
+              }}
+            >
+              {menu.s.archived ? "取消归档" : "归档会话"}
+            </button>
+          </div>
         </div>
       )}
     </aside>

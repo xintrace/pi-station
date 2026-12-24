@@ -17,7 +17,7 @@ import {
   type RpcRecord,
 } from "./api";
 import { ChatThread } from "./components/ChatThread";
-import { Composer, type QueueItem } from "./components/Composer";
+import { Composer, type AttachedImage, type QueueItem } from "./components/Composer";
 import { ContextMeter } from "./components/ContextMeter";
 import { PanelLeftIcon, PanelRightIcon } from "./components/Icons";
 import { ContextPanel } from "./components/ContextPanel";
@@ -59,6 +59,16 @@ export function App() {
   const [live, setLive] = useState<LiveTurn>(EMPTY_TURN);
   const [streaming, setStreaming] = useState(false);
   const [pendingSend, setPendingSend] = useState(false);
+  const [images, setImages] = useState<AttachedImage[]>([]);
+  const imagesRef = useRef<AttachedImage[]>([]);
+  imagesRef.current = images;
+  const [bashRun, setBashRun] = useState<{ id: string; command: string; output: string } | null>(null);
+  // 草稿会话的 bash 记录：pi 在首条 prompt 前不会把 JSONL 落盘，本地先展示，切到真实会话后由文件接管
+  const [draftBash, setDraftBash] = useState<Record<string, { id: string; command: string; output: string; exitCode: number }[]>>({});
+  const bashRunRef = useRef<{ id: string; command: string; output: string } | null>(null);
+  bashRunRef.current = bashRun;
+  const [compacting, setCompacting] = useState(false);
+  const [focusTick, setFocusTick] = useState(0);
   const [rpcError, setRpcError] = useState<string | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
   const [uiRequest, setUiRequest] = useState<RpcRecord | null>(null);
@@ -165,6 +175,30 @@ export function App() {
       ]);
       return;
     }
+    if (rec.type === "bash_execution_update") {
+      const delta = typeof rec.delta === "string" ? rec.delta : "";
+      setBashRun((prev) => (prev && prev.id === rec.id ? { ...prev, output: prev.output + delta } : prev));
+      return;
+    }
+    if (rec.type === "compaction_start") {
+      setCompacting(true);
+      return;
+    }
+    if (rec.type === "compaction_end") {
+      setCompacting(false);
+      setTimeout(() => setReloadTick((v) => v + 1), 400);
+      const result = rec.result as { tokensBefore?: number; estimatedTokensAfter?: number } | undefined;
+      if (result && !rec.aborted && (rec.errorMessage === undefined || rec.errorMessage === null)) {
+        if (result.tokensBefore && result.estimatedTokensAfter) {
+          notify(`已压缩上下文：${Math.round(result.tokensBefore / 1000)}k → ${Math.round(result.estimatedTokensAfter / 1000)}k tokens`);
+        } else {
+          notify("上下文压缩已完成");
+        }
+      } else if (typeof rec.errorMessage === "string" && rec.errorMessage) {
+        setRpcError(String(rec.errorMessage));
+      }
+      return;
+    }
     if (rec.type === "thinking_level_changed" && typeof rec.level === "string") {
       setThinkingLevel(rec.level);
       return;
@@ -233,6 +267,10 @@ export function App() {
     setLive(EMPTY_TURN);
     setStreaming(false);
     setPendingSend(false);
+    setImages([]);
+    imagesRef.current = [];
+    setBashRun(null);
+    setCompacting(false);
     setQueue([]);
     setUiRequest(null);
     setUiInput("");
@@ -288,6 +326,29 @@ export function App() {
     };
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
+  }
+
+  function renameSessionItem(s: SessionSummary) {
+    if (!s.cwd || isDraftId(s.id)) return;
+    if (activeRef.current?.id !== s.id) {
+      selectSession(s);
+    }
+    setRenameValue(s.name ?? "");
+    setRenaming(true);
+  }
+
+  async function exportSessionItem(s: SessionSummary) {
+    if (!s.cwd || isDraftId(s.id)) return;
+    setRpcError(null);
+    try {
+      if (activeRef.current?.id !== s.id) {
+        await ensureHostOnFile(s.cwd, s.file, s.file);
+      }
+      const out = await rpcExport(s.cwd, s.file);
+      notify(out ? `已导出：${out}` : "已导出");
+    } catch (e) {
+      setRpcError(String(e));
+    }
   }
 
   function toggleArchiveSession(s: SessionSummary) {
@@ -484,32 +545,248 @@ export function App() {
     return null;
   }
 
+  // 确保拿到当前会话可用于 RPC 的真实 key（草稿 host 未就绪时先等 Promise）
+  async function ensureTargetFile(cur: SessionSummary): Promise<string> {
+    if (!cur.file.startsWith("local-draft:")) return cur.file;
+    const pendingKey = draftHostPromisesRef.current.get(cur.id);
+    const resolved = pendingKey ? await pendingKey : "";
+    return resolved || "";
+  }
+
+  // 保证 RPC host 当前加载的是 targetSessionFile（fork/clone 后 host 会漂移到新文件）
+  async function ensureHostOnFile(cwd: string, hostKey: string, targetSessionFile: string) {
+    if (!targetSessionFile.endsWith(".jsonl")) return;
+    const st = await rpcState(cwd, hostKey);
+    if (st.sessionFile && st.sessionFile !== targetSessionFile) {
+      await rpcCommand(cwd, hostKey, { id: "sw-" + Date.now(), type: "switch_session", sessionPath: targetSessionFile });
+    }
+  }
+
+  function notify(text: string) {
+    setNotice(text);
+    setTimeout(() => setNotice(null), 5000);
+  }
+
+  function addImageFiles(files: File[]) {
+    const imgs = files.filter((f) => f.type.startsWith("image/")).slice(0, 5);
+    for (const file of imgs) {
+      if (file.size > 15 * 1024 * 1024) {
+        setRpcError(`图片 ${file.name || "截图"} 超过 15MB，已跳过`);
+        continue;
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        const dataUrl = String(reader.result ?? "");
+        const base64 = dataUrl.includes(",") ? dataUrl.split(",")[1] ?? "" : dataUrl;
+        setImages((prev) => {
+          if (prev.length >= 5) return prev;
+          return [
+            ...prev,
+            {
+              id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              name: file.name || "截图",
+              dataUrl,
+              base64,
+              mimeType: file.type || "image/png",
+            },
+          ];
+        });
+      };
+      reader.readAsDataURL(file);
+    }
+  }
+
+  async function runBash(commandText: string) {
+    const cur = activeRef.current;
+    if (!cur?.cwd || !commandText) return;
+    setRpcError(null);
+    setInput("");
+    const bashId = "bash-" + Date.now();
+    const runningBash = { id: bashId, command: commandText, output: "" };
+    bashRunRef.current = runningBash;
+    setBashRun(runningBash);
+    try {
+      const targetFile = await ensureTargetFile(cur);
+      if (!targetFile) throw new Error("会话 host 未就绪");
+      promptedDraftIdsRef.current.add(cur.id);
+      const rec = await rpcCommand(cur.cwd, targetFile, { id: bashId, type: "bash", command: commandText });
+      const data = (rec.data ?? {}) as { output?: string; exitCode?: number };
+      if (rec.success === false) setRpcError(String(rec.error ?? "bash 执行失败"));
+      bashRunRef.current = null;
+      setBashRun(null);
+      if (isDraftId(cur.id)) {
+        // 草稿尚未建文件：本地保留结果卡；若恰好已落盘则切到真实会话
+        const exitCode = typeof data.exitCode === "number" ? data.exitCode : 0;
+        const item = { id: bashId, command: commandText, output: data.output ?? "", exitCode };
+        setDraftBash((prev) => ({ ...prev, [cur.id]: [...(prev[cur.id] ?? []), item] }));
+        setDrafts((prev) => prev.map((d) => (d.id === cur.id && d.name === "新会话" ? { ...d, name: "$ " + commandText.slice(0, 30) } : d)));
+        const stAfter = await rpcState(cur.cwd, targetFile).catch(() => null);
+        if (stAfter?.sessionFile && draftsRef.current.some((d) => d.id === cur.id)) {
+          const real = await findRealSession(stAfter.sessionFile);
+          if (real && draftsRef.current.some((d) => d.id === cur.id)) {
+            setDrafts((prev) => prev.filter((d) => d.id !== cur.id));
+            setActiveId((prev) => (prev === cur.id ? real.id : prev));
+            setDraftBash((prev) => {
+              const next = { ...prev };
+              delete next[cur.id];
+              return next;
+            });
+            setReloadTick((v) => v + 1);
+          }
+        }
+      } else {
+        setReloadTick((v) => v + 1);
+      }
+    } catch (e) {
+      bashRunRef.current = null;
+      setBashRun(null);
+      setRpcError(String(e));
+    }
+  }
+
+  async function compactSession(customInstructions?: string) {
+    const cur = activeRef.current;
+    if (!cur?.cwd || isDraftId(cur.id)) return;
+    setCompacting(true);
+    setRpcError(null);
+    try {
+      await ensureHostOnFile(cur.cwd, cur.file, cur.file);
+      const rec = await rpcCommand(cur.cwd, cur.file, {
+        id: "compact-" + Date.now(),
+        type: "compact",
+        ...(customInstructions ? { customInstructions } : {}),
+      });
+      if (rec.success === false) throw new Error(String(rec.error ?? "压缩失败"));
+      const d = (rec.data ?? {}) as { tokensBefore?: number; estimatedTokensAfter?: number };
+      setCompacting(false);
+      setReloadTick((v) => v + 1);
+      if (d.tokensBefore && d.estimatedTokensAfter) {
+        notify(`已压缩上下文：${Math.round(d.tokensBefore / 1000)}k → ${Math.round(d.estimatedTokensAfter / 1000)}k tokens`);
+      }
+    } catch (e) {
+      setCompacting(false);
+      setRpcError(String(e));
+    }
+  }
+
+  async function findRealSession(targetFile: string): Promise<SessionSummary | null> {
+    for (let i = 0; i < 15; i += 1) {
+      const list = (await fetch("/api/sessions", { cache: "no-store" })
+        .then((r) => r.json())
+        .catch(() => [])) as SessionSummary[];
+      const hit = list.find((s) => s.file === targetFile);
+      if (hit) return hit;
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    return null;
+  }
+
+  // 从某条用户消息分叉：fork 会切到新的 sessionFile（首条新消息前不落盘），用本地草稿承接并复用当前 host
+  async function forkFromEntry(entryId: string) {
+    const cur = activeRef.current;
+    if (!cur?.cwd || isDraftId(cur.id)) return;
+    setRpcError(null);
+    try {
+      await ensureHostOnFile(cur.cwd, cur.file, cur.file);
+      const rec = await rpcCommand(cur.cwd, cur.file, {
+        id: "fork-" + Date.now() + "-" + Math.random().toString(36).slice(2, 5),
+        type: "fork",
+        entryId,
+      });
+      if (rec.success === false) throw new Error(String(rec.error ?? "fork 失败"));
+      const data = (rec.data ?? {}) as { text?: string; cancelled?: boolean };
+      if (data.cancelled) { notify("分叉已取消"); return; }
+      const st = await rpcState(cur.cwd, cur.file);
+      const forkFile = st.sessionFile;
+      if (forkFile) {
+        const forkDraft: SessionSummary = {
+          id: `${DRAFT_PREFIX}fork:${Date.now()}`,
+          file: forkFile,
+          cwd: cur.cwd,
+          name: "分叉分支",
+          title: "分叉分支",
+          model: stateModel || cur.model,
+          thinkingLevel: thinkingLevel || cur.thinkingLevel || null,
+          messageCount: 0,
+          mtime: Date.now(),
+        };
+        pickedOnce.current = true;
+        setDrafts((prev) => [forkDraft, ...prev]);
+        setActiveId(forkDraft.id);
+        resetLiveState();
+        setInput(data.text ?? "");
+        setFocusTick((v) => v + 1);
+        notify("已就绪：修改输入框内容后发送即在新分支继续，原会话保持不变");
+      }
+    } catch (e) {
+      setRpcError(String(e));
+    }
+  }
+
+  async function cloneCurrentSession(target?: SessionSummary) {
+    const cur = target ?? activeRef.current;
+    if (!cur?.cwd || isDraftId(cur.id)) return;
+    setRpcError(null);
+    try {
+      await ensureHostOnFile(cur.cwd, cur.file, cur.file);
+      const rec = await rpcCommand(cur.cwd, cur.file, { id: "clone-" + Date.now(), type: "clone" });
+      if (rec.success === false) throw new Error(String(rec.error ?? "clone 失败"));
+      if ((rec.data as { cancelled?: boolean } | undefined)?.cancelled) { notify("克隆已取消"); return; }
+      const st = await rpcState(cur.cwd, cur.file);
+      if (st.sessionFile) {
+        const real = await findRealSession(st.sessionFile);
+        if (real) {
+          selectSession(real);
+          notify("已克隆为新会话");
+        }
+      }
+    } catch (e) {
+      setRpcError(String(e));
+    }
+  }
+
   async function send(text: string) {
     const cur = activeRef.current;
     if (!cur?.cwd) return;
+    const t = text.trim();
+
+    // ! 前缀直接走 pi 的 bash（不进模型）
+    if (t.startsWith("!") && t.length > 1) {
+      void runBash(t.slice(1).trim());
+      return;
+    }
+
+    // 内置斜杠命令：映射到对应 RPC，不走 prompt
+    if (t === "/compact" || t.startsWith("/compact ")) {
+      const instructions = t.slice("/compact".length).trim() || undefined;
+      setInput("");
+      void compactSession(instructions);
+      return;
+    }
+    if (t === "/export") { setInput(""); void exportHtml(); return; }
+    if (t === "/new") { setInput(""); newSession(); return; }
+    if (t === "/clone") { setInput(""); void cloneCurrentSession(); return; }
+
+    const curImages = imagesRef.current;
+    if (!t && curImages.length === 0) return;
+
     setRpcError(null);
-    // 立即清空输入框并进入等待/运行态，避免后台建 host 的几百毫秒里被重复点击
     setInput("");
+    setImages([]);
+    imagesRef.current = [];
     setPendingSend(true);
 
     try {
-      // 草稿的 host key 还没回来时，先等后台建 host 的 Promise 完成
-      let targetFile = cur.file;
-      if (targetFile.startsWith("local-draft:")) {
-        const pendingKey = draftHostPromisesRef.current.get(cur.id);
-        const resolved = pendingKey ? await pendingKey : "";
-        if (!resolved || activeRef.current?.id !== cur.id) {
-          if (!resolved) {
-            setRpcError("新会话启动失败，请重试");
-            setInput(text);
-          }
-          setPendingSend(false);
-          return;
+      const targetFile = await ensureTargetFile(cur);
+      if (!targetFile || activeRef.current?.id !== cur.id) {
+        setPendingSend(false);
+        if (!targetFile) {
+          setRpcError("新会话启动失败，请重试");
+          setInput(text);
+          setImages(curImages);
         }
-        targetFile = resolved;
+        return;
       }
-
-      // 草稿选择了目标分支：发送第一条消息前先切换（冲突失败则不发送、保留输入内容）
       const freshDraft = draftsRef.current.find((d) => d.id === cur.id);
       const cwdToUse = freshDraft?.cwd ?? cur.cwd;
       const branchToUse = (freshDraft?.branch ?? "").trim();
@@ -519,7 +796,8 @@ export function App() {
         } catch (e) {
           setRpcError(`切换分支失败：${String(e instanceof Error ? e.message : e)}`);
           setPendingSend(false);
-          setInput((prev) => (prev.trim() ? prev : text));
+          setInput((prev) => (prev.trim() ? prev : t));
+          setImages(curImages);
           return;
         }
       }
@@ -531,23 +809,30 @@ export function App() {
         setStateModel(st.model.provider ? `${st.model.provider}/${st.model.id}` : st.model.id);
       }
       if (st.thinkingLevel) setThinkingLevel(String(st.thinkingLevel));
+      await ensureHostOnFile(cwdToUse, targetFile, cur.file.endsWith(".jsonl") ? cur.file : targetFile);
+
       const res = await rpcCommand(cwdToUse, targetFile, {
         id: "prompt-" + Date.now(),
         type: "prompt",
-        message: text,
+        message: t,
+        ...(curImages.length > 0
+          ? { images: curImages.map((i) => ({ type: "image", data: i.base64, mimeType: i.mimeType })) }
+          : {}),
         ...(streaming ? { streamingBehavior: "steer" } : {}),
       });
       setPendingSend(false);
       if (res.success === false) {
         setRpcError(String(res.error ?? "提示被拒绝"));
-        setInput((prev) => (prev.trim() ? prev : text));
+        setInput((prev) => (prev.trim() ? prev : t));
+        setImages(curImages);
       }
     } catch (e) {
       setRpcError(String(e));
       setLive(EMPTY_TURN);
       setStreaming(false);
       setPendingSend(false);
-      setInput((prev) => (prev.trim() ? prev : text));
+      setInput((prev) => (prev.trim() ? prev : t));
+      setImages(curImages);
     }
   }
 
@@ -555,6 +840,9 @@ export function App() {
     const cur = activeRef.current;
     if (!cur?.cwd) return;
     try {
+      if (bashRunRef.current) {
+        await rpcCommand(cur.cwd, cur.file, { id: "abash-" + Date.now(), type: "abort_bash" });
+      }
       await rpcAbort(cur.cwd, cur.file);
       setStreaming(false);
       setPendingSend(false);
@@ -618,7 +906,40 @@ export function App() {
       ? { kind: "assistant", parts: [{ kind: "text", text: live.text }] }
       : null;
 
-  const messages = liveMessage ? [...persisted, liveMessage] : persisted;
+  const liveBashMsg: Message | null = bashRun
+    ? {
+        kind: "assistant",
+        parts: [
+          {
+            kind: "tool",
+            name: "bash",
+            arg: bashRun.command,
+            status: "run",
+            statusText: "运行中",
+            open: true,
+            body: bashRun.output || "运行中…",
+          },
+        ],
+      }
+    : null;
+  const draftBashMsgs: Message[] = (current ? draftBash[current.id] ?? [] : []).map((b) => ({
+    kind: "assistant",
+    parts: [{
+      kind: "tool",
+      name: "bash",
+      arg: b.command,
+      status: b.exitCode === 0 ? "ok" : "err",
+      statusText: b.exitCode === 0 ? "✓ 完成" : `exit ${b.exitCode}`,
+      open: false,
+      body: b.output.trim() || "(无输出)",
+    }],
+  }));
+  const messages = [
+    ...persisted,
+    ...draftBashMsgs,
+    ...(liveMessage ? [liveMessage] : []),
+    ...(liveBashMsg ? [liveBashMsg] : []),
+  ];
   const knownCwds = Array.from(new Set(sessions.map((s) => s.cwd).filter((c): c is string => Boolean(c))));
   const sidebarSessions = [...drafts, ...sessions].map((s) =>
     s.id in archivedOverrides ? { ...s, archived: archivedOverrides[s.id] } : s,
@@ -637,6 +958,9 @@ export function App() {
             onNew={() => newSession()}
             onNewIn={(cwd) => newSession(cwd)}
             onToggleArchive={toggleArchiveSession}
+            onRenameSession={renameSessionItem}
+            onExportSession={(s) => void exportSessionItem(s)}
+            onCloneSession={(s) => void cloneCurrentSession(s)}
           />
           <div
             className="sb-resizer"
@@ -687,7 +1011,11 @@ export function App() {
               </span>
             )}
             <span className="spacer" />
-            {(streaming || pendingSend) && <span className="branch">运行中…</span>}
+            {compacting ? (
+              <span className="branch">正在压缩上下文…</span>
+            ) : (streaming || pendingSend || bashRun) ? (
+              <span className="branch">{bashRun ? "执行命令中…" : "运行中…"}</span>
+            ) : null}
 
           </div>
         </header>
@@ -698,16 +1026,21 @@ export function App() {
           <div className="placeholder">
             {sessions.length === 0 ? "没有找到会话，先在终端里运行 pi。" : "从左侧选择一个会话"}
           </div>
-        ) : current && messages.length === 0 && !streaming ? (
+        ) : current && messages.length === 0 && !streaming && !bashRun ? (
           <div className="placeholder">
             {detailLoading
               ? "加载中…"
               : onDraft
-                ? "新会话已就绪，选择目录或分支后直接输入消息"
+                ? current.file.endsWith(".jsonl")
+                  ? "分叉已就绪，确认或修改输入框中的内容后发送"
+                  : "新会话已就绪，选择目录或分支后直接输入消息"
                 : "这个会话还没有消息"}
           </div>
         ) : current ? (
-          <ChatThread messages={messages} />
+          <ChatThread
+            messages={messages}
+            onFork={!onDraft && !streaming && !bashRun ? (id) => void forkFromEntry(id) : undefined}
+          />
         ) : null}
 
         {renderUiRequest()}
@@ -718,12 +1051,17 @@ export function App() {
           onAbort={abort}
           onClearQueue={clearQueue}
           disabled={!current}
-          running={streaming || pendingSend}
+          running={streaming || pendingSend || Boolean(bashRun)}
           queue={queue}
+          images={images}
+          onAddImageFiles={addImageFiles}
+          onRemoveImage={(id) => setImages((prev) => prev.filter((i) => i.id !== id))}
+          focusSignal={focusTick}
           commandsSource={current?.cwd && !draftPending ? { cwd: current.cwd, sessionFile: current.file } : null}
           above={
             current && onDraft && current.cwd ? (
               <div className="draft-picker-bar">
+                {!current.file.endsWith(".jsonl") && (
                 <DirPicker
                   cwd={current.cwd}
                   options={knownCwds}
@@ -732,6 +1070,7 @@ export function App() {
                   onSaveDir={saveDir}
                   onRemoveSavedDir={removeSavedDir}
                 />
+                )}
                 <BranchPicker
                   cwd={current.cwd}
                   branch={current.branch ?? ""}
@@ -755,6 +1094,8 @@ export function App() {
                 initialWindow={current.contextWindow ?? null}
                 refreshKey={reloadTick}
                 running={streaming}
+                compacting={compacting}
+                onCompact={() => compactSession()}
               />
             ) : null
           }
@@ -785,12 +1126,6 @@ export function App() {
 
       {/* 右上角 3 个功能：固定在窗口最右上角，不受中间内容宽度与右侧面板开关影响 */}
       <div className="window-actions">
-        {current && !onDraft && (
-          <button className="link" onClick={startRename} title="重命名会话">重命名</button>
-        )}
-        {current && !onDraft && (
-          <button className="link" onClick={() => void exportHtml()} title="导出 HTML">导出</button>
-        )}
         <button
           className={`icon-btn ${panelOpen ? "on" : ""}`}
           aria-label="文件面板"

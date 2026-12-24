@@ -13,6 +13,8 @@ interface ContextMeterProps {
   /** 外部触发刷新（如 agent_settled 后 reloadTick 变化） */
   refreshKey?: number;
   running?: boolean;
+  compacting?: boolean;
+  onCompact?: () => void | Promise<void>;
 }
 
 const MODELS_CACHE_KEY = "pi-station:models";
@@ -45,6 +47,8 @@ export function ContextMeter({
   initialWindow = null,
   refreshKey = 0,
   running = false,
+  compacting = false,
+  onCompact,
 }: ContextMeterProps) {
   const [open, setOpen] = useState(false);
   const [stats, setStats] = useState<SessionStats | null>(null);
@@ -145,9 +149,21 @@ export function ContextMeter({
         <div className="hint-pop ctx-pop">
           <div className="ctx-head">
             <span>上下文窗口</span>
-            <button className="ctx-refresh" onClick={() => void load()} disabled={loading || running}>
-              {loading ? "…" : "刷新"}
-            </button>
+            <span className="ctx-head-btns">
+              {onCompact && (
+                <button
+                  className="ctx-refresh"
+                  disabled={compacting || loading || running}
+                  title="压缩历史为摘要，释放上下文窗口"
+                  onClick={() => void onCompact()}
+                >
+                  {compacting ? "压缩中…" : "压缩"}
+                </button>
+              )}
+              <button className="ctx-refresh" onClick={() => void load()} disabled={loading || running || compacting}>
+                {loading ? "…" : "刷新"}
+              </button>
+            </span>
           </div>
           <div className="ctx-bar">
             <div
