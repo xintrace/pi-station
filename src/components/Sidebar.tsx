@@ -1,5 +1,5 @@
 /* eslint-disable jsx-a11y/prefer-tag-over-role, jsx-a11y/no-static-element-interactions -- 会话行/分组保留 div 以沿用既有布局样式 */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { SessionSummary } from "../types";
 import { searchSessions, type SessionSearchResult } from "../api";
 import {
@@ -179,7 +179,22 @@ export function Sidebar({
   }, [sessions]);
 
   const kw = query.trim().toLowerCase();
-  const activeSessions = sessions.filter((s) => !s.archived);
+  // 保持未归档会话的相对顺序稳定：避免多个会话同时运行、文件 mtime 交替刷新导致列表上下跳动。
+  // 已有会话沿用上次顺序；新出现的会话（新建草稿、刚落盘或取消归档）插在最前面。
+  const sessionOrderRef = useRef<string[]>([]);
+  const activeSessions = useMemo(() => {
+    const actives = sessions.filter((s) => !s.archived);
+    const prev = sessionOrderRef.current;
+    const prevSet = new Set(prev);
+    const byId = new Map(actives.map((s) => [s.id, s]));
+    const kept = prev
+      .map((id) => byId.get(id))
+      .filter((s): s is SessionSummary => Boolean(s));
+    const fresh = actives.filter((s) => !prevSet.has(s.id));
+    const next = [...fresh, ...kept];
+    sessionOrderRef.current = next.map((s) => s.id);
+    return next;
+  }, [sessions]);
   const archivedSessions = sessions.filter((s) => s.archived);
 
   const matches = (s: SessionSummary) =>

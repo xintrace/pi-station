@@ -1,5 +1,7 @@
 # Pi Station
 
+English | [简体中文](./README.zh-CN.md)
+
 [![npm version](https://img.shields.io/npm/v/pi-station.svg)](https://www.npmjs.com/package/pi-station)
 [![npm downloads](https://img.shields.io/npm/dm/pi-station.svg)](https://www.npmjs.com/package/pi-station)
 [![license](https://img.shields.io/npm/l/pi-station.svg)](https://github.com/xintrace/pi-station/blob/main/LICENSE)

@@ -31,6 +31,7 @@
     "dist",
     "server.mjs",
     "README.md",
+    "README.zh-CN.md",
     "LICENSE"
   ],
   "publishConfig": {
