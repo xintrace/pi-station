@@ -1,5 +1,9 @@
 # Pi Station
 
+[![npm version](https://img.shields.io/npm/v/pi-station.svg)](https://www.npmjs.com/package/pi-station)
+[![npm downloads](https://img.shields.io/npm/dm/pi-station.svg)](https://www.npmjs.com/package/pi-station)
+[![license](https://img.shields.io/npm/l/pi-station.svg)](https://github.com/xintrace/pi-station/blob/main/LICENSE)
+
 A lightweight, light-themed local web client for the [pi coding agent](https://github.com/badlogic/pi-mono). Pi Station reads session JSONL files directly from `~/.pi/agent/sessions` and talks to pi over `pi --mode rpc` to send prompts, steer or abort turns, switch models and thinking levels, and manage sessions and configuration — with zero UI framework dependencies beyond React.
 
 ## Screenshots
@@ -39,6 +43,8 @@ Manage stdio and HTTP MCP servers across user and project scopes — add, enable
 ## Quick Start
 
 Requires Node.js >= 20.11 and the `pi` CLI installed and available on `PATH`.
+
+Install from npm ([`pi-station`](https://www.npmjs.com/package/pi-station)):
 
 ```bash
 npx pi-station               # run without installing, opens http://127.0.0.1:30142
