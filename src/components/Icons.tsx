@@ -94,6 +94,54 @@ export function FileIcon(props: IconProps) {
   );
 }
 
+/** 代码类文件（ts/js/py/go 等）：尖括号加斜杠 */
+export function CodeFileIcon(props: IconProps) {
+  return (
+    <Base {...props}>
+      <path d="M5.4 5.2 3.2 8l2.2 2.8M10.6 5.2 12.8 8l-2.2 2.8M9.2 4.2 6.8 11.8" />
+    </Base>
+  );
+}
+
+/** 样式类文件（css/scss/less 等）：井号 */
+export function StyleFileIcon(props: IconProps) {
+  return (
+    <Base {...props}>
+      <path d="M6.6 3.2 5.4 12.8M10.6 3.2 9.4 12.8M3.2 6.2h9.6M3 9.8h9.6" />
+    </Base>
+  );
+}
+
+/** 配置结构类文件（json/yaml/toml 等）：花括号 */
+export function BracesFileIcon(props: IconProps) {
+  return (
+    <Base {...props}>
+      <path d="M6.2 3.4c-1 0-1.6.6-1.6 1.6v1.3c0 .9-.4 1.5-1.3 1.7.9.2 1.3.8 1.3 1.7V11c0 1 .6 1.6 1.6 1.6" />
+      <path d="M9.8 3.4c1 0 1.6.6 1.6 1.6v1.3c0 .9.4 1.5 1.3 1.7-.9.2-1.3.8-1.3 1.7V11c0 1-.6 1.6-1.6 1.6" />
+    </Base>
+  );
+}
+
+/** 文档类文件（md/txt/rst 等）：文本行 */
+export function TextFileIcon(props: IconProps) {
+  return (
+    <Base {...props}>
+      <path d="M3.4 4h9.2M3.4 8h9.2M3.4 12h5.8" />
+    </Base>
+  );
+}
+
+/** 图片类文件（png/jpg/svg 等）：风景画框 */
+export function ImageFileIcon(props: IconProps) {
+  return (
+    <Base {...props}>
+      <rect x="2.4" y="3.2" width="11.2" height="9.6" rx="1.4" />
+      <circle cx="5.9" cy="6.5" r=".9" />
+      <path d="M2.9 11.6 6.3 8.4l2.3 2 1.9-1.6 2.6 2.4" />
+    </Base>
+  );
+}
+
 export function PaperclipIcon(props: IconProps) {
   return (
     <Base {...props}>

@@ -667,7 +667,10 @@ export function App() {
     }
     if (rec.type === "message_end") {
       // 消息落盘后及时刷新持久化快照：用户消息接管乐观条目，助手/工具结果实时更新
-      const msg = rec.message as { role?: string } | undefined;
+      const msg = rec.message as { role?: string; stopReason?: string; errorMessage?: string } | undefined;
+      if (msg?.role === "assistant" && msg.stopReason === "error") {
+        notify(tr("模型调用出错：{error}", { error: String(msg.errorMessage ?? tr("未知错误")) }), "error");
+      }
       scheduleReload(msg?.role === "user" ? 0 : 40);
       return;
     }

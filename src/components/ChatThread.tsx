@@ -7,19 +7,24 @@ import {
   AlertIcon,
   ArrowDownIcon,
   BookmarkIcon,
+  BracesFileIcon,
   BulbIcon,
   ChatIcon,
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
+  CodeFileIcon,
   CopyIcon,
   DiffIcon,
   FileIcon,
   FolderIcon,
+  ImageFileIcon,
   GitBranchIcon,
   PencilIcon,
   SearchIcon,
+  StyleFileIcon,
   TerminalIcon,
+  TextFileIcon,
   WrenchIcon,
 } from "./Icons";
 import { useT } from "../i18n";
@@ -53,7 +58,8 @@ function UserMessage({
 }) {
   const tr = useT();
   const { refs, rest } = useMemo(() => splitFileRefs(text), [text]);
-  const restDisplay = rest.replace(/\[图片×(\d+)\]/g, (_m, n: string) => tr("[图片×{n}]", { n }));
+  // 图片已渲染为缩略图，气泡里不再显示 [图片×n] 标记
+  const restDisplay = rest.replace(/\[图片×\d+\]/g, "").trim();
   return (
     <div className={`user-row ${pending === "sending" ? "sending" : ""}`}>
       <div className="user-msg">
@@ -391,6 +397,7 @@ interface RoundStats {
   toolCalls: number;
   toolErrors: number;
   stopReason: string | null;
+  errorMessage: string | null;
   hasUsage: boolean;
 }
 
@@ -462,7 +469,7 @@ function collectRoundFileChanges(round: Message[], cwd: string | null): RoundFil
 function collectRoundStats(round: Message[]): RoundStats {
   const s: RoundStats = {
     input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0,
-    durationSec: null, model: null, toolCalls: 0, toolErrors: 0, stopReason: null, hasUsage: false,
+    durationSec: null, model: null, toolCalls: 0, toolErrors: 0, stopReason: null, errorMessage: null, hasUsage: false,
   };
   let startTs: number | null = null;
   let endTs: number | null = null;
@@ -485,6 +492,7 @@ function collectRoundStats(round: Message[]): RoundStats {
     }
     if (m.model) s.model = m.model.split("/").pop() ?? m.model;
     if (m.stopReason) s.stopReason = m.stopReason;
+    if (m.errorMessage) s.errorMessage = m.errorMessage;
     for (const part of m.parts) {
       if (part.kind !== "tool") continue;
       s.toolCalls += 1;
@@ -542,16 +550,61 @@ function buildRoundMeta(messages: Message[], cwd: string | null): Map<number, Ro
   return map;
 }
 
-function fmtTokenShort(n: number): string {
-  if (n < 1000) return String(n);
-  if (n < 1_000_000) return `${(n / 1000).toFixed(n >= 10_000 ? 1 : 1).replace(/\.0$/, "")}k`;
-  return `${(n / 1_000_000).toFixed(1)}M`;
-}
-
 function fmtDuration(sec: number): string {
   if (sec < 60) return `${Number(sec.toFixed(1))}s`;
   const m = Math.floor(sec / 60);
   return `${m}m${Math.round(sec % 60)}s`;
+}
+
+type EditedFileKind = "code" | "style" | "config" | "doc" | "image" | "other";
+
+const EDITED_FILE_EXT_KIND: Record<string, EditedFileKind> = {
+  // 代码
+  ts: "code", tsx: "code", js: "code", jsx: "code", mjs: "code", cjs: "code",
+  py: "code", go: "code", rs: "code", java: "code", kt: "code", swift: "code",
+  rb: "code", php: "code", c: "code", cc: "code", cpp: "code", h: "code", hpp: "code",
+  cs: "code", scala: "code", lua: "code", sh: "code", bash: "code", zsh: "code",
+  html: "code", htm: "code", vue: "code", svelte: "code", sql: "code", graphql: "code",
+  // 样式
+  css: "style", scss: "style", sass: "style", less: "style",
+  // 配置 / 数据
+  json: "config", jsonc: "config", yaml: "config", yml: "config", toml: "config",
+  ini: "config", conf: "config", xml: "config", env: "config",
+  // 文档
+  md: "doc", mdx: "doc", txt: "doc", rst: "doc",
+  // 图片
+  png: "image", jpg: "image", jpeg: "image", gif: "image", svg: "image",
+  webp: "image", bmp: "image", ico: "image", avif: "image",
+};
+
+/** 按扩展名/文件名归类文件类型，用于选择不同图标 */
+function editedFileKind(path: string): EditedFileKind {
+  const base = path.split(/[\\/]/).pop() ?? "";
+  const lower = base.toLowerCase();
+  if (lower.startsWith(".env")) return "config";
+  if (lower === "dockerfile" || lower === "makefile") return "code";
+  const dot = lower.lastIndexOf(".");
+  if (dot <= 0 || dot === lower.length - 1) return "other";
+  return EDITED_FILE_EXT_KIND[lower.slice(dot + 1)] ?? "other";
+}
+
+function EditedFileIcon({ path, size = 12 }: { path: string; size?: number }) {
+  const kind = editedFileKind(path);
+  const cls = `file-type-icon file-type-${kind}`;
+  switch (kind) {
+    case "code":
+      return <CodeFileIcon size={size} className={cls} />;
+    case "style":
+      return <StyleFileIcon size={size} className={cls} />;
+    case "config":
+      return <BracesFileIcon size={size} className={cls} />;
+    case "doc":
+      return <TextFileIcon size={size} className={cls} />;
+    case "image":
+      return <ImageFileIcon size={size} className={cls} />;
+    default:
+      return <FileIcon size={size} className={cls} />;
+  }
 }
 
 /** 本轮修改文件卡片：文件级 +N −M 汇总，支持单文件或整轮展开本轮 diff */
@@ -602,7 +655,7 @@ function EditedFilesSection({ files, onOpenFile }: { files: RoundFileChange[]; o
                   title={tr("点击查看 {path}（完整文件）", { path: f.path })}
                   onClick={() => onOpenFile?.(f.path)}
                 >
-                  <FileIcon size={12} />
+                  <EditedFileIcon path={f.path} />
                   <span className="edited-file-path">{f.path}</span>
                   <span className="edited-file-diff"><span className="add">+{f.added}</span> <span className="del">−{f.removed}</span></span>
                 </button>
@@ -643,12 +696,14 @@ function RoundFooter({
   const [labelErr, setLabelErr] = useState<string | null>(null);
 
   const s = meta.stats;
-  const cacheDenom = s.input + s.cacheRead + s.cacheWrite;
-  const cachePct = s.cacheRead > 0 && cacheDenom > 0 ? Math.round((s.cacheRead / cacheDenom) * 100) : null;
+  // 生成速度：本轮累计输出 tokens ÷ 本轮耗时（含工具执行时间）
+  const tps = s.hasUsage && s.output > 0 && s.durationSec !== null && s.durationSec > 0 ? s.output / s.durationSec : null;
+  const fmtTps = (n: number) => (n >= 100 ? n.toFixed(0) : n.toFixed(1));
   const labelTargetId = meta.labelEntryId;
   const currentPiLabel = (labelTargetId && labels?.[labelTargetId]) || "";
 
   const statTitle = [
+    tps === null ? "" : `${tr("生成速度")} ${fmtTps(tps)} tokens/s`,
     `${tr("输入")} ${s.input} · ${tr("输出")} ${s.output}`,
     `${tr("缓存读取")} ${s.cacheRead} · ${tr("缓存写入")} ${s.cacheWrite}`,
     `${tr("费用")} $${s.cost.toFixed(6)}`,
@@ -705,11 +760,8 @@ function RoundFooter({
           </button>
         )}
         <div className="round-stats" title={statTitle}>
-          {s.hasUsage && (
-            <span className="round-stat">↑ {fmtTokenShort(s.input)} ↓ {fmtTokenShort(s.output)}</span>
-          )}
-          {cachePct !== null && (
-            <span className="round-stat cache">{tr("缓存 {p}%", { p: cachePct })}</span>
+          {tps !== null && (
+            <span className="round-stat tps">{fmtTps(tps)} tokens/s</span>
           )}
           {s.cost > 0 && (
             <span className="round-stat">${s.cost < 0.01 ? s.cost.toFixed(4) : s.cost.toFixed(3)}</span>
@@ -725,6 +777,7 @@ function RoundFooter({
           {s.model && <span className="round-stat model">{s.model}</span>}
           {s.stopReason === "length" && <span className="round-flag warn">{tr("已截断")}</span>}
           {s.stopReason === "aborted" && <span className="round-flag warn">{tr("已中止")}</span>}
+          {s.stopReason === "error" && <span className="round-flag err">{tr("出错")}</span>}
         </div>
       </div>
       {labelErr && <div className="round-form-err">{labelErr}</div>}
@@ -1090,6 +1143,12 @@ export function ChatThread({
                     }
                     return <ToolRow key={part.id ?? partIndex} tool={part} />;
                   })}
+                  {m.errorMessage && (
+                    <div className="assistant-error" role="alert">
+                      <span className="assistant-error-label">{tr("模型调用出错")}</span>
+                      <span className="assistant-error-text">{m.errorMessage}</span>
+                    </div>
+                  )}
                 </div>
               );
             }
@@ -1147,7 +1206,7 @@ export function ChatThread({
               {meta && meta.files.length > 0 && !sessionRunning && (
                 <EditedFilesSection files={meta.files} onOpenFile={onOpenFile} />
               )}
-              {meta && (meta.files.length > 0 || meta.branchEntryId || meta.stats.hasUsage || meta.stats.toolCalls > 0) && (
+              {meta && (meta.files.length > 0 || meta.branchEntryId || meta.stats.hasUsage || meta.stats.toolCalls > 0 || meta.stats.errorMessage) && (
                 <RoundFooter
                   meta={meta}
                   sessionFile={sessionFile && !sessionFile.startsWith("local-draft:") ? sessionFile : null}

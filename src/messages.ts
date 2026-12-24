@@ -188,7 +188,9 @@ export function entriesToMessages(entries: RawEntry[]): Message[] {
         }
       }
 
-      if (parts.length > 0) {
+      const hasError = typeof msg.errorMessage === "string" && msg.errorMessage.length > 0;
+      // 出错的 assistant 消息通常 content 为空，仍需保留一条消息，便于界面展示错误原因
+      if (parts.length > 0 || hasError || msg.stopReason === "error") {
         out.push({
           kind: "assistant",
           key: `a:${entryKey}`,
@@ -197,6 +199,7 @@ export function entriesToMessages(entries: RawEntry[]): Message[] {
           ...(msg.usage ? { usage: msg.usage } : {}),
           ...(msg.model ? { model: msg.model } : {}),
           ...(msg.stopReason ? { stopReason: msg.stopReason } : {}),
+          ...(hasError ? { errorMessage: msg.errorMessage } : {}),
           parts,
         });
       }

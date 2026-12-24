@@ -149,6 +149,22 @@ button:focus-visible, textarea:focus-visible {
 .user-msg .msg-state .spinner { margin-right: 0; }
 
 .assistant { display: flex; flex-direction: column; gap: 8px; }
+.assistant-error {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 220px;
+  overflow: auto;
+  padding: 8px 10px;
+  border: 1px solid #f0b4b4;
+  border-radius: 8px;
+  background: #fff5f5;
+  color: #9b1c1c;
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.assistant-error-label { font-weight: 600; }
 .assistant p { margin: 0; }
 .assistant code { font: 12.5px var(--mono); background: #f0f0f2; border-radius: 4px; padding: 1px 4px; }
 
@@ -1650,6 +1666,12 @@ button:focus-visible, textarea:focus-visible {
 .edited-file:hover { background: #fff; border-color: var(--line); color: var(--text); }
 .edited-file svg { flex: none; color: var(--faint); }
 .edited-file:hover svg { color: var(--muted); }
+/* 按文件类型着色的图标（置后以覆盖上面的 hover 颜色） */
+.edited-file svg.file-type-code { color: #3b6fb6; }
+.edited-file svg.file-type-style { color: #9b59b6; }
+.edited-file svg.file-type-config { color: #b07a1a; }
+.edited-file svg.file-type-doc { color: #5b7a99; }
+.edited-file svg.file-type-image { color: #2f8f6b; }
 .edited-file-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .edited-files-sum { font: 11px var(--mono); font-weight: 500; }
 .edited-files-sum .add, .edited-file-diff .add { color: var(--green); }
@@ -1674,10 +1696,12 @@ button:focus-visible, textarea:focus-visible {
 .round-label-btn.on { color: var(--amber); background: #fffbeb; border-color: #f5deb3; }
 .round-stats { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font: 11px/1.5 var(--mono); color: var(--muted); font-variant-numeric: tabular-nums; }
 .round-stat.cache { color: #5b7a99; }
+.round-stat.tps { color: #5b7a99; }
 .round-stat.has-err { color: var(--red); }
 .round-stat.model { color: var(--faint); }
 .round-flag { padding: 0 6px; border-radius: 4px; font-size: 10.5px; }
 .round-flag.warn { background: #fff8e6; color: #8a5a00; border: 1px solid #f3d99b; }
+.round-flag.err { background: #fff1f1; color: #9b1c1c; border: 1px solid #f0b4b4; }
 .round-inline-form { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 4px 0 2px; }
 .round-inline-form input { width: 240px; max-width: 100%; padding: 4px 8px; font-size: 12px; border: 1px solid var(--line); border-radius: 6px; background: #fff; color: var(--text); outline: none; }
 .round-inline-form input:focus { border-color: var(--blue); }

@@ -730,6 +730,7 @@ function slimMessage(msg, file, entryId) {
     ...(msg.isError ? { isError: true } : {}),
     ...(msg.model ? { model: msg.model } : {}),
     ...(msg.stopReason ? { stopReason: msg.stopReason } : {}),
+    ...(typeof msg.errorMessage === "string" && msg.errorMessage ? { errorMessage: msg.errorMessage } : {}),
     ...(msg.usage ? {
       usage: {
         input: Number(msg.usage.input ?? 0),

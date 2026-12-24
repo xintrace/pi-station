@@ -69,6 +69,7 @@ export interface RawMessage {
   isError?: boolean;
   model?: string;
   stopReason?: string;
+  errorMessage?: string;
   usage?: RawUsage;
 }
 
@@ -122,6 +123,7 @@ export interface AssistantMessage {
   usage?: RawUsage;
   model?: string;
   stopReason?: string;
+  errorMessage?: string;
 }
 
 /** 会话里的分隔事件：上下文压缩、分支摘要、上下文编辑等 */
