@@ -38,6 +38,95 @@ function projectNameFromDir(dirName) {
   return "/" + raw.replace(/-/g, "/");
 }
 
+let modelWindowsCache = { mtimeMs: -1, map: new Map() };
+
+async function modelContextWindow(modelKey) {
+  if (!modelKey) return null;
+  const file = join(homedir(), ".pi", "agent", "models.json");
+  try {
+    const st = await stat(file);
+    if (st.mtimeMs !== modelWindowsCache.mtimeMs) {
+      const raw = JSON.parse(await readFile(file, "utf8"));
+      const map = new Map();
+      const providers = raw?.providers ?? {};
+      for (const [p, cfg] of Object.entries(providers)) {
+        for (const m of cfg?.models ?? []) {
+          if (m?.id && m?.contextWindow) {
+            map.set(`${p}/${m.id}`, m.contextWindow);
+            // 以 modelId 本身（可能带斜杠）也建一份索引，兼容 model 写成 provider/modelId 的情况
+            if (!map.has(m.id)) map.set(m.id, m.contextWindow);
+          }
+        }
+      }
+      modelWindowsCache = { mtimeMs: st.mtimeMs, map };
+    }
+    const found = modelWindowsCache.map.get(modelKey);
+    if (found) return found;
+    const bare = modelKey.split("/").pop();
+    return modelWindowsCache.map.get(bare) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function usageTokens(u) {
+  if (!u) return 0;
+  return u.totalTokens || ((u.input ?? 0) + (u.output ?? 0) + (u.cacheRead ?? 0) + (u.cacheWrite ?? 0));
+}
+
+function estimateMessageChars(m) {
+  const c = m?.content;
+  if (typeof c === "string") return c.length;
+  if (!Array.isArray(c)) return 0;
+  let n = 0;
+  for (const b of c) {
+    if (!b || typeof b !== "object") continue;
+    if (b.type === "text" && b.text) n += b.text.length;
+    else if (b.type === "thinking" && b.thinking) n += b.thinking.length;
+    else if (b.type === "image") n += 4800;
+    else if (b.type === "toolCall") n += (b.name ?? "").length + JSON.stringify(b.arguments ?? {}).length;
+  }
+  return n;
+}
+
+// 与服务端 get_session_stats 一致的口径：最后一条有效 assistant 的 usage + 其后消息的估算
+function computeContextTokens(chain) {
+  let lastUsageIdx = -1;
+  let lastUsageTokens = 0;
+  let lastInvalidatingIdx = -1;
+  chain.forEach((e, i) => {
+    if (e.type === "compaction" || e.type === "context_edit") {
+      lastInvalidatingIdx = i;
+      return;
+    }
+    if (e.type !== "message") return;
+    const m = e.message;
+    if (m?.role === "assistant" && m.stopReason !== "aborted" && m.stopReason !== "error") {
+      const t = usageTokens(m.usage);
+      if (t > 0) { lastUsageIdx = i; lastUsageTokens = t; }
+    }
+  });
+  if (lastUsageIdx === -1 || lastUsageIdx < lastInvalidatingIdx) {
+    // 没有可用 usage（全新会话或刚 compaction 完）
+    if (lastInvalidatingIdx >= 0) return null;
+    let sum = 0;
+    for (const e of chain) {
+      if (e.type === "message" && e.message && e.message.role !== "system") {
+        sum += Math.ceil(estimateMessageChars(e.message) / 4);
+      }
+    }
+    return sum;
+  }
+  let trailing = 0;
+  for (let i = lastUsageIdx + 1; i < chain.length; i += 1) {
+    const e = chain[i];
+    if (e.type === "message" && e.message && e.message.role !== "system") {
+      trailing += Math.ceil(estimateMessageChars(e.message) / 4);
+    }
+  }
+  return lastUsageTokens + trailing;
+}
+
 function shortTitle(cwd) {
   const parts = String(cwd).split("/").filter(Boolean);
   return parts.length ? parts.slice(-1)[0] : "/";
@@ -111,6 +200,7 @@ async function parseSessionFile(file) {
     thinkingLevel,
     messageCount,
     mtime: st.mtimeMs,
+    contextTokens: computeContextTokens(chain),
     entries: chain,
   };
   cache.set(key, { mtimeMs: st.mtimeMs, size: st.size, value });
@@ -137,6 +227,8 @@ async function listSessions() {
           model: s.model, thinkingLevel: s.thinkingLevel,
           messageCount: s.messageCount, mtime: s.mtime,
           running: liveSessions.has(s.file),
+          contextTokens: s.contextTokens,
+          contextWindow: await modelContextWindow(s.model),
         });
       } catch {}
     }
@@ -209,7 +301,13 @@ const server = createServer(async (req, res) => {
     const item = all.find((s) => s.id === id || s.file === id);
     if (!item) return json(res, 404, { error: "session not found" });
     const s = await parseSessionFile(item.file);
-    return json(res, 200, { ...item, thinkingLevel: s.thinkingLevel, entries: s.entries.map(slimEntry) });
+    return json(res, 200, {
+      ...item,
+      thinkingLevel: s.thinkingLevel,
+      contextTokens: s.contextTokens,
+      contextWindow: await modelContextWindow(s.model),
+      entries: s.entries.map(slimEntry),
+    });
   }
 
   if (path === "/api/events" && req.method === "GET") {
@@ -425,24 +523,11 @@ server.on("request", async (req, res) => {
       const body = await readJsonBody(req);
       const cwd = String(body.cwd ?? "");
       if (!cwd || !existsSync(cwd)) return json(res, 400, { error: "cwd required" });
+      // 不带 --session 的 pi RPC 启动时本身就是一个全新会话，直接复用它的初始 session，
+      // 不再额外发 new_session / get_state（省去等扩展初始化的 1~2 秒），立即把 key 交给前端。
       const key = `new:${cwd}:${Date.now()}`;
-      const host = startHost(cwd, key);
-      const created = await rpcSend(cwd, key, { id: "new-" + Date.now(), type: "new_session" });
-      if (created.success === false) return json(res, 502, { error: String(created.error ?? "new_session failed") });
-      if (created.data?.cancelled) {
-        closeHost(host);
-        return json(res, 200, { cancelled: true });
-      }
-      const st = await rpcSend(cwd, key, { id: "state-" + Date.now(), type: "get_state" });
-      const d = st.data ?? {};
-      return json(res, 200, {
-        key,
-        cwd,
-        cancelled: false,
-        model: d.model ? `${d.model.provider}/${d.model.id}` : "",
-        modelName: d.model?.name ?? "",
-        thinkingLevel: d.thinkingLevel ?? "",
-      });
+      startHost(cwd, key);
+      return json(res, 200, { key, cwd, cancelled: false });
     } catch (e) {
       return json(res, 502, { error: String(e) });
     }

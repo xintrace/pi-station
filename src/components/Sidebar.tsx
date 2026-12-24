@@ -1,4 +1,5 @@
 import type { SessionSummary } from "../types";
+import { PlusIcon } from "./Icons";
 
 interface SidebarProps {
   sessions: SessionSummary[];
@@ -6,7 +7,6 @@ interface SidebarProps {
   onSelect: (session: SessionSummary) => void;
   onNew: () => void;
   onNewIn: (cwd: string) => void;
-  creating?: boolean;
 }
 
 function projectOf(cwd: string | null): string {
@@ -21,7 +21,6 @@ export function Sidebar({
   onSelect,
   onNew,
   onNewIn,
-  creating = false,
 }: SidebarProps) {
   // 按 cwd 分组，项目名只是显示用
   const groups = new Map<string, SessionSummary[]>();
@@ -34,9 +33,9 @@ export function Sidebar({
 
   return (
     <aside className="sidebar" aria-label="会话列表">
-      <button className="new-btn" disabled={creating} onClick={onNew}>
-        <span className="plus">＋</span>
-        {creating ? "新建中…" : "新会话"}
+      <button className="new-btn" onClick={onNew}>
+        <span className="plus"><PlusIcon /></span>
+        新会话
       </button>
       <div className="list">
         {[...groups.entries()].map(([cwd, list]) => {

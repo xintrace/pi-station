@@ -9,6 +9,8 @@ export interface SessionSummary {
   messageCount: number;
   mtime: number;
   running?: boolean;
+  contextTokens?: number | null;
+  contextWindow?: number | null;
 }
 
 export interface RawEntry {

@@ -17,6 +17,7 @@ import {
 import { ChatThread } from "./components/ChatThread";
 import { Composer, type QueueItem } from "./components/Composer";
 import { ContextMeter } from "./components/ContextMeter";
+import { PanelLeftIcon, PanelRightIcon } from "./components/Icons";
 import { ContextPanel } from "./components/ContextPanel";
 import { ModelMenu } from "./components/ModelMenu";
 import { Sidebar } from "./components/Sidebar";
@@ -42,8 +43,18 @@ export function App() {
   const { sessions, error } = useSessions();
   const [activeId, setActiveId] = useState<string | null>(null);
   const [panelOpen, setPanelOpen] = useState(false);
+  const [sbOpen, setSbOpen] = useState(true);
+  const [sbWidth, setSbWidth] = useState<number>(() => {
+    try {
+      const n = Number(localStorage.getItem("pi-station:sb-width"));
+      return n >= 170 && n <= 440 ? n : 224;
+    } catch {
+      return 224;
+    }
+  });
   const [live, setLive] = useState<LiveTurn>(EMPTY_TURN);
   const [streaming, setStreaming] = useState(false);
+  const [pendingSend, setPendingSend] = useState(false);
   const [rpcError, setRpcError] = useState<string | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
   const [uiRequest, setUiRequest] = useState<RpcRecord | null>(null);
@@ -56,13 +67,17 @@ export function App() {
   const [renameValue, setRenameValue] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<SessionSummary[]>([]);
-  const [creating, setCreating] = useState(false);
   const pickedOnce = useRef(false);
   const activeRef = useRef<SessionSummary | null>(null);
   const draftsRef = useRef<SessionSummary[]>([]);
   const finalizingRef = useRef<Set<string>>(new Set());
   // 当前有 RPC host 在跑的草稿（收到过 agent_start 且未 settled）
   const runningFilesRef = useRef<Set<string>>(new Set());
+  // 本地草稿 id → 后台真实 host key（new:<cwd>:<ts>）与建会话 Promise
+  const hostKeyByDraftIdRef = useRef<Map<string, string>>(new Map());
+  const draftHostPromisesRef = useRef<Map<string, Promise<string>>>(new Map());
+  // 已经发送过消息的草稿（不再被当作可丢弃的空草稿清理）
+  const promptedDraftIdsRef = useRef<Set<string>>(new Set());
 
   draftsRef.current = drafts;
   const activeDraft = isDraftId(activeId)
@@ -96,21 +111,30 @@ export function App() {
     }
     const cur = activeRef.current;
     const matchedDraft = draftsRef.current.find(
-      (d) => rec._key === d.file || rec._sessionFile === d.file,
+      (d) =>
+        rec._key === d.file ||
+        (hostKeyByDraftIdRef.current.get(d.id) && rec._key === hostKeyByDraftIdRef.current.get(d.id)) ||
+        rec._sessionFile === d.file,
     );
     // 草稿会话无论是否激活，settled 后都要落盘切换
     if (matchedDraft) {
-      if (rec.type === "agent_start") runningFilesRef.current.add(matchedDraft.file);
+      const hostKey = hostKeyByDraftIdRef.current.get(matchedDraft.id) ?? matchedDraft.file;
+      if (rec.type === "agent_start") runningFilesRef.current.add(hostKey);
       if (rec.type === "agent_settled") {
-        runningFilesRef.current.delete(matchedDraft.file);
-        const draftKey = matchedDraft.file;
+        runningFilesRef.current.delete(hostKey);
         const draftCwd = matchedDraft.cwd ?? "";
-        setTimeout(() => void finalizeDraft(draftKey, draftCwd), 600);
+        setTimeout(() => void finalizeDraft(hostKey, draftCwd), 600);
       }
     }
     if (!cur) return;
-    // 事件可能来自真实 sessionFile，也可能来自新建会话的占位 key
-    if (rec._key && rec._key !== cur.file && rec._sessionFile !== cur.file) return;
+    // 事件可能来自真实 sessionFile，也可能来自新建会话的 host key
+    const curHostKey = hostKeyByDraftIdRef.current.get(cur.id);
+    if (
+      rec._key &&
+      rec._key !== cur.file &&
+      rec._sessionFile !== cur.file &&
+      (!curHostKey || rec._key !== curHostKey)
+    ) return;
     if (rec.type === "host_exit" || rec.type === "host_error") {
       setRpcError(String(rec.message ?? `退出 ${rec.code ?? ""}`));
       setStreaming(false);
@@ -152,11 +176,15 @@ export function App() {
 
   // 草稿会话第一条消息落盘后，把草稿换成真实会话
   async function finalizeDraft(key: string, cwd: string) {
-    if (!cwd || finalizingRef.current.has(key)) return;
+    const targetDraft = draftsRef.current.find(
+      (d) => d.file === key || hostKeyByDraftIdRef.current.get(d.id) === key,
+    );
+    if (!cwd || !targetDraft || finalizingRef.current.has(key)) return;
+    const draftId = targetDraft.id;
     finalizingRef.current.add(key);
     try {
       for (let i = 0; i < 12; i += 1) {
-        if (!draftsRef.current.some((d) => d.file === key)) return;
+        if (!draftsRef.current.some((d) => d.id === draftId)) return;
         const st = await rpcState(cwd, key).catch(() => null);
         if (st?.sessionFile) {
           const list = (await fetch("/api/sessions", { cache: "no-store" })
@@ -166,8 +194,17 @@ export function App() {
             (s) => s.file === st.sessionFile || (st.sessionId && s.id === st.sessionId),
           );
           if (real) {
-            setDrafts((prev) => prev.filter((d) => d.file !== key));
-            setActiveId((prev) => (prev === DRAFT_PREFIX + key ? real.id : prev));
+            setDrafts((prev) => prev.filter((d) => d.id !== draftId));
+            const wasActive = activeRef.current?.id === draftId;
+            setActiveId((prev) => (prev === draftId ? real.id : prev));
+            if (wasActive) {
+              if (st.model?.id) {
+                setStateModel(st.model.provider ? `${st.model.provider}/${st.model.id}` : st.model.id);
+              }
+              if (st.thinkingLevel) setThinkingLevel(String(st.thinkingLevel));
+            }
+            hostKeyByDraftIdRef.current.delete(draftId);
+            draftHostPromisesRef.current.delete(draftId);
             setReloadTick((v) => v + 1);
             return;
           }
@@ -183,6 +220,7 @@ export function App() {
   function resetLiveState() {
     setLive(EMPTY_TURN);
     setStreaming(false);
+    setPendingSend(false);
     setQueue([]);
     setUiRequest(null);
     setUiInput("");
@@ -206,6 +244,40 @@ export function App() {
       .catch(() => {});
   }
 
+  // ⌘B / Ctrl+B 收起或展开左侧栏
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === "b") {
+        e.preventDefault();
+        setSbOpen((v) => !v);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  function startSidebarResize(e: React.PointerEvent) {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = sbWidth;
+    let lastW = startW;
+    document.body.style.userSelect = "none";
+    document.body.style.cursor = "col-resize";
+    const onMove = (ev: PointerEvent) => {
+      lastW = Math.min(440, Math.max(170, Math.round(startW + ev.clientX - startX)));
+      setSbWidth(lastW);
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      document.body.style.userSelect = "";
+      document.body.style.cursor = "";
+      try { localStorage.setItem("pi-station:sb-width", String(lastW)); } catch {}
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  }
+
   function selectSession(s: SessionSummary) {
     pickedOnce.current = true;
     setActiveId(s.id);
@@ -213,40 +285,69 @@ export function App() {
     restoreLive(s);
   }
 
-  async function newSession(cwd?: string | null) {
+  function newSession(cwd?: string | null) {
     const target = cwd || current?.cwd || sessions[0]?.cwd || null;
-    if (!target || creating) return;
-    setCreating(true);
-    try {
-      // 清理已结束的旧草稿（无活跃 host 才关，正在跑的保留）
-      const stale = draftsRef.current.filter((d) => !runningFilesRef.current.has(d.file));
-      for (const d of stale) void rpcClose(d.file).catch(() => {});
-      if (stale.length > 0) {
-        setDrafts((prev) => prev.filter((d) => !stale.some((s) => s.file === d.file)));
-      }
-      const res = await rpcNewSession(target);
-      if (res.cancelled) return;
-      const summary: SessionSummary = {
-        id: DRAFT_PREFIX + res.key,
-        file: res.key,
-        cwd: res.cwd,
-        name: "新会话",
-        title: "新会话",
-        model: res.model ?? null,
-        messageCount: 0,
-        mtime: Date.now(),
-      };
-      pickedOnce.current = true;
-      setDrafts((prev) => [summary, ...prev]);
-      setActiveId(summary.id);
-      resetLiveState();
-      if (res.model) setStateModel(res.model);
-      if (res.thinkingLevel) setThinkingLevel(res.thinkingLevel);
-    } catch (e) {
-      setRpcError(String(e));
-    } finally {
-      setCreating(false);
+    if (!target) return;
+    // 先清理从未发送过消息的旧草稿，避免空 host 堆积
+    const stale = draftsRef.current.filter(
+      (d) => !promptedDraftIdsRef.current.has(d.id) && !runningFilesRef.current.has(d.file),
+    );
+    for (const d of stale) {
+      const hk = hostKeyByDraftIdRef.current.get(d.id);
+      if (hk && !hk.endsWith(".jsonl")) void rpcClose(hk).catch(() => {});
+      hostKeyByDraftIdRef.current.delete(d.id);
+      draftHostPromisesRef.current.delete(d.id);
     }
+    if (stale.length > 0) {
+      const staleIds = new Set(stale.map((d) => d.id));
+      setDrafts((prev) => prev.filter((d) => !staleIds.has(d.id)));
+    }
+
+    // 立即在前端切出新会话界面，不等后台进程；后台进程起来后回填 host key 与模型
+    const localId = `${DRAFT_PREFIX}local:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`;
+    const placeholderFile = `local-draft:${localId}`;
+    const inheritedModel = stateModel || current?.model || null;
+    const inheritedThinking = thinkingLevel || current?.thinkingLevel || "";
+    const summary: SessionSummary = {
+      id: localId,
+      file: placeholderFile,
+      cwd: target,
+      name: "新会话",
+      title: "新会话",
+      model: inheritedModel,
+      thinkingLevel: inheritedThinking,
+      messageCount: 0,
+      mtime: Date.now(),
+    };
+    pickedOnce.current = true;
+    setDrafts((prev) => [summary, ...prev]);
+    setActiveId(localId);
+    resetLiveState();
+    if (inheritedModel) setStateModel(inheritedModel);
+    if (inheritedThinking) setThinkingLevel(inheritedThinking);
+
+    const p = rpcNewSession(target)
+      .then((res) => {
+        if (res.cancelled) return "";
+        hostKeyByDraftIdRef.current.set(localId, res.key);
+        setDrafts((prev) => prev.map((d) => (d.id === localId ? { ...d, file: res.key } : d)));
+        // 后台预取一次状态（pi ready 后返回），把准确的默认模型/思考强度填上
+        void rpcState(res.cwd, res.key)
+          .then((st) => {
+            if (activeRef.current?.id !== localId) return;
+            if (st.model?.id) {
+              setStateModel(st.model.provider ? `${st.model.provider}/${st.model.id}` : st.model.id);
+            }
+            if (st.thinkingLevel) setThinkingLevel(String(st.thinkingLevel));
+          })
+          .catch(() => {});
+        return res.key;
+      })
+      .catch((e: unknown) => {
+        setRpcError(String(e));
+        return "";
+      });
+    draftHostPromisesRef.current.set(localId, p);
   }
 
   async function answerUi(answer: Record<string, unknown>) {
@@ -303,28 +404,51 @@ export function App() {
     const cur = activeRef.current;
     if (!cur?.cwd) return;
     setRpcError(null);
-    setLive({ sessionFile: cur.file, text: "", thinking: "", running: true });
+    // 立即清空输入框并进入等待/运行态，避免后台建 host 的几百毫秒里被重复点击
+    setInput("");
+    setPendingSend(true);
 
-    // 确保 RPC 进程指向当前会话文件，并取回状态
     try {
-      const st = await rpcState(cur.cwd, cur.file);
-      if (st.model?.id) setStateModel(st.model.provider ? `${st.model.provider}/${st.model.id}` : st.model.id);
+      // 草稿的 host key 还没回来时，先等后台建 host 的 Promise 完成
+      let targetFile = cur.file;
+      if (targetFile.startsWith("local-draft:")) {
+        const pendingKey = draftHostPromisesRef.current.get(cur.id);
+        const resolved = pendingKey ? await pendingKey : "";
+        if (!resolved || activeRef.current?.id !== cur.id) {
+          if (!resolved) {
+            setRpcError("新会话启动失败，请重试");
+            setInput(text);
+          }
+          setPendingSend(false);
+          return;
+        }
+        targetFile = resolved;
+      }
+
+      promptedDraftIdsRef.current.add(cur.id);
+      setLive({ sessionFile: targetFile, text: "", thinking: "", running: true });
+      const st = await rpcState(cur.cwd, targetFile);
+      if (st.model?.id) {
+        setStateModel(st.model.provider ? `${st.model.provider}/${st.model.id}` : st.model.id);
+      }
       if (st.thinkingLevel) setThinkingLevel(String(st.thinkingLevel));
-      const res = await rpcCommand(cur.cwd, cur.file, {
+      const res = await rpcCommand(cur.cwd, targetFile, {
         id: "prompt-" + Date.now(),
         type: "prompt",
         message: text,
         ...(streaming ? { streamingBehavior: "steer" } : {}),
       });
+      setPendingSend(false);
       if (res.success === false) {
         setRpcError(String(res.error ?? "提示被拒绝"));
-        return;
+        setInput((prev) => (prev.trim() ? prev : text));
       }
-      setInput("");
     } catch (e) {
       setRpcError(String(e));
       setLive(EMPTY_TURN);
       setStreaming(false);
+      setPendingSend(false);
+      setInput((prev) => (prev.trim() ? prev : text));
     }
   }
 
@@ -334,6 +458,7 @@ export function App() {
     try {
       await rpcAbort(cur.cwd, cur.file);
       setStreaming(false);
+      setPendingSend(false);
       setQueue([]);
     } catch (e) {
       setRpcError(String(e));
@@ -397,21 +522,46 @@ export function App() {
   const messages = liveMessage ? [...persisted, liveMessage] : persisted;
   const sidebarSessions = [...drafts, ...sessions];
   const onDraft = Boolean(current && isDraftId(current.id));
+  const draftPending = Boolean(current && current.file.startsWith("local-draft:"));
 
   return (
     <div className="app">
-      <Sidebar
-        sessions={sidebarSessions}
-        activeId={current?.id ?? null}
-        onSelect={selectSession}
-        onNew={() => void newSession()}
-        onNewIn={(cwd) => void newSession(cwd)}
-        creating={creating}
-      />
+      {sbOpen && (
+        <div className="sidebar-slot" style={{ width: sbWidth }}>
+          <Sidebar
+            sessions={sidebarSessions}
+            activeId={current?.id ?? null}
+            onSelect={selectSession}
+            onNew={() => newSession()}
+            onNewIn={(cwd) => newSession(cwd)}
+          />
+          <div
+            className="sb-resizer"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="调整侧边栏宽度"
+            onPointerDown={startSidebarResize}
+            onDoubleClick={() => {
+              setSbWidth(224);
+              try { localStorage.setItem("pi-station:sb-width", "224"); } catch {}
+            }}
+            title="拖拽调整宽度，双击复位"
+          />
+        </div>
+      )}
 
       <main className="main">
         <header className="head">
           <div className="head-inner">
+            <button
+              className={`icon-btn ${sbOpen ? "on" : ""}`}
+              onClick={() => setSbOpen((v) => !v)}
+              aria-label={sbOpen ? "收起侧边栏" : "展开侧边栏"}
+              aria-expanded={sbOpen}
+              title={`${sbOpen ? "收起" : "展开"}侧边栏 (⌘B)`}
+            >
+              <PanelLeftIcon />
+            </button>
             {renaming ? (
               <input
                 className="rename-input"
@@ -434,7 +584,7 @@ export function App() {
               </span>
             )}
             <span className="spacer" />
-            {streaming && <span className="branch">运行中…</span>}
+            {(streaming || pendingSend) && <span className="branch">运行中…</span>}
             {current && !onDraft && (
               <button className="link" onClick={startRename} title="重命名会话">重命名</button>
             )}
@@ -442,11 +592,13 @@ export function App() {
               <button className="link" onClick={() => void exportHtml()} title="导出 HTML">导出</button>
             )}
             <button
-              className={`link ${panelOpen ? "on" : ""}`}
+              className={`icon-btn ${panelOpen ? "on" : ""}`}
+              aria-label="文件面板"
+              title={panelOpen ? "关闭文件面板" : "打开文件面板"}
               aria-expanded={panelOpen}
               onClick={() => setPanelOpen((v) => !v)}
             >
-              文件
+              <PanelRightIcon />
             </button>
           </div>
         </header>
@@ -477,21 +629,25 @@ export function App() {
           onAbort={abort}
           onClearQueue={clearQueue}
           disabled={!current}
-          running={streaming}
+          running={streaming || pendingSend}
           queue={queue}
-          commandsSource={current?.cwd ? { cwd: current.cwd, sessionFile: current.file } : null}
+          commandsSource={current?.cwd && !draftPending ? { cwd: current.cwd, sessionFile: current.file } : null}
           meta={
-            current?.cwd ? (
+            current?.cwd && !draftPending ? (
               <ContextMeter
+                key={current.file}
                 cwd={current.cwd}
                 sessionFile={current.file}
+                modelLabel={stateModel || current.model || ""}
+                initialTokens={current.contextTokens ?? null}
+                initialWindow={current.contextWindow ?? null}
                 refreshKey={reloadTick}
                 running={streaming}
               />
             ) : null
           }
           controls={
-            current?.cwd ? (
+            current?.cwd && !draftPending ? (
               <>
                 <ModelMenu
                   key={current.file}

@@ -245,6 +245,7 @@ export interface ModelInfo {
   name?: string;
   provider: string;
   reasoning?: boolean;
+  contextWindow?: number;
 }
 
 export async function rpcAvailableModels(cwd: string, sessionFile: string): Promise<ModelInfo[]> {

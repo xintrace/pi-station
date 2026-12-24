@@ -1,12 +1,33 @@
-import { useEffect, useRef, useState } from "react";
-import { rpcSessionStats, type SessionStats } from "../api";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { rpcLive, rpcSessionStats, type ModelInfo, type SessionStats } from "../api";
 
 interface ContextMeterProps {
   cwd: string;
   sessionFile: string;
+  /** 模型标识（provider/modelId），用于兜底查 contextWindow */
+  modelLabel?: string;
+  /** 服务端从 session JSONL 解析出的当前上下文 tokens（无需启动 RPC 进程） */
+  initialTokens?: number | null;
+  /** 服务端解析出的 contextWindow */
+  initialWindow?: number | null;
   /** 外部触发刷新（如 agent_settled 后 reloadTick 变化） */
   refreshKey?: number;
   running?: boolean;
+}
+
+const MODELS_CACHE_KEY = "pi-station:models";
+
+function lookupWindowFromCache(label?: string): number | undefined {
+  if (!label) return undefined;
+  try {
+    const raw = localStorage.getItem(MODELS_CACHE_KEY);
+    if (!raw) return undefined;
+    const list = JSON.parse(raw) as ModelInfo[];
+    const hit = list.find((m) => label === `${m.provider}/${m.id}` || label === m.id);
+    return hit?.contextWindow;
+  } catch {
+    return undefined;
+  }
 }
 
 function fmtTokens(n: number | null | undefined): string {
@@ -16,13 +37,20 @@ function fmtTokens(n: number | null | undefined): string {
   return String(n);
 }
 
-export function ContextMeter({ cwd, sessionFile, refreshKey = 0, running = false }: ContextMeterProps) {
+export function ContextMeter({
+  cwd,
+  sessionFile,
+  modelLabel = "",
+  initialTokens = null,
+  initialWindow = null,
+  refreshKey = 0,
+  running = false,
+}: ContextMeterProps) {
   const [open, setOpen] = useState(false);
   const [stats, setStats] = useState<SessionStats | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
-  const dirtyRef = useRef(true);
 
   async function load() {
     setLoading(true);
@@ -30,7 +58,6 @@ export function ContextMeter({ cwd, sessionFile, refreshKey = 0, running = false
       const data = await rpcSessionStats(cwd, sessionFile);
       setStats(data);
       setError(null);
-      dirtyRef.current = false;
     } catch (e: unknown) {
       setError(String(e));
     } finally {
@@ -38,24 +65,44 @@ export function ContextMeter({ cwd, sessionFile, refreshKey = 0, running = false
     }
   }
 
-  // 切换会话时清空旧数据
+  // 切换会话时清掉上个会话的 RPC 统计（随后自动回退到本地解析的 initialTokens）
   useEffect(() => {
     setStats(null);
     setError(null);
-    dirtyRef.current = true;
   }, [cwd, sessionFile]);
 
-  // 轮次结束后，如果卡片开着就顺手刷新
+  // 卡片打开时，轮次结束后顺手刷新精确值
   useEffect(() => {
-    if (!open || dirtyRef.current) return;
-    dirtyRef.current = true;
+    if (!open || refreshKey === 0) return;
     void load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [refreshKey]);
 
+  // 首次挂载 / 切会话时：若已有 RPC host 则静默取一次精确值覆盖本地估算；没有 host 就只靠本地值，不额外起进程
+  useEffect(() => {
+    let alive = true;
+    const timer = setTimeout(() => {
+      rpcLive(sessionFile)
+        .then((lv) => {
+          if (!alive || !lv.host) return;
+          return rpcSessionStats(cwd, sessionFile);
+        })
+        .then((data) => {
+          if (alive && data) setStats(data);
+        })
+        .catch(() => {
+          // 本地估算值仍然可用，忽略预热失败
+        });
+    }, 200);
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [cwd, sessionFile]);
+
   useEffect(() => {
     if (!open) return;
-    if (dirtyRef.current) void load();
+    void load();
     const onDoc = (e: MouseEvent) => {
       if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false);
     };
@@ -71,8 +118,17 @@ export function ContextMeter({ cwd, sessionFile, refreshKey = 0, running = false
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
+  // 本地解析（来自 JSONL）+ RPC 精确值：哪个新用哪个
   const cu = stats?.contextUsage;
-  const percent = cu?.percent != null ? Math.round(cu.percent) : null;
+  const contextWindow = useMemo(
+    () => cu?.contextWindow ?? initialWindow ?? lookupWindowFromCache(modelLabel) ?? null,
+    [cu?.contextWindow, initialWindow, modelLabel],
+  );
+  const tokens = cu?.tokens !== undefined ? cu.tokens : initialTokens;
+  const percent =
+    tokens != null && contextWindow
+      ? Math.round((tokens / contextWindow) * 100)
+      : null;
   const label = percent != null ? `上下文 ${percent}%` : "上下文";
 
   return (
@@ -100,9 +156,11 @@ export function ContextMeter({ cwd, sessionFile, refreshKey = 0, running = false
             />
           </div>
           <div className="ctx-nums">
-            {cu && cu.tokens != null
-              ? `${fmtTokens(cu.tokens)} / ${fmtTokens(cu.contextWindow)}（${percent ?? "—"}%）`
-              : `上限 ${fmtTokens(cu?.contextWindow)}`}
+            {tokens != null && contextWindow
+              ? `${fmtTokens(tokens)} / ${fmtTokens(contextWindow)}（${percent ?? "—"}%）`
+              : contextWindow
+                ? `上限 ${fmtTokens(contextWindow)}`
+                : "暂不可用"}
           </div>
           {stats && (
             <div className="ctx-grid">
