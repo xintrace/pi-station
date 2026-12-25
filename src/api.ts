@@ -1178,3 +1178,29 @@ export async function saveOnboarding(patch: { completed?: boolean; skipped?: boo
     body: JSON.stringify(patch),
   });
 }
+
+export interface McpTestResult {
+  ok: boolean;
+  state: string;
+  tools: string[];
+  toolCount: number;
+  resources?: boolean;
+  error: string | null;
+  latencyMs: number;
+  fingerprint?: string;
+  testedAt?: number;
+}
+
+/** 不保存文件直接试连一个 MCP 服务器配置（服务端起独立子进程复用 pi 的连接运行时） */
+export async function testMcpServer(config: Record<string, unknown>, cwd?: string | null): Promise<McpTestResult> {
+  const res = await fetch("/api/mcp/test", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ config, cwd: cwd || undefined }),
+  });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({})) as { error?: string };
+    throw new Error(data.error || `HTTP ${res.status}`);
+  }
+  return (await res.json()) as McpTestResult;
+}

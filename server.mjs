@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { createServer } from "node:http";
-import { readFile, readdir, stat, writeFile, mkdir, rename, unlink, open, rm } from "node:fs/promises";
+import { readFile, readdir, stat, writeFile, mkdir, unlink, open, rm } from "node:fs/promises";
 import { existsSync, readFileSync, watch } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve, extname, dirname, basename, isAbsolute, sep, relative } from "node:path";
@@ -8,7 +8,9 @@ import { execFile, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { attachTerminal } from "./server/terminal.mjs";
-import { isWithin, normalizeCwd, realpathSafe, writeTextAtomic } from "./server/paths.mjs";
+import { isWithin, normalizeCwd, realpathSafe, writeTextAtomic, writeTextAtomicUnlocked, withFileLock } from "./server/paths.mjs";
+import { testMcpServerConfig } from "./server/mcp-test.mjs";
+import { parseKeybindingsInterrupt } from "./server/keybindings.mjs";
 import { runGit } from "./server/git.mjs";
 import { getVersions } from "./server/versions.mjs";
 import { listProjectFiles, rankProjectFiles } from "./server/project-files.mjs";
@@ -728,6 +730,11 @@ const server = createServer(async (req, res) => {
 
   if (path === "/api/health") return json(res, 200, { ok: true, sessionsRoot: SESSIONS_ROOT });
 
+  if (path === "/api/keybindings" && req.method === "GET") {
+    const raw = await readFile(join(AGENT_DIR, "keybindings.json"), "utf8").catch(() => "");
+    return json(res, 200, { interrupt: parseKeybindingsInterrupt(raw) });
+  }
+
   if (path === "/api/versions" && req.method === "GET") {
     const payload = await getVersions(import.meta.dirname, AGENT_DIR, {
       force: url.searchParams.get("force") === "1",
@@ -1263,43 +1270,73 @@ async function backupInfo(file) {
 }
 
 // 用户打开设置时，如果当前项目有运行中的 pi host，优先用它的 get_available_models 校准候选；
-// 超时或失败则退回 models.json / 模型缓存（离线兜底）
+// 超时或失败则退回 models.json / 模型缓存（离线兜底）。
+// 校准结果按 host 短时缓存，避免每次打开设置都发起一次 RPC 并等满超时；
+// host 正在输出时跳过校准，避免把设置页的等待叠到正在运行的会话后面。
+const MODEL_CALIBRATION_TTL_MS = 60_000;
+const MODEL_CALIBRATION_FAIL_TTL_MS = 10_000;
+const MODEL_CALIBRATION_TIMEOUT_MS = 600;
+const modelCalibrationCache = new Map(); // host key -> { at, ok, raw }
+
+function filterEnabledRpcModels(list) {
+  const seen = new Set();
+  const mapped = [];
+  for (const m of list) {
+    if (!m || typeof m.id !== "string" || !m.id) continue;
+    const provider = typeof m.provider === "string" ? m.provider : "";
+    if (!provider) continue;
+    if (typeof m.type === "string" && m.type !== "chat") continue;
+    if (isModelDisabled(provider, m.id)) continue;
+    const key = `${provider}\u0000${m.id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    mapped.push({
+      provider,
+      id: m.id,
+      name: typeof m.name === "string" && m.name ? m.name : m.id,
+    });
+  }
+  mapped.sort((a, b) => a.provider.localeCompare(b.provider) || a.id.localeCompare(b.id));
+  return mapped;
+}
+
 async function calibratedModelOptions(cwd, fallback) {
   if (!cwd) return { models: fallback, modelsSource: "files" };
   const host = [...new Set(rpcHosts.values())].find(
     (h) => !h.ephemeral && !h.sideChat && h.cwd === cwd && h.child && !h.child.killed,
   );
   if (!host) return { models: fallback, modelsSource: "files" };
+  const cacheKey = `${host.key}\u0000${host.child?.pid ?? ""}`;
+  const cached = modelCalibrationCache.get(cacheKey);
+  if (cached) {
+    const ttl = cached.ok ? MODEL_CALIBRATION_TTL_MS : MODEL_CALIBRATION_FAIL_TTL_MS;
+    if (Date.now() - cached.at < ttl) {
+      if (cached.ok) {
+        const models = filterEnabledRpcModels(cached.raw);
+        if (models.length > 0) return { models, modelsSource: "rpc" };
+      }
+      return { models: fallback, modelsSource: "files" };
+    }
+  }
+  // host 正在跑任务时 RPC 往往要排队，直接退回文件/缓存，不让设置页干等
+  if (host.running) return { models: fallback, modelsSource: "files" };
   try {
     const rec = await Promise.race([
       rpcSend(cwd, host.sessionFile ?? host.key, {
         id: `models-${Date.now()}`, type: "get_available_models",
       }),
-      new Promise((_, reject) => setTimeout(() => reject(new Error("timeout")), 1200)),
+      new Promise((_, reject) => setTimeout(() => reject(new Error("timeout")), MODEL_CALIBRATION_TIMEOUT_MS)),
     ]);
-    const list = Array.isArray(rec?.data?.models) ? rec.data.models : [];
-    const seen = new Set();
-    const mapped = [];
-    for (const m of list) {
-      if (!m || typeof m.id !== "string" || !m.id) continue;
-      const provider = typeof m.provider === "string" ? m.provider : "";
-      if (!provider) continue;
-      if (typeof m.type === "string" && m.type !== "chat") continue;
-      if (isModelDisabled(provider, m.id)) continue;
-      const key = `${provider}\u0000${m.id}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      mapped.push({
-        provider,
-        id: m.id,
-        name: typeof m.name === "string" && m.name ? m.name : m.id,
-      });
+    const raw = Array.isArray(rec?.data?.models) ? rec.data.models : [];
+    const models = filterEnabledRpcModels(raw);
+    if (models.length > 0) {
+      modelCalibrationCache.set(cacheKey, { at: Date.now(), ok: true, raw });
+      return { models, modelsSource: "rpc" };
     }
-    if (mapped.length > 0) {
-      mapped.sort((a, b) => a.provider.localeCompare(b.provider) || a.id.localeCompare(b.id));
-      return { models: mapped, modelsSource: "rpc" };
-    }
-  } catch {}
+    modelCalibrationCache.set(cacheKey, { at: Date.now(), ok: false, raw: [] });
+  } catch {
+    modelCalibrationCache.set(cacheKey, { at: Date.now(), ok: false, raw: [] });
+  }
   return { models: fallback, modelsSource: "files" };
 }
 
@@ -1404,27 +1441,13 @@ function validateSettingsObject(settings, scope) {
   return null;
 }
 
-async function writeConfigFile(file, settings) {
-  await mkdir(dirname(file), { recursive: true });
-  let prevRaw = null;
-  try {
-    prevRaw = await readFile(file, "utf8");
-  } catch {}
-  if (prevRaw !== null) {
-    // 覆盖前保留最近一次内容；与 pi 自身生成的 .bak-* 并存，不覆盖它们
-    await writeFile(`${file}.bak`, prevRaw, "utf8").catch(() => {});
-  }
-  const tmp = join(dirname(file), `.${basename(file)}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
-  const text = JSON.stringify(settings, null, 2) + "\n";
-  try {
-    await writeFile(tmp, text, "utf8");
-    await rename(tmp, file);
-  } catch (e) {
-    try { await unlink(tmp); } catch {}
-    throw e;
-  }
-  const st = await stat(file);
-  return { mtime: st.mtimeMs };
+// 覆盖前保留最近一次 .bak；权限固定 0o600，写文本与临时文件 rename 均由 paths.mjs 保证
+async function writeConfigFileUnlocked(file, settings) {
+  return writeTextAtomicUnlocked(file, JSON.stringify(settings, null, 2) + "\n");
+}
+
+function writeConfigFile(file, settings) {
+  return withFileLock(file, () => writeConfigFileUnlocked(file, settings));
 }
 
 // ===== 资源管理（模型 / 子代理 / MCP / 技能 / 插件） =====
@@ -1771,13 +1794,10 @@ async function collectPackageExtensions(pkg, scope, out) {
   );
 }
 
-// 已知扩展提供的工具，用于子代理面板提示或一键加入 tools 白名单
-function subagentExtensionTools(item) {
-  const pkg = String(item?.package ?? "").toLowerCase();
-  const name = String(item?.name ?? "").toLowerCase();
-  if (pkg === "billion-context" || name.includes("billion-context")) {
-    return ["compress", "decompress", "search_context", "acp_status"];
-  }
+// pi 扩展的工具只在子代理运行时加载并注册后才知道，静态扫描无法可靠获知。
+// 之前硬编码 billion-context 的压缩工具，实际在 foreground child 中并未注册，
+// 导致 tools 白名单校验失败；这里不再臆测扩展工具，统一以运行时的工具注册表为准。
+function subagentExtensionTools(_item) {
   return [];
 }
 
@@ -2293,16 +2313,20 @@ async function handleRequest(req, res, url, path) {
       if (invalid) return json(res, 400, { error: invalid });
 
       const file = scope === "project" ? projectSettingsPath(cwd) : userSettingsPath();
-      if (Object.prototype.hasOwnProperty.call(body, "baseMtime")) {
-        const cur = await stat(file).catch(() => null);
-        const base = body.baseMtime;
-        if (base === null || base === undefined) {
-          if (cur) return json(res, 409, { error: "配置文件已被外部创建，请先重新加载再保存", conflict: true });
-        } else if (!cur || Math.abs(cur.mtimeMs - Number(base)) > 1) {
-          return json(res, 409, { error: "配置文件已被外部修改，请先重新加载再保存", conflict: true });
+      const outcome = await withFileLock(file, async () => {
+        if (Object.prototype.hasOwnProperty.call(body, "baseMtime")) {
+          const cur = await stat(file).catch(() => null);
+          const base = body.baseMtime;
+          if (base === null || base === undefined) {
+            if (cur) return { conflict: "配置文件已被外部创建，请先重新加载再保存" };
+          } else if (!cur || Math.abs(cur.mtimeMs - Number(base)) > 1) {
+            return { conflict: "配置文件已被外部修改，请先重新加载再保存" };
+          }
         }
-      }
-      const saved = await writeConfigFile(file, settings);
+        return { saved: await writeConfigFileUnlocked(file, settings) };
+      });
+      if (outcome.conflict) return json(res, 409, { error: outcome.conflict, conflict: true });
+      const saved = outcome.saved;
       return json(res, 200, {
         ok: true, scope,
         file: {
@@ -2734,10 +2758,35 @@ async function handleRequest(req, res, url, path) {
         }
       }
       const file = join(AGENT_DIR, "models.json");
-      const conflict = await checkBaseMtime(file, body);
-      if (conflict) return json(res, 409, { error: conflict, conflict: true });
-      const saved = await writeTextAtomic(file, JSON.stringify(parsed, null, 2) + "\n");
-      return json(res, 200, { ok: true, path: file, mtime: saved.mtime });
+      const outcome = await withFileLock(file, async () => {
+        const conflict = await checkBaseMtime(file, body);
+        if (conflict) return { conflict };
+        return { saved: await writeTextAtomicUnlocked(file, JSON.stringify(parsed, null, 2) + "\n") };
+      });
+      if (outcome.conflict) return json(res, 409, { error: outcome.conflict, conflict: true });
+      return json(res, 200, { ok: true, path: file, mtime: outcome.saved.mtime });
+    } catch (e) {
+      return json(res, 500, { error: String(e?.message ?? e) });
+    }
+  }
+
+  // 不写入文件、直接试连一次 MCP 服务器（独立子进程复用 pi 的连接运行时，支持 OAuth 凭据复用）
+  if (path === "/api/mcp/test" && req.method === "POST") {
+    try {
+      const body = await readJsonBody(req, 256 * 1024);
+      if (!isPlainObject(body.config)) return json(res, 400, { error: "config 必须是服务器配置对象" });
+      let cwd = typeof body.cwd === "string" && body.cwd.trim() ? body.cwd : process.cwd();
+      try { cwd = await normalizeCwd(cwd); } catch { return json(res, 400, { error: "cwd 目录不存在" }); }
+      const timeoutMs = Math.min(30000, Math.max(3000, Number(body.timeoutMs) || 15000));
+      const result = await testMcpServerConfig({
+        name: String(body.name ?? "test").slice(0, 80),
+        config: body.config,
+        cwd,
+        agentDir: AGENT_DIR,
+        piBin: PI_BIN,
+        timeoutMs,
+      });
+      return json(res, 200, result);
     } catch (e) {
       return json(res, 500, { error: String(e?.message ?? e) });
     }
@@ -2785,10 +2834,13 @@ async function handleRequest(req, res, url, path) {
         }
       }
       const file = scope === "project" ? join(cwd, ".pi", "mcp.json") : join(AGENT_DIR, "mcp.json");
-      const conflict = await checkBaseMtime(file, body);
-      if (conflict) return json(res, 409, { error: conflict, conflict: true });
-      const saved = await writeTextAtomic(file, JSON.stringify(parsed, null, 2) + "\n");
-      return json(res, 200, { ok: true, scope, path: file, mtime: saved.mtime });
+      const outcome = await withFileLock(file, async () => {
+        const conflict = await checkBaseMtime(file, body);
+        if (conflict) return { conflict };
+        return { saved: await writeTextAtomicUnlocked(file, JSON.stringify(parsed, null, 2) + "\n") };
+      });
+      if (outcome.conflict) return json(res, 409, { error: outcome.conflict, conflict: true });
+      return json(res, 200, { ok: true, scope, path: file, mtime: outcome.saved.mtime });
     } catch (e) {
       return json(res, 500, { error: String(e?.message ?? e) });
     }
@@ -2835,10 +2887,14 @@ async function handleRequest(req, res, url, path) {
       }
       const full = join(dir, file);
       if (!isWithin(dir, full)) return json(res, 400, { error: "非法的 agent 路径" });
-      const conflict = await checkBaseMtime(full, body);
-      if (conflict) return json(res, 409, { error: conflict, conflict: true });
-      const saved = await writeTextAtomic(full, content.endsWith("\n") ? content : `${content}\n`);
-      return json(res, 200, { ok: true, scope, path: full, file, mtime: saved.mtime });
+      const text = content.endsWith("\n") ? content : `${content}\n`;
+      const outcome = await withFileLock(full, async () => {
+        const conflict = await checkBaseMtime(full, body);
+        if (conflict) return { conflict };
+        return { saved: await writeTextAtomicUnlocked(full, text) };
+      });
+      if (outcome.conflict) return json(res, 409, { error: outcome.conflict, conflict: true });
+      return json(res, 200, { ok: true, scope, path: full, file, mtime: outcome.saved.mtime });
     } catch (e) {
       return json(res, 500, { error: String(e?.message ?? e) });
     }
@@ -2883,10 +2939,14 @@ async function handleRequest(req, res, url, path) {
         return json(res, 400, { error: "frontmatter 缺少 description 字段" });
       }
       const file = join(dir, "SKILL.md");
-      const conflict = await checkBaseMtime(file, body);
-      if (conflict) return json(res, 409, { error: conflict, conflict: true });
-      const saved = await writeTextAtomic(file, content.endsWith("\n") ? content : `${content}\n`);
-      return json(res, 200, { ok: true, scope, path: file, name, mtime: saved.mtime });
+      const text = content.endsWith("\n") ? content : `${content}\n`;
+      const outcome = await withFileLock(file, async () => {
+        const conflict = await checkBaseMtime(file, body);
+        if (conflict) return { conflict };
+        return { saved: await writeTextAtomicUnlocked(file, text) };
+      });
+      if (outcome.conflict) return json(res, 409, { error: outcome.conflict, conflict: true });
+      return json(res, 200, { ok: true, scope, path: file, name, mtime: outcome.saved.mtime });
     } catch (e) {
       return json(res, 500, { error: String(e?.message ?? e) });
     }
@@ -2908,10 +2968,13 @@ async function handleRequest(req, res, url, path) {
       if (Buffer.byteLength(content, "utf8") > 512 * 1024) {
         return json(res, 400, { error: "内容超过 512KB 上限" });
       }
-      const conflict = await checkBaseMtime(full, body);
-      if (conflict) return json(res, 409, { error: conflict, conflict: true });
-      const saved = await writeTextAtomic(full, content);
-      return json(res, 200, { ok: true, path: full, mtime: saved.mtime });
+      const outcome = await withFileLock(full, async () => {
+        const conflict = await checkBaseMtime(full, body);
+        if (conflict) return { conflict };
+        return { saved: await writeTextAtomicUnlocked(full, content) };
+      });
+      if (outcome.conflict) return json(res, 409, { error: outcome.conflict, conflict: true });
+      return json(res, 200, { ok: true, path: full, mtime: outcome.saved.mtime });
     } catch (e) {
       return json(res, 500, { error: String(e?.message ?? e) });
     }

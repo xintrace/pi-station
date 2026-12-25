@@ -30,8 +30,20 @@ import {
 import { ManagePanels, type ManageTabKey } from "./ManagePanels";
 import { askConfirm } from "./ConfirmHost";
 import { SettingSelect, type SettingOption } from "./SettingSelect";
-import { useLang, useT, setLang, translate, getLang, translateServerError } from "../i18n";
-import type { StationPrefsPatch } from "../stationPrefs";
+import { useT, useLangPreference, setLangPreference, translate, getLang, translateServerError } from "../i18n";
+import {
+  CHAT_WIDTH_DEFAULT,
+  CHAT_WIDTH_MAX,
+  CHAT_WIDTH_MIN,
+  FONT_SIZE_DEFAULT,
+  FONT_SIZE_MAX,
+  FONT_SIZE_MIN,
+  clampChatWidth,
+  clampFontSize,
+  readThemePreference,
+  type StationPrefsPatch,
+  type ThemePreference,
+} from "../stationPrefs";
 
 /** 非组件函数里使用的翻译（语言切换时组件会重渲染，渲染期调用可拿到最新语言） */
 function g(zh: string, vars?: Record<string, string | number | null | undefined>): string {
@@ -56,6 +68,9 @@ interface SettingsDialogProps {
   /** 侧栏展开时的宽度，用于把弹窗对齐到会话内容列而非整个视口 */
   sidebarOffset?: number;
   codeWrap: boolean;
+  theme: ThemePreference;
+  fontSize: number;
+  chatWidth: number;
   /** 打开时默认定位的页签（如引导页结束后的「模型」） */
   initialTab?: Tab;
   onApplyStation: (patch: StationPrefsPatch) => void;
@@ -277,7 +292,8 @@ const SHORTCUTS: [string, string][] = [
   ["⌘ F", "搜索会话"],
   ["Enter", "发送消息"],
   ["Shift Enter", "换行"],
-  ["Esc", "中止运行 / 关闭浮层"],
+  ["Esc", "中止运行（优先关闭浮层/弹窗）/ 支持 keybindings.json 的 app.interrupt"],
+  ["Q", "选中助手回复文字后按 Q 引用到输入框"],
   ["!", "执行 shell 命令（输入框开头）"],
   ["@", "引用项目文件"],
   ["/", "斜杠命令"],
@@ -539,6 +555,10 @@ function hasExplicitField(field: FieldDef, draft: Record<string, unknown>): bool
   return hasPath(draft, field.path);
 }
 
+// 打开设置时先用上次加载到的配置立即渲染，随后再后台静默刷新；
+// 避免每次挂载弹窗都先显示整页加载态、重新走一遍 /api/config/settings。
+let cachedConfigSettings: { cwd: string | null; data: ConfigSettingsResponse } | null = null;
+
 export function SettingsDialog({
   cwd,
   activeSession,
@@ -548,25 +568,36 @@ export function SettingsDialog({
   sessionRunning,
   sidebarOffset = 0,
   codeWrap,
+  theme,
+  fontSize,
+  chatWidth,
   initialTab,
   onApplyStation,
   onClose,
 }: SettingsDialogProps) {
   const tr = useT();
-  const lang = useLang();
+  const langPref = useLangPreference();
+  const initialCached =
+    cachedConfigSettings && cachedConfigSettings.cwd === cwd ? cachedConfigSettings.data : null;
   const [tab, setTab] = useState<Tab>(initialTab ?? "models");
   const [scope, setScope] = useState<ConfigScope>("user");
-  const [data, setData] = useState<ConfigSettingsResponse | null>(null);
-  const [draft, setDraft] = useState<Record<string, unknown>>({});
+  const [data, setData] = useState<ConfigSettingsResponse | null>(initialCached);
+  const [draft, setDraft] = useState<Record<string, unknown>>(() =>
+    cloneJsonObject(initialCached?.user.settings ?? {}),
+  );
   const [dirty, setDirty] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const [manageDirty, setManageDirty] = useState<Record<string, boolean>>({});
+  const [loading, setLoading] = useState(!initialCached);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [restartInfo, setRestartInfo] = useState<{ scope: ConfigScope; cwd: string | null } | null>(null);
   const [restartPhase, setRestartPhase] = useState<"idle" | "arming" | "restarting" | "done">("idle");
   const [restartMsg, setRestartMsg] = useState("");
-  const baseRef = useRef<Record<string, unknown>>({});
+  const baseRef = useRef<Record<string, unknown>>(cloneJsonObject(initialCached?.user.settings ?? {}));
+  const dataRef = useRef<ConfigSettingsResponse | null>(initialCached);
+  const dirtyRef = useRef(false);
+  dirtyRef.current = dirty;
   const [restoreCandidate, setRestoreCandidate] = useState<{
     scope: ConfigScope;
     cwd: string | null;
@@ -580,7 +611,7 @@ export function SettingsDialog({
   const [advancedOpen, setAdvancedOpen] = useState<Record<string, boolean>>({});
 
   const [manageData, setManageData] = useState<ManageOverview | null>(null);
-  const [manageLoading, setManageLoading] = useState(false);
+  const [manageLoading, setManageLoading] = useState(true);
   const [restartAllBusy, setRestartAllBusy] = useState(false);
   const manageCwdRef = useRef<string | null>(null);
 
@@ -677,28 +708,41 @@ export function SettingsDialog({
     setRestartMsg("");
   }
 
-  async function loadConfig(targetScope: ConfigScope = scope) {
-    setLoading(true);
+  async function loadConfig(targetScope: ConfigScope = scope, opts: { background?: boolean } = {}) {
+    const background = Boolean(opts.background && dataRef.current);
+    if (!background) setLoading(true);
     setError(null);
     try {
       const res = await fetchConfigSettings(cwd);
+      dataRef.current = res;
+      cachedConfigSettings = { cwd, data: res };
       setData(res);
-      applyLoaded(res, targetScope);
+      // 后台刷新不覆盖用户正在编辑的草稿
+      if (!background || !dirtyRef.current) applyLoaded(res, targetScope);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
-      setLoading(false);
+      if (!background) setLoading(false);
     }
   }
 
   useEffect(() => {
-    void loadConfig("user");
+    // 有缓存时先展示缓存并后台刷新，只有首次没有数据时才显示整页“加载中”
+    void loadConfig("user", { background: Boolean(dataRef.current) });
     // 打开对话框或切换项目目录时重新读取；scope 由用户操作驱动，不在此处作为依赖
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cwd]);
 
+  useEffect(() => {
+    dataRef.current = data;
+    if (data) cachedConfigSettings = { cwd, data };
+    // 仅在数据变化时同步缓存；cwd 变化本身不代表旧数据属于新目录
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data]);
+
   async function requestClose() {
-    if (dirty && !(await askConfirm(tr("有未保存的修改，确定关闭设置？"), { danger: true }))) return;
+    const anyDirty = dirty || Object.values(manageDirty).some(Boolean);
+    if (anyDirty && !(await askConfirm(tr("有未保存的修改，确定关闭设置？"), { danger: true }))) return;
     onClose();
   }
 
@@ -732,12 +776,30 @@ export function SettingsDialog({
     setRestartMsg("");
   }
 
+  const handleManageDirty = useCallback((tabKey: string, isDirty: boolean) => {
+    setManageDirty((prev) => ((prev[tabKey] ?? false) === isDirty ? prev : { ...prev, [tabKey]: isDirty }));
+  }, []);
+
   function switchTab(next: Tab) {
     if (next === tab) return;
-    setError(null);
-    setStatus(null);
-    if (next === "station") setStationMsg(null);
-    setTab(next);
+    const currentDirty = dirty || Boolean(manageDirty[tab]);
+    const performSwitch = () => {
+      setError(null);
+      setStatus(null);
+      if (next === "station") setStationMsg(null);
+      if (currentDirty) {
+        // 丢弃旧页草稿后清掉对应脏标记
+        setManageDirty((prev) => (prev[tab] ? { ...prev, [tab]: false } : prev));
+      }
+      setTab(next);
+    };
+    if (!currentDirty) {
+      performSwitch();
+      return;
+    }
+    void askConfirm(tr("当前页有未保存的修改，切换标签页将丢弃这些修改，确定继续？"), { danger: true }).then((ok) => {
+      if (ok) performSwitch();
+    });
   }
 
   // 计算字段当前生效值：当前作用域草稿 → 用户级（项目作用域继承时）→ pi 内置默认
@@ -1007,7 +1069,13 @@ export function SettingsDialog({
 
   // 界面偏好全部即时写入 localStorage（onApplyStation 内部已做持久化），无需二次确认
   function resetStation() {
-    onApplyStation({ defaultCwd: "", codeWrap: false });
+    onApplyStation({
+      defaultCwd: "",
+      codeWrap: false,
+      theme: "auto",
+      fontSize: FONT_SIZE_DEFAULT,
+      chatWidth: CHAT_WIDTH_DEFAULT,
+    });
     setStationMsg(tr("已恢复默认界面设置（常用目录已保留）"));
   }
 
@@ -1316,17 +1384,97 @@ export function SettingsDialog({
         <div className="set-fields">
           <div className="set-field">
             <div className="set-field-head">
+              <span className="set-field-label">{tr("外观主题")}</span>
+              <HintDot text={tr("跟随系统会随操作系统深浅色设置自动切换，保存在当前浏览器。")} />
+            </div>
+            <div className="set-field-control">
+              <SettingSelect
+                value={theme}
+                options={[
+                  { value: "auto", label: tr("跟随系统") },
+                  { value: "light", label: tr("浅色") },
+                  { value: "dark", label: tr("深色") },
+                ]}
+                onChange={(v) => {
+                  onApplyStation({ theme: readThemePreference(v) });
+                  setStationMsg(null);
+                }}
+                ariaLabel={tr("外观主题")}
+              />
+            </div>
+          </div>
+          <div className="set-field">
+            <div className="set-field-head">
+              <span className="set-field-label">{tr("正文字号")}</span>
+              <HintDot text={tr("调整消息正文 Markdown 与聊天气泡字号（12–20px）。")} />
+            </div>
+            <div className="set-field-control set-range-control">
+              <input
+                type="range"
+                min={FONT_SIZE_MIN}
+                max={FONT_SIZE_MAX}
+                step={1}
+                value={fontSize}
+                onChange={(e) => {
+                  onApplyStation({ fontSize: clampFontSize(Number(e.target.value)) });
+                  setStationMsg(null);
+                }}
+                aria-label={tr("正文字号")}
+              />
+              <output className="set-range-value">{fontSize}px</output>
+              <button
+                type="button"
+                className="set-mini-btn"
+                disabled={fontSize === FONT_SIZE_DEFAULT}
+                onClick={() => onApplyStation({ fontSize: FONT_SIZE_DEFAULT })}
+              >
+                {tr("重置")}
+              </button>
+            </div>
+          </div>
+          <div className="set-field">
+            <div className="set-field-head">
+              <span className="set-field-label">{tr("内容最大宽度")}</span>
+              <HintDot text={tr("调整消息流与输入框列的最大宽度（720–1440px）。")} />
+            </div>
+            <div className="set-field-control set-range-control">
+              <input
+                type="range"
+                min={CHAT_WIDTH_MIN}
+                max={CHAT_WIDTH_MAX}
+                step={20}
+                value={chatWidth}
+                onChange={(e) => {
+                  onApplyStation({ chatWidth: clampChatWidth(Number(e.target.value)) });
+                  setStationMsg(null);
+                }}
+                aria-label={tr("内容最大宽度")}
+              />
+              <output className="set-range-value">{chatWidth}px</output>
+              <button
+                type="button"
+                className="set-mini-btn"
+                disabled={chatWidth === CHAT_WIDTH_DEFAULT}
+                onClick={() => onApplyStation({ chatWidth: CHAT_WIDTH_DEFAULT })}
+              >
+                {tr("重置")}
+              </button>
+            </div>
+          </div>
+          <div className="set-field">
+            <div className="set-field-head">
               <span className="set-field-label">{tr("界面语言")}</span>
               <HintDot text={tr("界面显示语言，保存在当前浏览器。")} />
             </div>
             <div className="set-field-control">
               <SettingSelect
-                value={lang}
+                value={langPref}
                 options={[
+                  { value: "system", label: tr("跟随系统") },
                   { value: "zh", label: "简体中文" },
                   { value: "en", label: "English" },
                 ]}
-                onChange={(v) => setLang(v === "en" ? "en" : "zh")}
+                onChange={(v) => setLangPreference(v === "zh" || v === "en" ? v : "system")}
                 ariaLabel={tr("界面语言")}
               />
             </div>
@@ -1562,11 +1710,14 @@ export function SettingsDialog({
   }
 
   let body: ReactNode;
+  let bodyPlaceholder = false;
   if (tab === "station") body = renderStationTab();
   else if (isModelLibTab) {
-    if ((loading && !data) || (manageLoading && !manageData)) {
+    if (loading && !data) {
+      bodyPlaceholder = true;
       body = <div className="set-empty">{tr("加载中…")}</div>;
-    } else if (!data || !manageData) {
+    } else if (!data) {
+      bodyPlaceholder = true;
       body = <div className="set-empty">{tr("配置加载失败")}</div>;
     } else {
       body = (
@@ -1585,22 +1736,33 @@ export function SettingsDialog({
             {renderAdvancedSection("network", "高级：网络与连接", NETWORK_FIELDS)}
           </div>
           <div className="mg-lib-section">
-            <ManagePanels
-              tab="models"
-              cwd={cwd}
-              data={manageData}
-              onNotify={manageNotify}
-              onError={manageReportError}
-              onReload={reloadManage}
-            />
+            {manageData ? (
+              <ManagePanels
+                tab="models"
+                cwd={cwd}
+                data={manageData}
+                onNotify={manageNotify}
+                onError={manageReportError}
+                onReload={reloadManage}
+                onDirtyChange={handleManageDirty}
+              />
+            ) : (
+              <div className="set-empty set-empty-inline">
+                {manageLoading
+                  ? tr("正在读取模型、子代理、MCP、技能与插件…")
+                  : tr("加载失败")}
+              </div>
+            )}
           </div>
         </div>
       );
     }
   } else if (isManageTabKey(tab)) {
     if (manageLoading && !manageData) {
+      bodyPlaceholder = true;
       body = <div className="set-empty">{tr("正在读取模型、子代理、MCP、技能与插件…")}</div>;
     } else if (manageData === null) {
+      bodyPlaceholder = true;
       body = <div className="set-empty">{tr("加载失败")}</div>;
     } else {
       body = (
@@ -1611,12 +1773,18 @@ export function SettingsDialog({
           onNotify={manageNotify}
           onError={manageReportError}
           onReload={reloadManage}
+          onDirtyChange={handleManageDirty}
         />
       );
     }
-  } else if (loading && !data) body = <div className="set-empty">{tr("加载中…")}</div>;
-  else if (data) body = renderFieldTab(CONFIG_PAGES[tab], tab);
-  else body = <div className="set-empty">{tr("配置加载失败")}</div>;
+  } else if (loading && !data) {
+    bodyPlaceholder = true;
+    body = <div className="set-empty">{tr("加载中…")}</div>;
+  } else if (data) body = renderFieldTab(CONFIG_PAGES[tab], tab);
+  else {
+    bodyPlaceholder = true;
+    body = <div className="set-empty">{tr("配置加载失败")}</div>;
+  }
 
   return (
     <div
@@ -1645,6 +1813,7 @@ export function SettingsDialog({
                 >
                   <ItemIcon size={16} />
                   <span>{tr(item.label)}</span>
+                  {manageDirty[item.key] && <span className="set-dirty-dot" title={tr("有未保存的修改")} />}
                 </button>
               );
             })}
@@ -1662,7 +1831,13 @@ export function SettingsDialog({
         </div>
 
           <div className="set-main">
-            <div className={`set-body ${isManageTab ? "set-body-plain" : "set-body-page"}`}>{body}</div>
+            <div
+              className={`set-body ${isManageTab ? "set-body-plain" : "set-body-page"} ${
+                bodyPlaceholder ? "set-body-placeholder" : ""
+              }`}
+            >
+              {body}
+            </div>
 
             {(isConfigTab || isModelLibTab) && renderRestorePanel()}
             {(isConfigTab || isModelLibTab) && !restoreCandidate && renderRestart()}

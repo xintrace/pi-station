@@ -1,9 +1,42 @@
+export type ThemePreference = "auto" | "light" | "dark";
+export type ResolvedTheme = "light" | "dark";
+
+export const THEME_OPTIONS: readonly { id: ThemePreference; label: string }[] = [
+  { id: "auto", label: "跟随系统" },
+  { id: "light", label: "浅色" },
+  { id: "dark", label: "深色" },
+];
+
+export const THEME_CHANGE_EVENT = "pi-station:theme-changed";
+export const FONT_SIZE_MIN = 12;
+export const FONT_SIZE_MAX = 20;
+export const FONT_SIZE_DEFAULT = 14;
+export const CHAT_WIDTH_MIN = 720;
+export const CHAT_WIDTH_MAX = 1440;
+export const CHAT_WIDTH_DEFAULT = 1040;
+
+export function isThemePreference(value: unknown): value is ThemePreference {
+  return value === "auto" || value === "light" || value === "dark";
+}
+
+export function readThemePreference(value: unknown): ThemePreference {
+  return isThemePreference(value) ? value : "auto";
+}
+
+export function resolveTheme(pref: ThemePreference, prefersDark = false): ResolvedTheme {
+  if (pref === "dark" || pref === "light") return pref;
+  return prefersDark ? "dark" : "light";
+}
+
 /** 界面偏好：全部保存在当前浏览器 localStorage，不修改 pi 配置。 */
 export interface StationPrefsPatch {
   sbWidth?: number;
   defaultCwd?: string;
   savedDirs?: string[];
   codeWrap?: boolean;
+  theme?: ThemePreference;
+  fontSize?: number;
+  chatWidth?: number;
 }
 
 export const STATION_KEYS = {
@@ -20,6 +53,9 @@ export const STATION_KEYS = {
   railLocked: "pi-station:rail-locked",
   inputDrafts: "pi-station:input-drafts",
   parkedDraftPrefix: "pi-station:parked-draft:",
+  theme: "pi-station:theme",
+  fontSize: "pi-station:font-size",
+  chatWidth: "pi-station:chat-width",
 } as const;
 
 const MAX_DRAFT_KEYS = 50;
@@ -121,6 +157,30 @@ export function loadSidebarCollapsed(): boolean {
 
 export function loadCodeWrap(): boolean {
   return readPref(STATION_KEYS.codeWrap) === "1";
+}
+
+export function clampFontSize(value: number): number {
+  if (!Number.isFinite(value)) return FONT_SIZE_DEFAULT;
+  return Math.min(FONT_SIZE_MAX, Math.max(FONT_SIZE_MIN, Math.round(value)));
+}
+
+export function clampChatWidth(value: number): number {
+  if (!Number.isFinite(value)) return CHAT_WIDTH_DEFAULT;
+  return Math.min(CHAT_WIDTH_MAX, Math.max(CHAT_WIDTH_MIN, Math.round(value)));
+}
+
+export function loadThemePref(): ThemePreference {
+  return readThemePreference(readPref(STATION_KEYS.theme));
+}
+
+export function loadFontSize(): number {
+  const raw = readPref(STATION_KEYS.fontSize);
+  return raw === null ? FONT_SIZE_DEFAULT : clampFontSize(Number(raw));
+}
+
+export function loadChatWidth(): number {
+  const raw = readPref(STATION_KEYS.chatWidth);
+  return raw === null ? CHAT_WIDTH_DEFAULT : clampChatWidth(Number(raw));
 }
 
 export function loadQueueMode(): QueueMode {

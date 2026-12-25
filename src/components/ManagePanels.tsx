@@ -11,6 +11,7 @@ import {
   saveManageExtension,
   saveManageMcp,
   saveManageModels,
+  testMcpServer,
   saveManageSkill,
   setManageModelDisabled,
   setManyModelsDisabled,
@@ -23,6 +24,7 @@ import {
   type ManageOverview,
   type ManagePackageInfo,
   type ManageSkillInfo,
+  type McpTestResult,
   type ManageSubagentExtensionInfo,
   type ProvidersResponse,
   type ProviderSummary,
@@ -33,6 +35,7 @@ import { Markdown } from "../markdown";
 import { SettingSelect } from "./SettingSelect";
 import { useT } from "../i18n";
 import { askConfirm } from "./ConfirmHost";
+import { buildAgentToolCatalog, toggleToolInList, unavailableAgentTools } from "../agentToolConfig";
 
 export type ManageTabKey = "models" | "agents" | "mcp" | "skills" | "plugins";
 
@@ -42,6 +45,27 @@ interface PanelProps {
   onNotify: (msg: string) => void;
   onError: (e: unknown) => void;
   onReload: () => Promise<ManageOverview | null>;
+  onDirtyChange?: (tab: ManageTabKey, dirty: boolean) => void;
+}
+
+/** 将子面板本地未保存状态上报给设置弹窗；卸载时自动复位为 false */
+function useDirtyReport(tab: ManageTabKey, dirty: boolean, onDirtyChange: PanelProps["onDirtyChange"]) {
+  const cbRef = useRef(onDirtyChange);
+  cbRef.current = onDirtyChange;
+  useEffect(() => {
+    cbRef.current?.(tab, dirty);
+    return () => cbRef.current?.(tab, false);
+  }, [tab, dirty]);
+}
+
+/** 与服务端 mcpConfigFingerprint 一致的稳定序列化：配置改动后可识别旧测试结果是否过期 */
+function stableConfigStringify(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableConfigStringify).join(",")}]`;
+  if (value && typeof value === "object") {
+    const obj = value as Record<string, unknown>;
+    return `{${Object.keys(obj).sort().map((k) => `${JSON.stringify(k)}:${stableConfigStringify(obj[k])}`).join(",")}}`;
+  }
+  return JSON.stringify(value ?? null) ?? "null";
 }
 
 export interface ManagePanelsProps extends PanelProps {
@@ -276,7 +300,7 @@ function sameEntry(a: unknown, b: unknown): boolean {
 
 // ===== 模型 =====
 
-function ModelsPanel({ data, onNotify, onError, onReload }: PanelProps) {
+function ModelsPanel({ data, onNotify, onError, onReload, onDirtyChange }: PanelProps) {
   const tr = useT();
   const m = data.models;
   const providers = m.providers;
@@ -285,6 +309,7 @@ function ModelsPanel({ data, onNotify, onError, onReload }: PanelProps) {
   );
   const [editing, setEditing] = useState(false);
   const [raw, setRaw] = useState("");
+  useDirtyReport("models", editing && raw !== (m.raw || JSON.stringify({ providers: {} }, null, 2) + "\n"), onDirtyChange);
   const [saving, setSaving] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [bulkBusy, setBulkBusy] = useState(false);
@@ -646,7 +671,7 @@ function ModelsPanel({ data, onNotify, onError, onReload }: PanelProps) {
 
 const AGENT_DEFAULTS_KEY = "__defaults__";
 
-function AgentsPanel({ cwd, data, onNotify, onError, onReload }: PanelProps) {
+function AgentsPanel({ cwd, data, onNotify, onError, onReload, onDirtyChange }: PanelProps) {
   const tr = useT();
   const agents = data.agents;
   const first = agents[0] ?? null;
@@ -660,17 +685,14 @@ function AgentsPanel({ cwd, data, onNotify, onError, onReload }: PanelProps) {
   const [defaultScope, setDefaultScope] = useState<ConfigScope>("user");
   const [defaultExts, setDefaultExts] = useState<string[]>([]);
   const [defaultDirty, setDefaultDirty] = useState(false);
+  useDirtyReport("agents", dirty || defaultDirty, onDirtyChange);
   const [defaultBusy, setDefaultBusy] = useState(false);
   const [customEmpty, setCustomEmpty] = useState(false);
   const availableExts = data.subagentExtensions ?? [];
   const selectedExts = parseFrontmatterList(draft, "subagentOnlyExtensions");
   const hasExtField = hasFrontmatterKey(draft, "subagentOnlyExtensions");
-  const extMode: "inherit" | "none" | "custom" = !hasExtField
-    ? "inherit"
-    : selectedExts.length > 0 || customEmpty
-      ? "custom"
-      : "none";
   const toolsInDraft = parseFrontmatterList(draft, "tools");
+  const hasToolsField = hasFrontmatterKey(draft, "tools");
   const readScopeDefaults = (fs: ConfigFileState | null | undefined): string[] | undefined => {
     if (!fs) return undefined;
     const sub = isRecord(fs.settings.subagents) ? fs.settings.subagents : null;
@@ -682,14 +704,18 @@ function AgentsPanel({ cwd, data, onNotify, onError, onReload }: PanelProps) {
   };
   const projectDefaults = readScopeDefaults(cfg?.project);
   const inheritedDefaults = projectDefaults !== undefined ? projectDefaults : (readScopeDefaults(cfg?.user) ?? []);
-  const effectiveExts = extMode === "inherit" ? inheritedDefaults : selectedExts;
-  const requiredTools = [
-    ...new Set(
-      availableExts
-        .filter((e) => effectiveExts.includes(e.path))
-        .flatMap((e) => e.tools ?? []),
-    ),
-  ];
+  // 子代理扩展默认不使用：只有显式配置了继承的默认扩展时才算继承
+  const extMode: "inherit" | "none" | "custom" = !hasExtField
+    ? inheritedDefaults.length > 0
+      ? "inherit"
+      : "none"
+    : selectedExts.length > 0 || customEmpty
+      ? "custom"
+      : "none";
+  const effectiveExts = extMode === "inherit" ? inheritedDefaults : extMode === "custom" ? selectedExts : [];
+  const toolCatalog = buildAgentToolCatalog(availableExts, effectiveExts);
+  const unavailableTools = unavailableAgentTools(toolsInDraft, toolCatalog);
+  const requiredTools = [...new Set(toolCatalog.extension.map((x) => x.tool))];
   const missingTools = requiredTools.filter((t) => !toolsInDraft.includes(t));
   const extLabel = (path: string) =>
     availableExts.find((e) => e.path === path)?.name ?? path.split(/[\\/]/).pop() ?? path;
@@ -842,7 +868,8 @@ function AgentsPanel({ cwd, data, onNotify, onError, onReload }: PanelProps) {
           <button
             type="button"
             className={extMode === "inherit" ? "on" : ""}
-            disabled={busy || readOnly}
+            disabled={busy || readOnly || inheritedDefaults.length === 0}
+            title={inheritedDefaults.length === 0 ? tr("当前没有配置全局默认扩展") : undefined}
             onClick={() => setExtMode("inherit")}
           >
             {tr("继承默认")}
@@ -935,6 +962,120 @@ function AgentsPanel({ cwd, data, onNotify, onError, onReload }: PanelProps) {
     setDraft(setFrontmatterList(draft, "tools", [...toolsInDraft, ...missingTools]));
     setDirty(true);
   }
+
+  function toggleDraftTool(tool: string) {
+    if (readOnly) return;
+    setDraft(setFrontmatterList(draft, "tools", toggleToolInList(toolsInDraft, tool)));
+    setDirty(true);
+  }
+
+  function removeUnavailableTools() {
+    if (readOnly || unavailableTools.length === 0) return;
+    const keep = toolsInDraft.filter((t) => !unavailableTools.includes(t));
+    setDraft(setFrontmatterList(draft, "tools", keep));
+    setDirty(true);
+  }
+
+  function clearToolsField() {
+    if (readOnly) return;
+    setDraft(setFrontmatterList(draft, "tools", null));
+    setDirty(true);
+  }
+
+  const draftToolsEditor = (
+    <div className="mg-field-block">
+      <div className="mg-block-head">
+        <span className="mg-block-label">{tr("子代理工具")}</span>
+        <span className="mg-muted">tools</span>
+        <span className="mg-spacer" />
+        {!readOnly && hasToolsField && (
+          <button
+            type="button"
+            className="set-field-reset"
+            disabled={busy}
+            title={tr("删除 tools 字段，使用默认工具集")}
+            onClick={clearToolsField}
+          >
+            {tr("继承默认工具集")}
+          </button>
+        )}
+      </div>
+      {!hasToolsField && (
+        <div className="mg-muted">
+          {tr("未声明 tools，将继承默认工具集；勾选下面的工具会写入严格白名单。")}
+        </div>
+      )}
+      <fieldset className="set-tools mg-agent-tools" aria-label={tr("子代理工具")}>
+        {toolCatalog.builtin.map((tool) => {
+          const on = toolsInDraft.includes(tool);
+          return (
+            <button
+              key={tool}
+              type="button"
+              className={`set-tool-chip ${on ? "on" : ""}`}
+              aria-pressed={on}
+              disabled={busy || readOnly}
+              onClick={() => toggleDraftTool(tool)}
+            >
+              <span className="set-tool-dot" />
+              {tool}
+            </button>
+          );
+        })}
+        {toolCatalog.extension.map(({ name, tool }) => {
+          const on = toolsInDraft.includes(tool);
+          return (
+            <button
+              key={`ext-${tool}`}
+              type="button"
+              className={`set-tool-chip ${on ? "on" : ""}`}
+              aria-pressed={on}
+              title={tr("来自扩展 {name}", { name })}
+              disabled={busy || readOnly}
+              onClick={() => toggleDraftTool(tool)}
+            >
+              <span className="set-tool-dot" />
+              {tool}
+            </button>
+          );
+        })}
+        {unavailableTools.map((tool) => (
+          <button
+            key={`unavailable-${tool}`}
+            type="button"
+            className="set-tool-chip on mg-tool-chip-bad"
+            aria-pressed={true}
+            title={tr("该工具在当前环境中不可用，点击移除")}
+            disabled={busy || readOnly}
+            onClick={() => toggleDraftTool(tool)}
+          >
+            <span className="set-tool-dot" />
+            {tool}
+          </button>
+        ))}
+      </fieldset>
+      {unavailableTools.length > 0 && (
+        <div className="mg-ext-tools mg-tool-unavailable">
+          <span className="mg-muted">
+            {tr("不可用工具：{tools}", { tools: unavailableTools.join(", ") })}
+          </span>
+          {!readOnly && (
+            <button type="button" className="set-mini-btn danger" disabled={busy} onClick={removeUnavailableTools}>
+              {tr("移除不可用工具")}
+            </button>
+          )}
+        </div>
+      )}
+      {unavailableTools.length > 0 && (
+        <div className="mg-muted">
+          {tr("这些工具未由内置工具或已启用扩展提供；保留会导致子代理启动失败。")}
+        </div>
+      )}
+      <div className="mg-muted">
+        {tr("tools 为严格白名单；扩展所需工具需同时列出。")}
+      </div>
+    </div>
+  );
 
   function toggleDefaultExt(path: string) {
     setDefaultExts((prev) =>
@@ -1059,6 +1200,7 @@ function AgentsPanel({ cwd, data, onNotify, onError, onReload }: PanelProps) {
                 </button>
               </div>
               <div className="mg-detail-path">{tr("frontmatter 必填 name 与 description")}</div>
+              {draftToolsEditor}
               {draftExtEditor}
               <div className="mg-field-block">
                 <div className="mg-block-head">
@@ -1129,7 +1271,7 @@ function AgentsPanel({ cwd, data, onNotify, onError, onReload }: PanelProps) {
                   onToggle={toggleDefaultExt}
                 />
                 <div className="mg-muted">
-                  {tr("后台子代理额外加载父会话的 ambient 扩展。")}
+                  {tr("默认不使用子代理扩展；在此选择的扩展只对未单独配置扩展的子代理生效。")}
                 </div>
               </div>
             </>
@@ -1164,18 +1306,7 @@ function AgentsPanel({ cwd, data, onNotify, onError, onReload }: PanelProps) {
                 )}
               </div>
               <div className="mg-detail-path">{selected.path}</div>
-              <div className="mg-field-block">
-                <div className="mg-block-head">
-                  <span className="mg-block-label">{tr("工具")}</span>
-                  <span className="mg-muted">tools</span>
-                </div>
-                <div className="mg-code-line">
-                  {toolsInDraft.length > 0 ? toolsInDraft.join(", ") : tr("（默认工具集）")}
-                </div>
-                <div className="mg-muted">
-                  {tr("tools 为严格白名单；扩展所需工具需同时列出。")}
-                </div>
-              </div>
+              {draftToolsEditor}
               {draftExtEditor}
               <div className="mg-field-block">
                 <div className="mg-block-head">
@@ -1209,7 +1340,58 @@ function AgentsPanel({ cwd, data, onNotify, onError, onReload }: PanelProps) {
 
 // ===== MCP =====
 
-function McpPanel({ cwd, data, onNotify, onError, onReload }: PanelProps) {
+interface McpTestEntry {
+  loading?: boolean;
+  result?: McpTestResult;
+}
+
+function McpTestBox({
+  entry,
+  stale,
+  tr,
+  onRetest,
+}: {
+  entry?: McpTestEntry;
+  stale: boolean;
+  tr: (s: string, vars?: Record<string, string | number>) => string;
+  onRetest: () => void;
+}) {
+  if (!entry && !stale) return null;
+  const r = entry?.result;
+  return (
+    <div className={`mcp-test-box ${r ? (r.ok ? "ok" : "err") : ""}`}>
+      {entry?.loading && <div className="mcp-test-line">{tr("正在测试连接…")}</div>}
+      {!entry?.loading && r && (
+        <>
+          <div className="mcp-test-line">
+            <span className={r.ok ? "mcp-test-ok" : "mcp-test-err"}>
+              {r.ok ? tr("连接成功") : tr("连接失败")}
+            </span>
+            {r.ok && <span className="mg-muted">{tr("{n} 个工具 · {ms}ms", { n: r.toolCount, ms: r.latencyMs })}</span>}
+            {stale && <span className="mg-pill warn">{tr("结果已过期（配置已修改）")}</span>}
+          </div>
+          {!r.ok && r.error && <div className="mcp-test-error">{r.error}</div>}
+          {r.state === "needs-auth" && (
+            <div className="mg-muted">{tr("该服务器需要 OAuth 授权，可先保存配置后在终端执行 pi mcp login 登录，再回来重试。")}</div>
+          )}
+          {r.tools.length > 0 && (
+            <div className="mcp-test-tools" title={r.tools.join("\n")}>
+              {r.tools.slice(0, 16).map((t) => <code key={t}>{t}</code>)}
+              {r.tools.length > 16 && <span className="mg-muted">+{r.tools.length - 16}</span>}
+            </div>
+          )}
+        </>
+      )}
+      {stale && !entry?.loading && (
+        <div className="mg-actions">
+          <button type="button" className="set-mini-btn" onClick={onRetest}>{tr("重新测试")}</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function McpPanel({ cwd, data, onNotify, onError, onReload, onDirtyChange }: PanelProps) {
   const tr = useT();
   const project = data.mcp.project;
   const [scope, setScope] = useState<ConfigScope>("user");
@@ -1223,9 +1405,13 @@ function McpPanel({ cwd, data, onNotify, onError, onReload }: PanelProps) {
   const [newUrl, setNewUrl] = useState("");
   const [newArgs, setNewArgs] = useState("");
   const [newDesc, setNewDesc] = useState("");
+  const [tests, setTests] = useState<Record<string, McpTestEntry>>({});
+  const [draftTestKey, setDraftTestKey] = useState<string>("");
 
   const effectiveScope: ConfigScope = scope === "project" && project ? "project" : "user";
   const cur = effectiveScope === "project" && project ? project : data.mcp.user;
+  const jsonBaseText = cur.raw || JSON.stringify({ mcpServers: {} }, null, 2) + "\n";
+  useDirtyReport("mcp", mode === "json" && jsonDraft !== jsonBaseText, onDirtyChange);
   const servers = Object.entries(cur.mcpServers);
   const [selectedName, setSelectedName] = useState<string | null>(servers[0]?.[0] ?? null);
 
@@ -1257,6 +1443,46 @@ function McpPanel({ cwd, data, onNotify, onError, onReload }: PanelProps) {
       })
       .catch((e) => onError(e))
       .finally(() => setBusy(false));
+  }
+
+  async function runMcpTest(key: string, cfg: Record<string, unknown>) {
+    setTests((prev) => ({ ...prev, [key]: { loading: true, result: prev[key]?.result } }));
+    try {
+      const result = await testMcpServer(cfg, cwd);
+      setTests((prev) => ({ ...prev, [key]: { loading: false, result } }));
+    } catch (e) {
+      setTests((prev) => ({
+        ...prev,
+        [key]: {
+          loading: false,
+          result: {
+            ok: false, state: "error", tools: [], toolCount: 0, latencyMs: 0,
+            error: errMsg(e), fingerprint: stableConfigStringify(cfg), testedAt: Date.now(),
+          },
+        },
+      }));
+    }
+  }
+
+  function computeNewDraftFingerprint(): string {
+    const cfg: Record<string, unknown> = newType === "stdio"
+      ? { command: newCommand.trim(), ...(newArgs.trim() ? { args: newArgs.trim().split(/\s+/) } : {}) }
+      : { url: newUrl.trim() };
+    return stableConfigStringify(cfg);
+  }
+
+  function newServerDraftConfig(): Record<string, unknown> | null {
+    const cfg: Record<string, unknown> = {};
+    if (newType === "stdio") {
+      if (!newCommand.trim()) { onError(new Error(tr("请填写 command"))); return null; }
+      cfg.command = newCommand.trim();
+      if (newArgs.trim()) cfg.args = newArgs.trim().split(/\s+/);
+    } else {
+      if (!newUrl.trim()) { onError(new Error(tr("请填写 url"))); return null; }
+      cfg.url = newUrl.trim();
+    }
+    if (newDesc.trim()) cfg.description = newDesc.trim();
+    return cfg;
   }
 
   function setServerEnabled(name: string, enabled: boolean) {
@@ -1538,10 +1764,39 @@ function McpPanel({ cwd, data, onNotify, onError, onReload }: PanelProps) {
                 <button type="button" className="btn primary" disabled={busy} onClick={addServer}>
                   {tr("添加")}
                 </button>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={tests[draftTestKey]?.loading || busy}
+                  onClick={() => {
+                    const cfg = newServerDraftConfig();
+                    if (!cfg) return;
+                    const key = "draft";
+                    setDraftTestKey(key);
+                    void runMcpTest(key, cfg);
+                  }}
+                >
+                  {tr("测试连接（不保存）")}
+                </button>
                 <button type="button" className="btn" disabled={busy} onClick={() => setMode("view")}>
                   {tr("取消")}
                 </button>
               </div>
+              <McpTestBox
+                entry={tests[draftTestKey]}
+                stale={Boolean(
+                  tests[draftTestKey]?.result?.fingerprint &&
+                  computeNewDraftFingerprint() !== tests[draftTestKey]?.result?.fingerprint,
+                )}
+                tr={tr}
+                onRetest={() => {
+                  const cfg = newServerDraftConfig();
+                  if (!cfg) return;
+                  const key = "draft";
+                  setDraftTestKey(key);
+                  void runMcpTest(key, cfg);
+                }}
+              />
             </>
           ) : selectedCfg ? (
             (() => {
@@ -1595,12 +1850,36 @@ function McpPanel({ cwd, data, onNotify, onError, onReload }: PanelProps) {
                     </div>
                   </div>
                   <div className="mg-actions">
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={busy || Boolean(tests[`${effectiveScope}:${name}`]?.loading)}
+                      onClick={() => void runMcpTest(`${effectiveScope}:${name}`, cfg as Record<string, unknown>)}
+                    >
+                      {tests[`${effectiveScope}:${name}`]?.loading ? tr("测试中…") : tr("测试连接")}
+                    </button>
                     <button type="button" className="btn" disabled={busy} onClick={() => void removeServer(name)}>
                       <TrashIcon size={13} />
                       {tr("移除")}
                     </button>
-                    <span className="mg-muted">{tr("修改后需重启 RPC host 或 /reload 生效。")}</span>
+                    <span className="mg-muted">{tr("测试不修改文件；保存修改后需重启 RPC host 或 /reload 生效。")}</span>
                   </div>
+                  {(() => {
+                    const tKey = `${effectiveScope}:${name}`;
+                    const tEntry = tests[tKey];
+                    const stale = Boolean(
+                      tEntry?.result?.fingerprint &&
+                      stableConfigStringify(cfg) !== tEntry.result.fingerprint,
+                    );
+                    return (
+                      <McpTestBox
+                        entry={tEntry}
+                        stale={stale}
+                        tr={tr}
+                        onRetest={() => void runMcpTest(tKey, cfg as Record<string, unknown>)}
+                      />
+                    );
+                  })()}
                 </>
               );
             })()
@@ -1615,7 +1894,7 @@ function McpPanel({ cwd, data, onNotify, onError, onReload }: PanelProps) {
 
 // ===== 技能 =====
 
-function SkillsPanel({ cwd, data, onNotify, onError, onReload }: PanelProps) {
+function SkillsPanel({ cwd, data, onNotify, onError, onReload, onDirtyChange }: PanelProps) {
   const tr = useT();
   const skills = data.skills;
   const first = skills[0] ?? null;
@@ -1626,6 +1905,7 @@ function SkillsPanel({ cwd, data, onNotify, onError, onReload }: PanelProps) {
   const [contentMtime, setContentMtime] = useState<number | null>(null);
   const [draft, setDraft] = useState("");
   const [dirty, setDirty] = useState(false);
+  useDirtyReport("skills", dirty, onDirtyChange);
   const [loadingContent, setLoadingContent] = useState(Boolean(first));
   const [viewMode, setViewMode] = useState<"preview" | "raw">("preview");
   const [creating, setCreating] = useState<{ scope: ConfigScope } | null>(null);
@@ -1940,7 +2220,7 @@ type PluginSelection =
   | { kind: "add" }
   | null;
 
-function PluginsPanel({ cwd, data, onNotify, onError, onReload }: PanelProps) {
+function PluginsPanel({ cwd, data, onNotify, onError, onReload, onDirtyChange }: PanelProps) {
   const tr = useT();
   const firstPkg = data.plugins.user.packages[0] ?? null;
   const [cfg, setCfg] = useState<ConfigSettingsResponse | null>(null);
@@ -1955,6 +2235,7 @@ function PluginsPanel({ cwd, data, onNotify, onError, onReload }: PanelProps) {
   const [extDraft, setExtDraft] = useState("");
   const [extMtime, setExtMtime] = useState<number | null>(null);
   const [extDirty, setExtDirty] = useState(false);
+  useDirtyReport("plugins", extDirty, onDirtyChange);
   const [extLoading, setExtLoading] = useState(false);
   const [extBusy, setExtBusy] = useState(false);
   const extReqRef = useRef(0);

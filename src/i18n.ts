@@ -3,21 +3,36 @@ import { EN } from "./i18n-en";
 import { STATION_KEYS } from "./stationPrefs";
 
 export type Lang = "zh" | "en";
+export type LangPreference = "system" | Lang;
 
 const STORAGE_KEY = STATION_KEYS.lang;
 
-function detectLang(): Lang {
-  try {
-    const saved = localStorage.getItem(STORAGE_KEY);
-    if (saved === "zh" || saved === "en") return saved;
-  } catch {
-    // ignore
-  }
+function browserLang(): Lang {
   const nav = typeof navigator !== "undefined" ? navigator.language : "zh";
   return nav.toLowerCase().startsWith("en") ? "en" : "zh";
 }
 
-let currentLang: Lang = detectLang();
+function resolvePrefLang(pref: LangPreference): Lang {
+  return pref === "system" ? browserLang() : pref;
+}
+
+export function readLangPreference(): LangPreference {
+  try {
+    const saved = localStorage.getItem(STORAGE_KEY);
+    if (saved === "zh" || saved === "en" || saved === "system") return saved;
+  } catch {
+    // ignore
+  }
+  // 未显式选择过时视为跟随系统（保持与原有自动检测一致）
+  return "system";
+}
+
+function readStoredPref(): LangPreference {
+  return readLangPreference();
+}
+
+let currentPref: LangPreference = readStoredPref();
+let currentLang: Lang = resolvePrefLang(currentPref);
 const listeners = new Set<() => void>();
 
 function applyDocumentLang(lang: Lang) {
@@ -27,6 +42,19 @@ function applyDocumentLang(lang: Lang) {
 }
 
 applyDocumentLang(currentLang);
+
+if (typeof window !== "undefined") {
+  const syncSystemLang = () => {
+    if (currentPref !== "system") return;
+    const next = resolvePrefLang("system");
+    if (next !== currentLang) {
+      currentLang = next;
+      applyDocumentLang(next);
+      listeners.forEach((fn) => fn());
+    }
+  };
+  window.addEventListener("languagechange", syncSystemLang);
+}
 
 /** 服务端返回的中文错误文案翻译（支持动态后缀） */
 export function translateServerError(msg: string): string {
@@ -49,16 +77,30 @@ export function getLang(): Lang {
   return currentLang;
 }
 
-export function setLang(lang: Lang) {
-  if (lang === currentLang) return;
-  currentLang = lang;
+export function setLangPreference(pref: LangPreference) {
+  const nextLang = resolvePrefLang(pref);
+  const changed = pref !== currentPref || nextLang !== currentLang;
+  currentPref = pref;
+  currentLang = nextLang;
   try {
-    localStorage.setItem(STORAGE_KEY, lang);
+    localStorage.setItem(STORAGE_KEY, pref);
   } catch {
     // ignore
   }
-  applyDocumentLang(lang);
-  listeners.forEach((fn) => fn());
+  applyDocumentLang(nextLang);
+  if (changed) listeners.forEach((fn) => fn());
+}
+
+export function getLangPreference(): LangPreference {
+  return currentPref;
+}
+
+export function setLang(lang: Lang) {
+  setLangPreference(lang);
+}
+
+export function useLangPreference(): LangPreference {
+  return useSyncExternalStore(subscribe, getLangPreference, getLangPreference);
 }
 
 function subscribe(fn: () => void) {

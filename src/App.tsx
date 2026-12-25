@@ -47,6 +47,7 @@ import { useT } from "./i18n";
 import { DRAFT_PREFIX, cleanStatusText, desktopNotify, emptyStateText, ensureNotificationPermission, isDraftId, migrateAttachmentMap, partialResultText, splitLeadingQuotes } from "./appHelpers";
 import { replaceSessionRefsWithTokens } from "./sessionRefs";
 import { streamTurnStore } from "./streamStore";
+import { hasDocumentSelection, isInterruptKey, setInterruptKeys } from "./interruptKey";
 import { useStationPrefs } from "./hooks/useStationPrefs";
 import { SB_DEFAULT_WIDTH, loadInputDrafts, loadQueueMode, readParkedDraft, saveInputDrafts, saveQueueMode, writeParkedDraft, type QueueMode } from "./stationPrefs";
 import type { Message, RawBlock, SessionDetail, SessionSummary, ToolPart } from "./types";
@@ -95,6 +96,9 @@ export function App() {
     savedDirs,
     setSavedDirs,
     defaultCwd,
+    theme,
+    fontSize,
+    chatWidth,
     applyStationPrefs,
   } = useStationPrefs();
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -517,7 +521,8 @@ export function App() {
         setExtStatusMap((prev) => {
           const bucketMap = prev[bucket] ?? {};
           const nextBucket = { ...bucketMap };
-          if (text) nextBucket[key] = text;
+          // 保留原始 SGR 序列，供扩展状态浮层渲染 ANSI 颜色；无可见文字则删除
+          if (text) nextBucket[key] = raw;
           else delete nextBucket[key];
           if (Object.keys(nextBucket).length === 0) {
             if (!(bucket in prev)) return prev;
@@ -939,7 +944,21 @@ export function App() {
     document.title = pendingUiCount > 0 ? `● ${pendingUiCount > 1 ? `(${pendingUiCount}) ` : ""}${base}` : base;
   }, [pendingUiCount]);
 
-  // ⌘B 收起/展开左侧栏；⌘, 打开设置；⌘K 打开命令面板
+  // 中断键跟随 pi 的 keybindings.json（app.interrupt），读不到时默认 Esc
+  useEffect(() => {
+    fetch("/api/keybindings")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { interrupt?: string[] } | null) => {
+        if (data && Array.isArray(data.interrupt)) setInterruptKeys(data.interrupt);
+      })
+      .catch(() => {});
+  }, []);
+
+  const runningForKeyRef = useRef(false);
+  runningForKeyRef.current = streaming || pendingSend || Boolean(bashRun);
+  const abortForKeyRef = useRef<() => Promise<void>>(() => Promise.resolve());
+
+  // ⌘B 收起/展开左侧栏；⌘, 打开设置；⌘K 打开命令面板；Esc（或 app.interrupt 绑定键）在分层让位后中断运行
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === "b") {
@@ -951,11 +970,26 @@ export function App() {
       } else if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setPaletteOpen((v) => !v);
+        return;
       }
+      const plainEsc = e.key === "Escape" && !e.ctrlKey && !e.altKey && !e.metaKey;
+      if (e.defaultPrevented || !(plainEsc || isInterruptKey(e, hasDocumentSelection()))) return;
+      if (!runningForKeyRef.current) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName ?? "";
+      const inEditable = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || Boolean(target?.isContentEditable);
+      // 输入框里只接管纯 Esc（输入框菜单已 preventDefault 时不走到这里），不抢 Ctrl 组合键的编辑
+      if (inEditable && !plainEsc) return;
+      // 延迟到本轮同步 keydown 监听器全部跑完后再判定：弹窗、菜单、引用浮层若已 preventDefault 则让位
+      setTimeout(() => {
+        if (e.defaultPrevented || !runningForKeyRef.current) return;
+        if (document.querySelector('[role="dialog"], [role="alertdialog"], .confirm-backdrop, .set-backdrop, .palette-backdrop')) return;
+        void abortForKeyRef.current();
+      }, 0);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [settingsOpen]);
+  }, []);
 
   function startSidebarResize(e: React.PointerEvent) {
     e.preventDefault();
@@ -1976,9 +2010,33 @@ export function App() {
     }
   }
 
+  async function runExtensionCommand(command: string) {
+    const cur = activeRef.current;
+    if (!cur?.cwd || !cur.id) return;
+    const targetFile = hostKeyByDraftIdRef.current.get(cur.id) ?? cur.file;
+    if (!targetFile || targetFile.startsWith("local-draft:")) {
+      // 尚未预热的草稿会话：回填到输入框让用户直接发送执行
+      setInput(command, cur.id);
+      setFocusTick((v) => v + 1);
+      return;
+    }
+    try {
+      const res = await rpcCommand(cur.cwd, targetFile, {
+        id: `extcmd-${Date.now()}`,
+        type: "prompt",
+        message: command,
+        streamingBehavior: queueMode,
+      });
+      if (res.success === false) setRpcError(String(res.error ?? tr("命令执行失败")));
+    } catch (e) {
+      setRpcError(String(e));
+    }
+  }
+
   async function abort() {
     const cur = activeRef.current;
     if (!cur?.cwd) return;
+    abortForKeyRef.current = abort;
     try {
       if (bashRunRef.current) {
         await rpcCommand(cur.cwd, cur.file, {
@@ -2365,6 +2423,7 @@ export function App() {
                   for (const b of buckets) Object.assign(merged, extStatusMap[b] ?? {});
                   return Object.entries(merged);
                 })()}
+                onRunCommand={(cmd) => void runExtensionCommand(cmd)}
               />
             ) : null
           }
@@ -2449,6 +2508,9 @@ export function App() {
             sessionRunning={streaming || pendingSend || Boolean(bashRun)}
             sidebarOffset={sbOpen ? sbWidth : 0}
             codeWrap={codeWrap}
+            theme={theme}
+            fontSize={fontSize}
+            chatWidth={chatWidth}
             initialTab={settingsTab ?? undefined}
             onApplyStation={applyStationPrefs}
             onClose={() => {

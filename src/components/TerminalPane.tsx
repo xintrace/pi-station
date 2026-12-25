@@ -3,6 +3,7 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import { useT } from "../i18n";
+import { THEME_CHANGE_EVENT } from "../stationPrefs";
 
 interface TerminalPaneProps {
   cwd: string | null;
@@ -18,7 +19,7 @@ type ServerMsg =
   | { type: "reset" }
   | { type: "error"; message: string };
 
-const TERM_THEME = {
+const TERM_THEME_LIGHT = {
   background: "#ffffff",
   foreground: "#1f2328",
   cursor: "#1f2328",
@@ -42,6 +43,36 @@ const TERM_THEME = {
   brightCyan: "#3192aa",
   brightWhite: "#8c959f",
 };
+
+const TERM_THEME_DARK = {
+  ...TERM_THEME_LIGHT,
+  background: "#1e1f24",
+  foreground: "#e6e8ec",
+  cursor: "#e6e8ec",
+  cursorAccent: "#1e1f24",
+  selectionBackground: "#3b4c68",
+  selectionForeground: "#e6e8ec",
+  black: "#1e1f24",
+  red: "#ff7b72",
+  green: "#4ade80",
+  yellow: "#fbbf24",
+  blue: "#7cb0ff",
+  magenta: "#d2a8ff",
+  cyan: "#56d4dd",
+  white: "#b1bac4",
+  brightBlack: "#8b949e",
+  brightRed: "#ffa198",
+  brightGreen: "#86efac",
+  brightYellow: "#fcd34d",
+  brightBlue: "#93c5fd",
+  brightMagenta: "#e2c6ff",
+  brightCyan: "#7ee8f0",
+  brightWhite: "#f0f6fc",
+};
+
+function currentTermTheme() {
+  return document.documentElement.dataset.theme === "dark" ? TERM_THEME_DARK : TERM_THEME_LIGHT;
+}
 
 export function TerminalPane({ cwd, active }: TerminalPaneProps) {
   const tr = useT();
@@ -79,7 +110,7 @@ export function TerminalPane({ cwd, active }: TerminalPaneProps) {
       fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
       lineHeight: 1.35,
       scrollback: 5000,
-      theme: TERM_THEME,
+      theme: currentTermTheme(),
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
@@ -209,6 +240,15 @@ export function TerminalPane({ cwd, active }: TerminalPaneProps) {
       setErrorMsg(null);
     };
   }, [cwd]);
+
+  // 应用切换浅/深色主题时同步切换 xterm 配色
+  useEffect(() => {
+    const sync = () => {
+      if (termRef.current) termRef.current.options.theme = currentTermTheme();
+    };
+    window.addEventListener(THEME_CHANGE_EVENT, sync);
+    return () => window.removeEventListener(THEME_CHANGE_EVENT, sync);
+  }, []);
 
   // 首次切到终端页签时再创建 PTY，避免为每个会话启动 shell
   useEffect(() => {

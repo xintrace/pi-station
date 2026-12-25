@@ -1594,16 +1594,39 @@ export function ChatThread({
     onQuote?.(popup.text);
   }
 
-  // 选区被清空（点击别处、Esc）时收起浮层
+  // 选区被清空（点击别处、Esc）时收起浮层；切会话也收起
   useEffect(() => {
     if (!selectionPopup) return;
     const onSelectionChange = () => {
       const sel = window.getSelection();
       if (!sel || sel.isCollapsed) setSelectionPopup(null);
     };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setSelectionPopup(null);
+        window.getSelection()?.removeAllRanges();
+        return;
+      }
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName ?? "";
+      const editing = tag === "INPUT" || tag === "TEXTAREA" || Boolean(target?.isContentEditable);
+      if (!editing && !e.metaKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === "q") {
+        e.preventDefault();
+        applySelectionQuote();
+      }
+    };
     document.addEventListener("selectionchange", onSelectionChange);
-    return () => document.removeEventListener("selectionchange", onSelectionChange);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("selectionchange", onSelectionChange);
+      window.removeEventListener("keydown", onKeyDown);
+    };
   }, [selectionPopup]);
+
+  useEffect(() => {
+    setSelectionPopup(null);
+  }, [sessionId]);
 
   // 每轮对话的轮末元数据（修改文件与 diff、token/费用/工具统计、分支/标签锚点 entryId）
   const roundMeta = useMemo(() => buildRoundMeta(messages, cwd), [messages, cwd]);
@@ -1872,13 +1895,15 @@ export function ChatThread({
           type="button"
           className="selection-quote"
           style={{ top: `${selectionPopup.top}px`, left: `${selectionPopup.left}px` }}
-          title={tr("引用所选内容到输入框")}
+          title={tr("引用所选内容到输入框（快捷键 Q）")}
           aria-label={tr("引用所选内容到输入框")}
+          aria-keyshortcuts="Q"
           onMouseDown={(e) => e.preventDefault()}
           onClick={applySelectionQuote}
         >
           <ChatIcon size={12} />
           {tr("引用")}
+          <kbd className="selection-quote-kbd">Q</kbd>
         </button>
       )}
       {!atBottom && (
