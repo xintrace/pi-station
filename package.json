@@ -1,6 +1,6 @@
 {
   "name": "pi-station",
-  "version": "0.0.6",
+  "version": "0.0.7",
   "type": "module",
   "description": "Pi Station — a lightweight, light-themed local web client for the pi coding agent",
   "license": "MIT",
