@@ -224,7 +224,6 @@ export function ContextMeter({
       >
         <GaugeIcon size={13} />
         {label}
-        {usage && <span className="ctx-cost">{fmtCost(usage.cost)}</span>}
       </button>
       {open && (
         <div className="hint-pop ctx-pop">

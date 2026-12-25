@@ -5,9 +5,9 @@
   --line-soft: #f0f0f2;
   --text: #1f2328;
   --muted: #545a64;
-  --faint: #7e8490;
+  --faint: #667085;
   --blue: #2563eb;
-  --green: #16a34a;
+  --green: #15803d;
   --amber: #b45309;
   --red: #dc2626;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -200,12 +200,13 @@ button:focus-visible, textarea:focus-visible {
   display: flex; align-items: center; gap: 6px;
   width: 100%; text-align: left;
   padding: 2px 0;
-  font: 12px var(--mono); color: var(--muted);
+  font: 12.5px var(--mono); color: var(--muted);
 }
 .tool-head:hover { color: var(--muted); }
-.tool-head .name { color: #3f4650; }
+.tool-head .name { color: #2f3742; }
 .tool-head .arg {
   flex: 1; min-width: 0;
+  color: #4b5563;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .tool-head .st { flex: none; display: inline-flex; align-items: center; gap: 4px; font-size: 11px; }
@@ -220,7 +221,7 @@ button:focus-visible, textarea:focus-visible {
   display: none;
   margin: 4px 0 2px; padding: 8px 10px;
   border-left: 2px solid var(--line);
-  font: 11.5px/1.6 var(--mono); color: #5b6470;
+  font: 11.5px/1.6 var(--mono); color: #4b5563;
   white-space: pre; overflow: auto; max-height: 200px;
 }
 .tool.open .tool-body { display: block; }
@@ -948,9 +949,6 @@ button:focus-visible, textarea:focus-visible {
 .draft-picker-bar .hint-btn { font: inherit; padding: 2px 6px; }
 .hint-btn.with-icon { display: inline-flex; align-items: center; gap: 4px; }
 .hint-btn.with-icon svg { flex: none; opacity: .85; }
-/* Context 按钮上的当前会话累计费用，常驻可见 */
-.ctx-cost { font: 10.5px/1 var(--mono); color: var(--faint); font-variant-numeric: tabular-nums; }
-.hint-btn:hover .ctx-cost, .hint-btn[aria-expanded="true"] .ctx-cost { color: var(--muted); }
 .hint-btn-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 240px; }
 
 /* 添加新目录内联输入 */
@@ -1276,18 +1274,18 @@ button:focus-visible, textarea:focus-visible {
 .thinking { margin: 2px 0; }
 .thinking-head {
   display: inline-flex; align-items: center; gap: 5px;
-  font: 11.5px var(--mono); color: var(--faint);
+  font: 12px var(--mono); color: var(--muted);
   padding: 1px 4px; margin-left: -4px; border-radius: 4px;
 }
-.thinking-head:hover { color: var(--muted); background: #f3f3f5; }
+.thinking-head:hover { color: var(--text); background: #f3f3f5; }
 .thinking-head .arrow { display: inline-flex; align-items: center; transition: transform .15s; }
 .thinking-head > svg { flex: none; color: var(--faint); }
 .thinking.open .arrow { transform: rotate(90deg); }
-.thinking-len { color: var(--faint); font-size: 10.5px; }
+.thinking-len { color: var(--faint); font-size: 11px; }
 .thinking-body {
   margin: 4px 0 4px; padding: 8px 10px;
   border-left: 2px solid var(--line);
-  font: 12px/1.6 var(--mono); color: #6b7280;
+  font: 12px/1.6 var(--mono); color: #4b5563;
   white-space: pre-wrap; overflow-wrap: anywhere;
   max-height: 320px; overflow: auto;
 }
@@ -1979,9 +1977,9 @@ svg.file-type-icon.file-type-video { color: #c2185b; }
 .round-label-btn span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .round-label-btn:hover { background: #f5f5f7; color: var(--text); border-color: var(--line); }
 .round-label-btn.on { color: var(--amber); background: #fffbeb; border-color: #f5deb3; }
-.round-stats { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font: 11px/1.5 var(--mono); color: var(--muted); font-variant-numeric: tabular-nums; }
-.round-stat.cache { color: #5b7a99; }
-.round-stat.tps { color: #5b7a99; }
+.round-stats { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font: 11.5px/1.5 var(--mono); color: var(--muted); font-variant-numeric: tabular-nums; }
+.round-stat.cache { color: #3b6fb6; }
+.round-stat.tps { color: #3b6fb6; }
 .round-stat.has-err { color: var(--red); }
 .round-stat.model { color: var(--faint); }
 .round-flag { padding: 0 6px; border-radius: 4px; font-size: 10.5px; }
