@@ -115,10 +115,10 @@ test("server: POST /api/sessions/expand-references 展开历史会话且忽略�
     cwd: ROOT,
     env: {
       ...process.env,
-      PI_STATION_PORT: String(PORT),
-      PI_STATION_SESSIONS: sessionsRoot,
+      PIWEB_PORT: String(PORT),
+      PIWEB_SESSIONS: sessionsRoot,
       PI_CODING_AGENT_DIR: agentDir,
-      PI_STATION_PI_BIN: process.execPath, // 不会真正启动 RPC
+      PIWEB_PI_BIN: process.execPath, // 不会真正启动 RPC
     },
     stdio: "ignore",
   });

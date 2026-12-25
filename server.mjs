@@ -30,6 +30,15 @@ import {
 import { slimEntry, userMessagePreview } from "./server/session-shapes.mjs";
 import { createSessionParser } from "./server/session-reader.mjs";
 import {
+  openBrowser,
+  parseCli,
+  readPackageVersion,
+  removePidRecord,
+  resolveAgentDir,
+  runCliCommand,
+  writePidRecordSync,
+} from "./server/cli.mjs";
+import {
   buildSessionTranscript,
   expandSessionReferencesText,
   extractSessionRefIds,
@@ -37,9 +46,24 @@ import {
 
 const SIDECHAT_READONLY_EXT = fileURLToPath(new URL("./server/sidechat-readonly-ext.mjs", import.meta.url));
 
-const PORT = Number(process.env.PI_STATION_PORT ?? 30142);
-const HOST = process.env.PI_STATION_HOST ?? "127.0.0.1";
-const SESSIONS_ROOT = process.env.PI_STATION_SESSIONS ?? join(homedir(), ".pi", "agent", "sessions");
+// 命令行入口：help/version/status/stop/open/update 在处理请求前直接退出
+const cli = parseCli(process.argv.slice(2));
+if (cli.error) {
+  console.error(`[piweb] ${cli.error}`);
+  console.error("Run 'piweb --help' for usage.");
+  process.exit(1);
+}
+const STATION_VERSION = readPackageVersion();
+const cliExit = await runCliCommand(cli, { version: STATION_VERSION });
+if (cliExit !== null) process.exit(cliExit);
+
+const PORT = cli.port ?? Number(process.env.PIWEB_PORT ?? process.env.PI_STATION_PORT ?? 30142);
+const HOST = cli.host ?? process.env.PIWEB_HOST ?? process.env.PI_STATION_HOST ?? "127.0.0.1";
+const SESSIONS_ROOT =
+  cli.sessions ??
+  process.env.PIWEB_SESSIONS ??
+  process.env.PI_STATION_SESSIONS ??
+  join(homedir(), ".pi", "agent", "sessions");
 const AGENT_DIR = resolve(process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent"));
 const UPLOADS_DIR = join(AGENT_DIR, "pi-station-uploads");
 // 侧边聊天目录：以当前会话 fork 出的临时分支放在会话根目录之外，不进入会话列表
@@ -167,7 +191,7 @@ async function parseSessionFile(file) {
   return sessionParser.parseSessionFile(file);
 }
 
-// 归档状态存 pi-station 自己的 JSON 文件，不改 pi 的 session 文件
+// 归档状态存 piweb 自己的 JSON 文件（沿用 pi-station-* 文件名以兼容已有数据），不改 pi 的 session 文件
 const ARCHIVE_FILE = join(homedir(), ".pi", "agent", "pi-station-archived.json");
 let archivedIds = new Set();
 
@@ -183,12 +207,12 @@ async function saveArchivedIds() {
   await writeFile(ARCHIVE_FILE, JSON.stringify([...archivedIds], null, 2), "utf8").catch(() => {});
 }
 
-// 被 Pi Station 关闭的模型：存 pi-station 自己的 JSON，不改 pi 的 models.json（内置模型也无法在其中关闭）
+// 被 piweb 关闭的模型：存自己的 JSON（沿用 pi-station-* 文件名以兼容已有数据），不改 pi 的 models.json（内置模型也无法在其中关闭）
 const DISABLED_MODELS_FILE = join(AGENT_DIR, "pi-station-disabled-models.json");
 // 供应商配置（models.json）与首次引导状态
 const providerService = createProviderService({
   agentDir: AGENT_DIR,
-  piBin: process.env.PI_STATION_PI_BIN ?? "pi",
+  piBin: process.env.PIWEB_PI_BIN ?? process.env.PI_STATION_PI_BIN ?? "pi",
 });
 let disabledModelKeys = new Set();
 
@@ -777,8 +801,36 @@ const server = createServer(async (req, res) => {
   }
 });
 
+server.on("error", (err) => {
+  if (err?.code === "EADDRINUSE") {
+    console.error(`[piweb] port ${PORT} is already in use; try --port <other>`);
+  } else {
+    console.error(`[piweb] ${err?.message ?? err}`);
+  }
+  process.exit(1);
+});
+
+// pid 文件供 `piweb status` / `stop` 定位实例；退出时清理
+let pidFileCleaned = false;
+function cleanupPidFile() {
+  if (pidFileCleaned) return;
+  pidFileCleaned = true;
+  removePidRecord(resolveAgentDir(), PORT);
+}
+process.on("exit", cleanupPidFile);
+for (const signal of ["SIGINT", "SIGTERM"]) {
+  process.on(signal, () => {
+    cleanupPidFile();
+    process.exit(0);
+  });
+}
+
 server.listen(PORT, HOST, () => {
-  console.log(`[pi-station] http://${HOST}:${PORT}  sessions=${SESSIONS_ROOT}`);
+  writePidRecordSync(resolveAgentDir(), { port: PORT, host: HOST, version: STATION_VERSION });
+  const displayHost = HOST === "0.0.0.0" || HOST === "::" ? "127.0.0.1" : HOST;
+  const url = `http://${displayHost}:${PORT}`;
+  console.log(`[piweb] ${url}  sessions=${SESSIONS_ROOT}`);
+  if (cli.open) openBrowser(url);
   // 启动后后台预热 npm 最新版本缓存，打开新会话时立即返回无需等待远端查询
   void getVersions(import.meta.dirname, AGENT_DIR).catch(() => {});
 });
@@ -790,7 +842,7 @@ const rpcChannel = createSseChannel({});
 const rpcHosts = new Map();            // sessionFile/cwd/new-key -> { child, pending, sessionFile, ... }
 // 每个 sessionFile 当前流式输出的快照：新窗口/切回会话时恢复实时文本，不必等下一段 delta
 const liveTurns = new Map();           // sessionFile -> { running, text, thinking, thinkingActive, startedAt }
-const PI_BIN = process.env.PI_STATION_PI_BIN ?? "pi";
+const PI_BIN = process.env.PIWEB_PI_BIN ?? process.env.PI_STATION_PI_BIN ?? "pi";
 
 /** 运行 pi 子命令（如 pi install），收集输出；超时后强制结束 */
 function runPiCommand(args, cwd, timeoutMs = 180000) {
@@ -952,8 +1004,9 @@ function startHost(cwd, sessionFile) {
   const env = { ...process.env };
   if (isSideChat) {
     args.push("-e", SIDECHAT_READONLY_EXT);
-    env.PI_STATION_SIDECHAT = "1";
+    env.PIWEB_SIDECHAT = "1";
   } else {
+    delete env.PIWEB_SIDECHAT;
     delete env.PI_STATION_SIDECHAT;
   }
   const child = spawn(PI_BIN, args, {
@@ -2042,7 +2095,7 @@ async function handleRequest(req, res, url, path) {
       if (!sessionFile.endsWith(".jsonl") || !existsSync(sessionFile)) {
         return json(res, 404, { error: "session not found" });
       }
-      tmpPath = join(tmpdir(), `pi-station-export-${randomUUID()}.html`);
+      tmpPath = join(tmpdir(), `piweb-export-${randomUUID()}.html`);
       const rec = await rpcSend(cwd, sessionFile, {
         id: `export-${Date.now()}`,
         type: "export_html",

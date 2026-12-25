@@ -1,18 +1,18 @@
-# Pi Station
+# piweb
 
-[![npm version](https://img.shields.io/npm/v/pi-station.svg)](https://www.npmjs.com/package/pi-station)
-[![npm downloads](https://img.shields.io/npm/dm/pi-station.svg)](https://www.npmjs.com/package/pi-station)
-[![license](https://img.shields.io/npm/l/pi-station.svg)](https://github.com/xintrace/pi-station/blob/main/LICENSE)
+[![npm version](https://img.shields.io/npm/v/piweb.svg)](https://www.npmjs.com/package/piweb)
+[![npm downloads](https://img.shields.io/npm/dm/piweb.svg)](https://www.npmjs.com/package/piweb)
+[![license](https://img.shields.io/npm/l/piweb.svg)](https://github.com/xintrace/pi-station/blob/main/LICENSE)
 
 [English](./README.md) | 简体中文 | [介绍页](https://xintrace.github.io/pi-station/)
 
-一个轻量、浅色主题的本地 Web 客户端，用于 [pi coding agent](https://github.com/badlogic/pi-mono)。Pi Station 直接读取 `~/.pi/agent/sessions` 下的会话 JSONL 文件，并通过 `pi --mode rpc` 与 pi 通信，支持发送提示词、引导或中止回合、切换模型与思考等级，以及管理会话和配置——除 React 外不依赖任何 UI 框架。
+一个轻量、浅色主题的本地 Web 客户端，用于 [pi coding agent](https://github.com/badlogic/pi-mono)。piweb 直接读取 `~/.pi/agent/sessions` 下的会话 JSONL 文件，并通过 `pi --mode rpc` 与 pi 通信，支持发送提示词、引导或中止回合、切换模型与思考等级，以及管理会话和配置——除 React 外不依赖任何 UI 框架。
 
 ## 截图
 
 > 这里展示的所有会话、文件路径、diff、provider 和配置值均为**模拟数据**，仅用于示意。
 
-![Pi Station 主界面，包含 edit diff 卡片和 Git diff 面板](https://xintrace.github.io/pi-station/screenshots/chat-workspace.png)
+![piweb 主界面，包含 edit diff 卡片和 Git diff 面板](https://xintrace.github.io/pi-station/screenshots/chat-workspace.png)
 
 三栏布局：左侧按项目分组的会话列表，中间为富文本消息历史（thinking 块、行级 `edit` diff 卡片、`bash` 工具卡片、Markdown 表格和语法高亮代码块），支持分支/书签导航和本轮编辑文件摘要，右侧上下文面板包含工作区 Git diff、文件、终端和侧边聊天标签页。
 
@@ -20,13 +20,13 @@
 
 需要 Node.js >= 20.11，并已安装 `pi` CLI 且可在 `PATH` 中找到。
 
-从 npm 安装（[`pi-station`](https://www.npmjs.com/package/pi-station)）：
+从 npm 安装（[`piweb`](https://www.npmjs.com/package/piweb)）：
 
 ```bash
-npx pi-station               # 免安装直接运行，打开 http://127.0.0.1:30142
+npx piweb               # 免安装直接运行，打开 http://127.0.0.1:30142
 # 或
-npm install -g pi-station
-pi-station
+npm install -g piweb
+piweb
 ```
 
 从本地源码运行：
@@ -43,14 +43,42 @@ npm run dev:api   # API + RPC 桥接，端口 30142
 npm run dev       # Vite 开发服务器，端口 30143，将 /api 代理到 30142
 ```
 
+### 命令行
+
+全局安装后，`piweb` 与短别名 `pis` 完全等价：
+
+```bash
+piweb                    # 启动，默认 http://127.0.0.1:30142
+piweb --open             # 启动并打开浏览器
+piweb --port 30150       # 使用其他端口启动
+pis status                    # 查看运行中的实例
+pis open                      # 在浏览器中打开运行中的实例
+pis stop --port 30142         # 停止指定端口的实例（--all 停止全部实例）
+pis update                    # 更新全局安装（--check 仅检查版本）
+pis --version                 # 查看已安装版本
+pis --help                    # 查看完整帮助
+```
+
+| 命令 | 说明 |
+| --- | --- |
+| `piweb [start]` | 启动服务（默认行为） |
+| `piweb status` | 查看运行中的实例 |
+| `piweb stop [--port N] [--all]` | 停止运行中的实例 |
+| `piweb open [--port N]` | 在浏览器中打开运行中的实例 |
+| `piweb update [--check]` | 更新全局安装，或仅检查版本 |
+| `piweb version` | 查看已安装版本（`-v`、`--version`） |
+| `piweb help` | 查看帮助（`-h`、`--help`） |
+
+启动选项：`-p, --port <port>`、`-H, --host <host>`、`--sessions <dir>`、`--open` / `--no-open`。
+
 ### 环境变量
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `PI_STATION_PORT` | `30142` | HTTP 监听端口 |
-| `PI_STATION_HOST` | `127.0.0.1` | HTTP 监听地址 |
-| `PI_STATION_SESSIONS` | `~/.pi/agent/sessions` | 会话 JSONL 文件根目录 |
-| `PI_STATION_PI_BIN` | `pi` | 用于启动 RPC 宿主的 `pi` 可执行文件路径 |
+| `PIWEB_PORT` | `30142` | HTTP 监听端口 |
+| `PIWEB_HOST` | `127.0.0.1` | HTTP 监听地址 |
+| `PIWEB_SESSIONS` | `~/.pi/agent/sessions` | 会话 JSONL 文件根目录 |
+| `PIWEB_PI_BIN` | `pi` | 用于启动 RPC 宿主的 `pi` 可执行文件路径 |
 | `PI_CODING_AGENT_DIR` | `~/.pi/agent` | Pi agent 目录（settings、models、MCP、agents、skills） |
 
 ## 功能特性
@@ -166,7 +194,7 @@ npm run build      # 生产构建
 
 ## 已知限制
 
-- **共享会话文件**：不要向同时被其他 pi 进程（例如本地 TUI 或 pi-web 实例）使用的会话发送消息。每个 Pi Station RPC 宿主都是独立的 `pi` 进程，会写入同一个会话 JSONL 文件。
+- **共享会话文件**：不要向同时被其他 pi 进程（例如本地 TUI 或 pi-web 实例）使用的会话发送消息。每个 piweb RPC 宿主都是独立的 `pi` 进程，会写入同一个会话 JSONL 文件。
 - **终端访问**：内嵌终端使用本地 PTY，仅适用于 `127.0.0.1` 访问；默认以 `$SHELL`（macOS 上为 `/bin/zsh`）作为登录 shell。
 - **多窗口查看**：在其他标签页或窗口打开同一活跃会话时，切回时会从服务端的 `liveTurn` 缓存恢复流式文本和 thinking 快照。
 - **语言**：UI 文案以中文为键并附带英文词典；英文浏览器默认显示英文，其余默认显示中文（可在设置中调整）。

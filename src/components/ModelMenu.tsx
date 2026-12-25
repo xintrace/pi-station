@@ -164,7 +164,7 @@ export function ModelMenu({ cwd, sessionFile, label, onPicked }: ModelMenuProps)
     label === m.id || label === `${m.provider}/${m.id}`;
 
   return (
-    <div className="hint-menu" ref={wrapRef}>
+    <div className="hint-menu model-hint-menu" ref={wrapRef}>
       <button
         type="button"
         className="hint-btn with-icon"

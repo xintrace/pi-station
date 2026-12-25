@@ -1,7 +1,7 @@
 {
-  "name": "Pi Station",
-  "short_name": "Pi Station",
-  "description": "Pi Station — 浅色、简洁的 pi coding agent 本地客户端",
+  "name": "piweb",
+  "short_name": "piweb",
+  "description": "piweb — 浅色、简洁的 pi coding agent 本地客户端",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

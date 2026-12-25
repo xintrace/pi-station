@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 const PI_PKG = "@earendil-works/pi-coding-agent";
-const STATION_PKG = "pi-station";
+const STATION_PKG = "piweb";
 const LATEST_TTL_OK = 10 * 60 * 1000;
 
 // 只缓存远端 npm 查询结果；本地已安装版本每次实时读取，避免升级后仍显示旧版本
@@ -126,7 +126,7 @@ function buildEntry(current, latest) {
  * 缓存缺失或过期时在后台异步刷新（15 秒节流）；仅显式 force 时同步等待刷新完成。
  */
 export async function getVersions(rootDir, agentDir, options = {}) {
-  const registry = options.registry || process.env.PI_STATION_NPM_REGISTRY || "https://registry.npmjs.org";
+  const registry = options.registry || process.env.PIWEB_NPM_REGISTRY || process.env.PI_STATION_NPM_REGISTRY || "https://registry.npmjs.org";
   const force = Boolean(options.force);
   const stale = !latestCache || latestCache.station === null || latestCache.pi === null || Date.now() - latestCache.at >= LATEST_TTL_OK;
   if (force) {

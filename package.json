@@ -1,8 +1,8 @@
 {
-  "name": "pi-station",
+  "name": "piweb",
   "version": "0.0.10",
   "type": "module",
-  "description": "Pi Station — a lightweight, light-themed local web client for the pi coding agent",
+  "description": "piweb — a lightweight, light-themed local web client for the pi coding agent",
   "license": "MIT",
   "author": "ligudian",
   "homepage": "https://xintrace.github.io/pi-station/",
@@ -25,7 +25,8 @@
     "node": ">=20.11.0"
   },
   "bin": {
-    "pi-station": "server.mjs"
+    "piweb": "server.mjs",
+    "pis": "server.mjs"
   },
   "files": [
     "dist",

@@ -3,7 +3,7 @@ import { checkSidechatBashCommand, isSidechatToolCallAllowed } from "./sidechat-
 
 export default function sidechatReadonlyExtension(pi) {
   pi.on("tool_call", (event) => {
-    if (process.env.PI_STATION_SIDECHAT !== "1") return undefined;
+    if ((process.env.PIWEB_SIDECHAT ?? process.env.PI_STATION_SIDECHAT) !== "1") return undefined;
     return isSidechatToolCallAllowed(event.toolName, event.input, () => {
       try {
         return pi.getAllTools?.() ?? [];
@@ -14,7 +14,7 @@ export default function sidechatReadonlyExtension(pi) {
   });
 
   pi.on("user_bash", (event) => {
-    if (process.env.PI_STATION_SIDECHAT !== "1") return undefined;
+    if ((process.env.PIWEB_SIDECHAT ?? process.env.PI_STATION_SIDECHAT) !== "1") return undefined;
     const reason = checkSidechatBashCommand(event.command);
     if (reason) {
       return {

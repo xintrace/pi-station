@@ -89,10 +89,13 @@ button:focus-visible, textarea:focus-visible {
 .app { height: 100vh; display: flex; }
 .sidebar-slot {
   position: relative; flex: none; min-height: 0; display: flex; overflow: hidden;
+  width: var(--sb-width, 260px);
   transition: width .24s cubic-bezier(.22, 1, .36, 1);
 }
+.sidebar-slot.closed { width: 0; }
 .sidebar-slot-inner {
   position: relative; display: flex; flex: none; height: 100%; min-height: 0;
+  width: var(--sb-width, 260px);
   transition: opacity .18s ease;
 }
 .sidebar-slot.closed .sidebar-slot-inner { opacity: 0; }
@@ -274,8 +277,9 @@ button:focus-visible, textarea:focus-visible {
   color: var(--muted);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.tool-head .st { flex: none; display: inline-flex; align-items: center; gap: 4px; font-size: 11px; }
-.tool-head .st svg { flex: none; }
+.tool-head .st { flex: 0 1 auto; min-width: 0; display: inline-flex; align-items: center; gap: 4px; font-size: 11px; }
+.tool-head .st svg, .tool-head .st .spinner { flex: none; }
+.tool-head .st-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tool-head .st.ok { color: var(--green); }
 .tool-head .st.run { color: var(--blue); }
 .tool-head .st.err { color: var(--red); }
@@ -369,7 +373,7 @@ button:focus-visible, textarea:focus-visible {
 /* ===== 右侧面板 ===== */
 .panel {
   position: relative;
-  width: 300px; flex: none;
+  width: var(--panel-w, 300px); flex: none;
   display: flex; flex-direction: column; min-height: 0;
   overflow: hidden;
   border-left: 1px solid transparent;
@@ -377,7 +381,7 @@ button:focus-visible, textarea:focus-visible {
   transition: width .24s cubic-bezier(.22, 1, .36, 1), border-color .2s ease;
 }
 .panel.open { border-left-color: var(--line); }
-.panel:not(.open) { pointer-events: none; }
+.panel:not(.open) { pointer-events: none; width: 0; }
 .panel > .panel-head, .panel > .panel-body { min-width: var(--panel-w, 300px); }
 .panel-head { flex: none; display: flex; align-items: center; border-bottom: 1px solid var(--line-soft); }
 .panel-head .tabs { flex: 1; min-width: 0; border-bottom: 0; padding-right: 0; scrollbar-width: none; }
@@ -624,12 +628,7 @@ button:focus-visible, textarea:focus-visible {
 }
 .icon-btn svg, .new-btn svg, .send-btn svg, .path-up svg, .attach-btn svg { display: block; }
 
-@media (max-width: 900px) {
-  .sidebar-slot { display: none; }
-  .panel { position: fixed; top: 0; right: 0; bottom: 0; z-index: 10; box-shadow: -8px 0 24px rgba(0, 0, 0, .06); }
-}
-@media (max-width: 1024px) {
-}
+
 
 /* 空态 / 加载态 */
 .placeholder {
@@ -840,6 +839,7 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 
 /* ===== 输入框下方控件（模型 / 思考）与排队条 ===== */
 .hint { position: relative; align-items: center; }
+.hint-controls, .hint-info { display: contents; }
 .hint-menu { position: relative; display: inline-flex; }
 .hint-btn {
   font: inherit; color: var(--muted);
@@ -1624,7 +1624,7 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 
 .set-note { margin-top: 20px; padding-top: 12px; border-top: 1px solid var(--line-soft); font-size: 12px; color: var(--faint); line-height: 1.6; }
 
-/* Pi Station 页签 */
+/* piweb 页签 */
 .set-dir-list {
   grid-column: 2 / -1;
   margin-top: 2px; display: flex; flex-direction: column;
@@ -3330,3 +3330,206 @@ body.code-wrap .code-block pre code { white-space: pre-wrap; overflow-wrap: anyw
 [data-theme="dark"] svg.file-type-icon.file-type-archive { color: #d2b48c; }
 [data-theme="dark"] svg.file-type-icon.file-type-audio { color: #39c5cf; }
 [data-theme="dark"] svg.file-type-icon.file-type-video { color: #f778ba; }
+
+/* ===== 移动端适配（≤ 900px） ===== */
+@media (max-width: 900px) {
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+  body { overscroll-behavior: none; }
+  button { -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
+
+  .app { height: 100vh; height: 100dvh; }
+
+  /* 侧边栏：覆盖式抽屉，默认收起，可通过左上角按钮展开 */
+  .sidebar-slot,
+  .sidebar-slot.closed {
+    position: fixed; top: 0; bottom: 0; left: 0; z-index: 60;
+    width: min(86vw, 340px); height: 100vh; height: 100dvh;
+    background: var(--bg);
+    transform: translateX(-100%);
+    visibility: hidden;
+    transition: transform .24s cubic-bezier(.22, 1, .36, 1), visibility .24s;
+    box-shadow: none;
+  }
+  .sidebar-slot.open {
+    transform: translateX(0);
+    visibility: visible;
+    box-shadow: 8px 0 28px rgba(0, 0, 0, .18);
+  }
+  .sidebar-slot-inner { width: 100%; height: 100%; opacity: 1; }
+  .sidebar-slot.closed .sidebar-slot-inner { opacity: 1; }
+  .sidebar-slot .sidebar {
+    width: 100%; border-right: 0;
+    padding: calc(12px + env(safe-area-inset-top, 0px)) 8px calc(12px + env(safe-area-inset-bottom, 0px));
+  }
+  .sb-resizer { display: none; }
+  .sb-backdrop {
+    position: fixed; inset: 0; z-index: 55;
+    background: rgba(20, 24, 32, .38);
+    animation: sb-backdrop-in .16s ease-out;
+  }
+  @keyframes sb-backdrop-in { from { opacity: 0; } to { opacity: 1; } }
+
+  /* 侧栏项触控目标 */
+  .new-btn { padding: 9px 10px; margin: 0 4px 10px; font-size: 14px; }
+  .repo { padding: 14px 8px 5px; font-size: 12px; }
+  .session { padding: 9px 10px 9px 20px; font-size: 14px; }
+  .session-actions { opacity: 1; pointer-events: auto; right: 2px; }
+  .session-actions button { width: 28px; height: 28px; }
+  .session-row:has(.side-loading) .session-actions { right: 28px; }
+  .sb-search input { height: 36px; font-size: 16px; border-radius: 8px; }
+  .sb-search-clear { width: 30px; height: 30px; }
+  .sb-settings { padding: 9px 8px; font-size: 13px; }
+  .icon-btn { width: 36px; height: 36px; border-radius: 8px; }
+  .icon-btn.sm { width: 32px; height: 32px; }
+
+  /* 顶部栏与安全区 */
+  .head {
+    padding: calc(8px + env(safe-area-inset-top, 0px)) 50px 8px 12px;
+    min-height: calc(52px + env(safe-area-inset-top, 0px));
+  }
+  .head .title { font-size: 14px; }
+  .head-expand-btn {
+    left: 8px;
+    top: calc(8px + env(safe-area-inset-top, 0px));
+    width: 36px; height: 36px;
+  }
+  .head.sb-closed .head-inner { padding-left: 30px; }
+  .window-actions { top: calc(8px + env(safe-area-inset-top, 0px)); right: 6px; }
+  .window-actions .icon-btn { width: 36px; height: 36px; }
+
+  /* 聊天内容 */
+  /* 会话行：常显操作按钮，为右侧按钮预留空间，避免标题被遮挡 */
+  .session-row .session,
+  .session-row:hover .session,
+  .session-row:has(:focus-visible) .session { padding-right: 68px; }
+  .session-row .session:has(.side-loading),
+  .session-row:hover .session:has(.side-loading),
+  .session-row:has(:focus-visible) .session:has(.side-loading) { padding-right: 94px; }
+  .session-row.archived-row .session,
+  .session-row.archived-row:hover .session,
+  .session-row.archived-row:has(:focus-visible) .session { padding-right: 94px; }
+  .session-row.archived-row .session:has(.side-loading),
+  .session-row.archived-row:hover .session:has(.side-loading),
+  .session-row.archived-row:has(:focus-visible) .session:has(.side-loading) { padding-right: 120px; }
+  .session-row.selectable .session,
+  .session-row.selectable:hover .session,
+  .session-row.selectable:has(:focus-visible) .session { padding-right: 8px; }
+
+  .stream { padding: 14px 14px 24px; gap: 14px; }
+  .chat-toolbar { padding: 8px 14px 0; }
+  .notice { padding: 2px 14px 6px; }
+  .user-msg { max-width: 92%; }
+  .user-images img, .tool-images img { max-width: min(220px, 100%); }
+  .msg-rail { width: 18px; }
+  .rail-lock { width: 18px; height: 18px; border-radius: 5px; }
+  .rail-menu { width: min(280px, calc(100vw - 52px)); right: calc(100% + 4px); top: 4px; bottom: 4px; }
+  .msg-actions { opacity: 1; top: -10px; right: 0; }
+  .msg-action { width: 28px; height: 28px; }
+  .tool-head { padding: 6px 0; font-size: 12.5px; }
+  .tool-body { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .md pre, .md table { max-width: 100%; }
+  .selection-quote { padding: 6px 12px; font-size: 12px; }
+
+  /* 输入区（16px 避免 iOS 聚焦时页面缩放，底部兼容安全区） */
+  .composer-wrap { padding: 0 10px calc(10px + env(safe-area-inset-bottom, 0px)); }
+  .composer { padding: 5px 5px 5px 10px; gap: 4px; border-radius: 12px; }
+  .composer textarea {
+    font-size: 16px; line-height: 1.5;
+    min-height: 36px; max-height: 30vh; max-height: 30dvh;
+    padding: 6px 0;
+  }
+  .composer textarea::placeholder { font-size: 14px; }
+  .attach-btn, .send-btn { width: 38px; height: 38px; border-radius: 10px; }
+  /* 模型 / 思考强度 / 上下文等单行排布：模型名自适应省略，其余项固定宽度 */
+  .hint {
+    flex-direction: row; align-items: center; flex-wrap: nowrap;
+    gap: 2px; padding: 0 2px; margin-top: 6px; line-height: 1.5;
+  }
+  .hint .grow, .hint-keys, .side-chat-hint { display: none; }
+  .hint-controls, .hint-info { display: contents; }
+  .hint-btn { padding: 4px 4px; }
+  .hint-controls > .hint-btn { flex: 0 1 auto; min-width: 0; }
+  .hint-controls > .hint-btn > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .hint-controls > .hint-menu, .hint-info > .hint-menu, .hint-info > .ext-status-wrap { flex: none; min-width: 0; }
+  .hint-controls > .hint-menu.model-hint-menu { flex: 0 1 auto; min-width: 0; }
+  .hint-controls > .hint-menu.model-hint-menu .hint-btn { min-width: 0; max-width: 100%; }
+  .hint-controls > .hint-menu.model-hint-menu .hint-btn-text { flex: 0 1 auto; min-width: 0; max-width: 100%; }
+  .hint-pop.model-pop,
+  .hint-pop.model-menu-pop,
+  .hint .model-pop.dir-pop { width: min(340px, calc(100vw - 24px)); min-width: 0; }
+  .slash-pop { left: 0; right: 0; max-height: 45vh; }
+  .slash-item { padding: 9px 10px; }
+  .slash-name { font-size: 13px; }
+  .queue-item { padding: 3px 0; }
+  .draft-picker-bar { flex-wrap: wrap; gap: 6px; }
+
+  /* 右侧面板：全屏覆盖 */
+  .panel {
+    position: fixed; top: 0; right: 0; bottom: 0; left: 0;
+    z-index: 70; width: 100%; max-width: 100vw;
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+    box-shadow: none;
+  }
+  .panel.open { width: 100%; box-shadow: -8px 0 28px rgba(0, 0, 0, .18); }
+  .panel:not(.open) { width: 0; }
+  .panel > .panel-head, .panel > .panel-body { min-width: 0; }
+  .panel-resizer { display: none; }
+  .panel-head .tabs { padding: 6px 8px 0; }
+  .tab { padding: 9px 12px 10px; font-size: 13px; }
+  .pane { padding: 12px; }
+  .folder { padding: 12px 4px 4px; }
+  .file-row { padding: 9px 8px; gap: 8px; font-size: 13px; }
+  .viewer-back { padding: 7px 10px; font-size: 12px; }
+
+  /* 设置 / 引导 / 命令面板 */
+  .set-backdrop {
+    padding: 8px;
+    padding-top: calc(8px + env(safe-area-inset-top, 0px));
+    padding-bottom: calc(8px + env(safe-area-inset-bottom, 0px));
+  }
+  .set-dialog { height: calc(100vh - 16px); height: calc(100dvh - 16px); border-radius: 12px; }
+  /* 设置弹窗顶部：标题单独成行，标签栏整行 3 列换行展示全部入口，避免横向滚动裁切 */
+  .set-head {
+    height: auto; min-height: 0; padding: 0;
+    flex-wrap: wrap; align-items: center;
+  }
+  .set-title {
+    flex: 1 1 auto; height: 46px;
+    padding: 0 52px 0 16px; font-size: 15px;
+  }
+  .set-head-spacer { display: none; }
+  .set-tabs {
+    flex: 1 0 100%; display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    height: auto; margin: 0; padding: 2px 8px 4px;
+    gap: 0 2px; overflow: visible;
+    border-top: 1px solid var(--line-soft);
+  }
+  .set-tab {
+    flex: initial; min-width: 0; height: 36px;
+    padding: 0 2px; font-size: 12px; gap: 4px;
+  }
+  .set-tab svg { width: 14px; height: 14px; }
+  .set-close {
+    top: 5px; right: 8px;
+    width: 36px; height: 36px;
+  }
+  .set-dialog input:not([type="range"]):not([type="checkbox"]),
+  .set-dialog textarea,
+  .set-dialog select,
+  .set-dialog .set-select-trigger,
+  .set-dialog input.set-nav-search { font-size: 16px; }
+  .set-dialog input:not([type="range"]):not([type="checkbox"]),
+  .set-dialog .set-select-trigger { height: 40px; }
+  .set-dialog input.set-nav-search { width: 140px; }
+  .set-nav-item { padding: 8px 10px; }
+  .set-mini-btn { height: 34px; }
+  .set-foot .btn, .pv-foot .btn, .ob-foot .btn { min-height: 36px; }
+  .ob-backdrop { padding: 10px; }
+  .ob-dialog { padding: 18px 16px; max-height: calc(100dvh - 20px); }
+  .palette-backdrop { padding: 8vh 10px calc(10px + env(safe-area-inset-bottom, 0px)); }
+  .palette { max-height: 72vh; }
+  .palette-item { padding: 10px; font-size: 14px; }
+  .confirm-backdrop { padding: 16px; }
+}

@@ -14,7 +14,7 @@ interface VersionsPayload {
   checkedAt: number;
 }
 
-const STATION_UPGRADE_CMD = "npm install -g pi-station@latest";
+const STATION_UPGRADE_CMD = "npm install -g piweb@latest";
 const PI_UPGRADE_CMD = "pi update";
 
 export function VersionStatus() {
@@ -80,7 +80,7 @@ export function VersionStatus() {
 
   return (
     <div className="version-status">
-      {renderItem("station", "Pi Station", data.station, STATION_UPGRADE_CMD)}
+      {renderItem("station", "piweb", data.station, STATION_UPGRADE_CMD)}
       <span className="version-dot" aria-hidden="true">·</span>
       {renderItem("pi", "pi", data.pi, PI_UPGRADE_CMD)}
     </div>

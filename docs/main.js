@@ -1,4 +1,4 @@
-/* Pi Station 落地页：语言切换、主题切换、复制命令、版本徽章、滚动进度、功能 tabs、
+/* piweb 落地页：语言切换、主题切换、复制命令、版本徽章、滚动进度、功能 tabs、
    hero 演示动画、滚动 reveal 与截图预览。所有文案均为静态内容，不使用 innerHTML。 */
 
 (() => {
@@ -12,9 +12,9 @@
    * 中文文案直接取自 index.html 的初始 DOM（克隆保存、切换时还原）。
    */
   const EN = {
-    "page.title": "Pi Station — a local web client for the pi coding agent",
+    "page.title": "piweb — a local web client for the pi coding agent",
     "page.desc":
-      "Pi Station is a lightweight local web client for the pi coding agent: it reads session JSONL directly, drives conversations over pi --mode rpc, and manages sessions, files, a terminal, and settings in your browser.",
+      "piweb is a lightweight local web client for the pi coding agent: it reads session JSONL directly, drives conversations over pi --mode rpc, and manages sessions, files, a terminal, and settings in your browser.",
 
     "nav.features": "Features",
     "nav.interface": "Interface",
@@ -50,7 +50,7 @@
     "interface.open": "Open full size ↗",
     "interface.sim": "Illustration only: sessions, paths, diffs, and config values are mock data.",
     "interface.alt":
-      "Pi Station main workspace: sessions grouped in the sidebar, a thread with edit diff cards, and a Git diff panel on the right",
+      "piweb main workspace: sessions grouped in the sidebar, a thread with edit diff cards, and a Git diff panel on the right",
 
     "tab.sessions": "Sessions & branches",
     "tab.messages": "Messages & tools",
@@ -113,11 +113,11 @@
     "c1.title": "Run without installing",
     "c1.req": "Launch with npx, then open http://127.0.0.1:30142",
     "c1.hint":
-      "Pulls the latest version on first run; set `PI_STATION_PORT` to change the port.",
+      "Pulls the latest version on first run; set `PIWEB_PORT` to change the port.",
     "c2.title": "Install globally",
-    "c2.req": "Install the pi-station command for regular use",
+    "c2.req": "Install the piweb command for regular use",
     "c2.hint":
-      "Package page: [npmjs.com/package/pi-station](https://www.npmjs.com/package/pi-station)",
+      "Package page: [npmjs.com/package/piweb](https://www.npmjs.com/package/piweb)",
     "c3.title": "From source",
     "c3.req": "Clone the repository, build, and start",
     "c3.hint":
@@ -138,10 +138,10 @@
       "Listens on `127.0.0.1` only; every `/api/*` request and the terminal WebSocket validate `Origin`/`Host` (loopback or same-origin only). For remote access use an SSH tunnel, VPN, or an authenticated reverse proxy — don't expose it directly to the public internet.",
     "note.session.t": "Shared session files",
     "note.session.d":
-      "Don't send messages to a session that other pi processes (such as the local TUI or a pi-web instance) are using at the same time: each Pi Station RPC host is a separate `pi` process writing to the same session JSONL file.",
+      "Don't send messages to a session that other pi processes (such as the local TUI or a pi-web instance) are using at the same time: each piweb RPC host is a separate `pi` process writing to the same session JSONL file.",
 
     "footer.note":
-      "Sessions, paths, and configuration values in the screenshot are mock data. Pi Station and pi coding agent are the property of their respective authors.",
+      "Sessions, paths, and configuration values in the screenshot are mock data. piweb and pi coding agent are the property of their respective authors.",
   };
 
   const STORAGE_KEY = "pi-station-site-lang";
@@ -273,7 +273,7 @@
       el.setAttribute("alt", lang === "en" && key in EN ? EN[key] : zhAlt.get(el));
     }
     document.title =
-      lang === "en" ? EN["page.title"] : "Pi Station — pi coding agent 的本地 Web 客户端";
+      lang === "en" ? EN["page.title"] : "piweb — pi coding agent 的本地 Web 客户端";
     if (metaDesc) {
       if (!metaDesc.dataset.zhDesc) metaDesc.dataset.zhDesc = metaDesc.getAttribute("content") || "";
       metaDesc.setAttribute("content", lang === "en" ? EN["page.desc"] : metaDesc.dataset.zhDesc);
@@ -473,7 +473,7 @@
   if (pill && versionText && typeof fetch === "function") {
     const ctrl = typeof AbortController === "function" ? new AbortController() : null;
     const timeout = ctrl ? setTimeout(() => ctrl.abort(), 6000) : null;
-    fetch("https://registry.npmjs.org/pi-station/latest", {
+    fetch("https://registry.npmjs.org/piweb/latest", {
       headers: { Accept: "application/json" },
       signal: ctrl?.signal,
     })

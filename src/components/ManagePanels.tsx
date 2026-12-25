@@ -627,7 +627,7 @@ function ModelsPanel({ data, onNotify, onError, onReload, onDirtyChange }: Panel
                 })}
                 {active.models.length === 0 && <div className="mg-empty">{tr("该 provider 尚未配置模型")}</div>}
               </div>
-              <div className="mg-model-hint">{tr("开关仅影响 Pi Station 中的显示，不修改 models.json。")}</div>
+              <div className="mg-model-hint">{tr("开关仅影响 piweb 中的显示，不修改 models.json。")}</div>
             </>
           ) : (
             <div className="mg-empty">{tr("从左侧选择一个 provider，或点击「添加供应商」。")}</div>

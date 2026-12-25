@@ -63,10 +63,10 @@ test("server: 安全校验、ETag 与崩溃兜底", async (t) => {
     cwd: ROOT,
     env: {
       ...process.env,
-      PI_STATION_PORT: String(PORT),
-      PI_STATION_SESSIONS: sessionsRoot,
+      PIWEB_PORT: String(PORT),
+      PIWEB_SESSIONS: sessionsRoot,
       PI_CODING_AGENT_DIR: agentDir,
-      PI_STATION_PI_BIN: mockPi,
+      PIWEB_PI_BIN: mockPi,
     },
     stdio: "ignore",
   });
@@ -277,8 +277,8 @@ test("server: settings 扩展字段校验与项目信任接口", async (t) => {
     cwd: ROOT,
     env: {
       ...process.env,
-      PI_STATION_PORT: String(port),
-      PI_STATION_SESSIONS: join(temp, "sessions"),
+      PIWEB_PORT: String(port),
+      PIWEB_SESSIONS: join(temp, "sessions"),
       PI_CODING_AGENT_DIR: agentDir,
     },
     stdio: "ignore",

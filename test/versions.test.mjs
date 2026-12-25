@@ -36,7 +36,7 @@ test("GET /api/versions 返回当前版本与更新提示并支持缓存", async
     // 模拟慢速 npm 响应，验证接口不会被远端查询阻塞
     setTimeout(() => {
       res.writeHead(200, { "content-type": "application/json" });
-      if (req.url?.startsWith("/pi-station/")) {
+      if (req.url?.startsWith("/piweb/")) {
         res.end(JSON.stringify({ version: latest.station }));
       } else if (req.url?.includes("pi-coding-agent")) {
         res.end(JSON.stringify({ version: latest.pi }));
@@ -56,10 +56,10 @@ test("GET /api/versions 返回当前版本与更新提示并支持缓存", async
     cwd: ROOT,
     env: {
       ...process.env,
-      PI_STATION_PORT: String(port),
-      PI_STATION_SESSIONS: join(temp, "sessions"),
+      PIWEB_PORT: String(port),
+      PIWEB_SESSIONS: join(temp, "sessions"),
       PI_CODING_AGENT_DIR: agentDir,
-      PI_STATION_NPM_REGISTRY: `http://127.0.0.1:${registryPort}`,
+      PIWEB_NPM_REGISTRY: `http://127.0.0.1:${registryPort}`,
     },
     stdio: "ignore",
   });

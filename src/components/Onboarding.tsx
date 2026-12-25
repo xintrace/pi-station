@@ -79,7 +79,7 @@ export function Onboarding({ onFinish }: OnboardingProps) {
         className="ob-dialog"
         role="dialog"
         aria-modal="true"
-        aria-label={tr("欢迎使用 Pi Station")}
+        aria-label={tr("欢迎使用 piweb")}
       >
         <div className="ob-steps" aria-hidden="true">
           <span className={`ob-step ${step === "welcome" ? "on" : ""}`}>{tr("1 欢迎")}</span>
@@ -95,9 +95,9 @@ export function Onboarding({ onFinish }: OnboardingProps) {
           <>
             <div className="ob-hero">
               <span className="ob-kicker">{tr("首次运行引导")}</span>
-              <h2 className="ob-title">{tr("欢迎使用 Pi Station")}</h2>
+              <h2 className="ob-title">{tr("欢迎使用 piweb")}</h2>
               <p className="ob-sub">
-                {tr("Pi Station 是 pi 的可视化工作台。先用一两分钟配置一个模型供应商，就可以开始会话了。")}
+                {tr("piweb 是 pi 的可视化工作台。先用一两分钟配置一个模型供应商，就可以开始会话了。")}
               </p>
             </div>
             <div className="ob-features">

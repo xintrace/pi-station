@@ -22,7 +22,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {
-    console.error("[pi-station] 组件渲染异常", error, info);
+    console.error("[piweb] 组件渲染异常", error, info);
   }
 
   componentDidUpdate(prevProps: ErrorBoundaryProps) {

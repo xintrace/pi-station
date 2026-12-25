@@ -257,7 +257,7 @@ export function ContextPanel({ open, cwd, sessionFile = null, openRequest = null
   return (
     <aside
       className={`panel ${open ? "open" : ""}`}
-      style={{ width: open ? width : 0, "--panel-w": `${width}px` } as CSSProperties}
+      style={{ "--panel-w": `${width}px` } as CSSProperties}
       aria-label={tr("上下文面板")}
       aria-hidden={!open}
       inert={!open}

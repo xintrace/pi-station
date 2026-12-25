@@ -112,7 +112,7 @@ async function resolveCatalogFile(agentDir, piBin) {
     if (p && !candidates.includes(p)) candidates.push(p);
   };
 
-  const envDir = process.env.PI_STATION_PI_AI_DIR;
+  const envDir = process.env.PIWEB_PI_AI_DIR ?? process.env.PI_STATION_PI_AI_DIR;
   if (envDir) {
     push(join(envDir, "models.generated.js"));
     push(join(envDir, "dist", "models.generated.js"));
@@ -146,7 +146,7 @@ async function resolveCatalogFile(agentDir, piBin) {
     return null;
   };
 
-  const bin = await locateBin(piBin || process.env.PI_STATION_PI_BIN || "pi");
+  const bin = await locateBin(piBin || process.env.PIWEB_PI_BIN || process.env.PI_STATION_PI_BIN || "pi");
   if (bin) {
     // wrapper 上两级是 agent 目录（~/.pi/agent/bin/pi → ~/.pi/agent）
     await tryManaged(dirname(dirname(bin)));

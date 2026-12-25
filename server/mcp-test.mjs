@@ -81,7 +81,7 @@ async function runInChild(payload) {
   const runtimePath = await resolvePiDistPath(agentDir, piBin, "extensions/mcp/runtime.js");
   const runtime = await import(pathToFileURL(runtimePath).href);
   const { McpServerConnection, McpOAuthCredentialStore, McpServerLog, createDefaultTransport } = runtime;
-  const entry = { name: name || "test", config, source: "pi-station-test", scope: "global" };
+  const entry = { name: name || "test", config, source: "piweb-test", scope: "global" };
   const credentials = new McpOAuthCredentialStore();
   const providerToken = (() => {
     let runtimePromise = null;

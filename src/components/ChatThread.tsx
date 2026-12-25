@@ -334,7 +334,7 @@ const ToolRow = memo(function ToolRow({ tool }: { tool: ToolPart }) {
           {tool.status === "run" && <span className="spinner" />}
           {tool.status === "ok" && <CheckIcon size={12} />}
           {tool.status === "err" && <AlertIcon size={12} />}
-          {tr(tool.statusText).replace(/^[✓✕]\s*/, "")}
+          <span className="st-text">{tr(tool.statusText).replace(/^[✓✕]\s*/, "")}</span>
         </span>
       </button>
       {open && (hasBody || tool.status === "run") && (

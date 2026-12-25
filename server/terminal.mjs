@@ -90,7 +90,7 @@ function spawnTerminalPty(rec, cols, rows) {
       ...process.env,
       TERM: "xterm-256color",
       COLORTERM: "truecolor",
-      PI_STATION_TERMINAL: "1",
+      PIWEB_TERMINAL: "1",
     },
   });
   rec.pty = proc;

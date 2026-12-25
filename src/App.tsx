@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 
 import {
   expandFileRefs,
@@ -83,6 +83,13 @@ interface PendingEdit {
   replacesSource: boolean;
 }
 
+const MOBILE_QUERY = "(max-width: 900px)";
+
+/** 判断当前视口是否处于手机/窄屏布局（与 styles.css 的 900px 断点保持一致） */
+function isMobileViewport(): boolean {
+  return window.matchMedia(MOBILE_QUERY).matches;
+}
+
 export function App() {
   const tr = useT();
   const { sessions, error } = useSessions();
@@ -103,6 +110,32 @@ export function App() {
   } = useStationPrefs();
   const [activeId, setActiveId] = useState<string | null>(null);
   const [panelOpen, setPanelOpen] = useState(false);
+  const [isMobile, setIsMobile] = useState(isMobileViewport);
+
+  useEffect(() => {
+    const mq = window.matchMedia(MOBILE_QUERY);
+    const onChange = () => {
+      const mobile = mq.matches;
+      setIsMobile(mobile);
+      // 从桌面宽度缩到手机宽度时，收掉可能导致遮挡的侧栏与右侧面板
+      if (mobile) {
+        setSbOpen(false);
+        setPanelOpen(false);
+      }
+    };
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, [setSbOpen]);
+
+  // 手机端抽屉打开时，按 Esc 收起
+  useEffect(() => {
+    if (!isMobile || !sbOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setSbOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [isMobile, sbOpen, setSbOpen]);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<"models" | null>(null);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
@@ -129,7 +162,7 @@ export function App() {
   /** 后台会话完成后标记（侧栏绿点），选中会话时清除 */
   const [doneFiles, setDoneFiles] = useState<Set<string>>(() => new Set());
   /** 浏览器 tab 标题的基础文案（扩展 setTitle 可修改） */
-  const [baseTitle, setBaseTitle] = useState("Pi Station");
+  const [baseTitle, setBaseTitle] = useState("piweb");
   /** 用户不在页面时任务完成，在 tab 标题上显示「✓」提示；切回页面后清除 */
   const [tabDone, setTabDone] = useState(false);
   const [streaming, setStreaming] = useState(false);
@@ -562,7 +595,7 @@ export function App() {
           return next;
         });
       } else if (method === "setTitle") {
-        setBaseTitle(typeof rec.title === "string" && rec.title ? rec.title : "Pi Station");
+        setBaseTitle(typeof rec.title === "string" && rec.title ? rec.title : "piweb");
       } else if (method === "set_editor_text") {
         if (typeof rec.text === "string") {
           const keys = [String(rec._sessionFile ?? ""), String(rec._key ?? "")];
@@ -602,7 +635,7 @@ export function App() {
         notify(tr("「{name}」{kind}", { name, kind }), "warning");
         const hostKey = typeof rec._key === "string" ? rec._key : undefined;
         desktopNotify(
-          tr("Pi Station · {kind}", { kind }),
+          tr("piweb · {kind}", { kind }),
           `${name}${title ? ` — ${title}` : ""}`,
           `ui-${String(rec.id ?? key)}`,
           () => jumpToNotifiedSession(sf, hostKey),
@@ -918,7 +951,7 @@ export function App() {
     setToasts([]);
     setExtWidgets({});
     setRetryInfo(null);
-    setBaseTitle("Pi Station");
+    setBaseTitle("piweb");
     setTabDone(false);
     setRenaming(false);
     setStateModel("");
@@ -2283,17 +2316,31 @@ export function App() {
 
   return (
     <div className="app">
-      <div className={`sidebar-slot ${sbOpen ? "open" : "closed"}`} style={{ width: sbOpen ? sbWidth : 0 }} aria-hidden={!sbOpen} inert={!sbOpen}>
-        <div className="sidebar-slot-inner" style={{ width: sbWidth }}>
+      <div
+        className={`sidebar-slot ${sbOpen ? "open" : "closed"}`}
+        style={{ "--sb-width": `${sbWidth}px` } as CSSProperties}
+        aria-hidden={!sbOpen}
+        inert={!sbOpen}
+      >
+        <div className="sidebar-slot-inner">
           <Sidebar
             sessions={sidebarSessions}
             sessionIdAliases={sessionIdAliases}
             bumpSession={chatBump}
             activeId={current?.id ?? null}
             doneFiles={doneFiles}
-            onSelect={selectSession}
-            onNew={() => newSession()}
-            onNewIn={(cwd) => newSession(cwd)}
+            onSelect={(s) => {
+              selectSession(s);
+              if (isMobile) setSbOpen(false);
+            }}
+            onNew={() => {
+              newSession();
+              if (isMobile) setSbOpen(false);
+            }}
+            onNewIn={(cwd) => {
+              newSession(cwd);
+              if (isMobile) setSbOpen(false);
+            }}
             onToggleArchive={toggleArchiveSession}
             onDeleteSessions={(list) => void deleteSessionItems(list)}
             onRenameSession={renameSessionItem}
@@ -2302,7 +2349,10 @@ export function App() {
             onExportJson={(s) => void exportJsonSession(s)}
             onCloneSession={(s) => void cloneCurrentSession(s)}
             onCollapse={() => setSbOpen(false)}
-            onOpenSettings={() => setSettingsOpen(true)}
+            onOpenSettings={() => {
+              setSettingsOpen(true);
+              if (isMobile) setSbOpen(false);
+            }}
             onJumpToMatch={(file, entryId) => {
               const s = sessionsRef.current.find((x) => x.file === file);
               if (!s) {
@@ -2311,6 +2361,7 @@ export function App() {
               }
               selectSession(s);
               setJumpTarget(entryId ? { file, entryId, tick: Date.now() } : null);
+              if (isMobile) setSbOpen(false);
             }}
           />
           <div
@@ -2325,11 +2376,23 @@ export function App() {
         </div>
       </div>
 
+      {isMobile && sbOpen && <div className="sb-backdrop" aria-hidden="true" onClick={() => setSbOpen(false)} />}
+
       <main className="main">
         <header className={`head ${sbOpen ? "" : "sb-closed"}`}>
           {!sbOpen && (
             <>
-              <button type="button" className="icon-btn head-expand-btn" onClick={() => setSbOpen(true)} aria-label={tr("展开侧边栏")} aria-expanded={false} title={tr("展开侧边栏 (⌘B)")}>
+              <button
+                type="button"
+                className="icon-btn head-expand-btn"
+                onClick={() => {
+                  if (isMobile) setPanelOpen(false);
+                  setSbOpen(true);
+                }}
+                aria-label={tr("展开侧边栏")}
+                aria-expanded={false}
+                title={tr("展开侧边栏 (⌘B)")}
+              >
                 <PanelLeftIcon />
               </button>
             </>
@@ -2349,7 +2412,7 @@ export function App() {
               />
             ) : (
               <span className="title" onDoubleClick={onDraft ? undefined : startRename} title={onDraft ? tr("新会话") : tr("双击重命名")}>
-                {current?.name ? tr(current.name) : "Pi Station"}
+                {current?.name ? tr(current.name) : "piweb"}
               </span>
             )}
           </div>
@@ -2457,6 +2520,7 @@ export function App() {
           onRemoveQuote={(id) => setQuotesFor(activeIdRef.current ?? "", (prev) => prev.filter((q) => q.id !== id))}
           focusSignal={focusTick}
           isNew={messages.length === 0}
+          compact={isMobile}
           cwd={current?.cwd ?? null}
           commandsSource={current?.cwd && !draftPending ? { cwd: current.cwd, sessionFile: current.file } : null}
           above={
@@ -2562,7 +2626,13 @@ export function App() {
             aria-label={tr("文件面板")}
             title={panelOpen ? tr("关闭文件面板") : tr("打开文件面板")}
             aria-expanded={panelOpen}
-            onClick={() => setPanelOpen((v) => !v)}
+            onClick={() =>
+              setPanelOpen((v) => {
+                const next = !v;
+                if (next && isMobile) setSbOpen(false);
+                return next;
+              })
+            }
           >
             <PanelRightIcon />
           </button>
@@ -2585,7 +2655,7 @@ export function App() {
             knownCwds={knownCwds}
             defaultCwd={defaultCwd}
             sessionRunning={streaming || pendingSend || Boolean(bashRun)}
-            sidebarOffset={sbOpen ? sbWidth : 0}
+            sidebarOffset={isMobile ? 0 : sbOpen ? sbWidth : 0}
             codeWrap={codeWrap}
             theme={theme}
             fontSize={fontSize}
@@ -2640,7 +2710,10 @@ export function App() {
         ] satisfies PaletteAction[]}
         sessions={sidebarSessions}
         activeId={activeId}
-        onSelectSession={(s) => selectSession(s)}
+        onSelectSession={(s) => {
+          selectSession(s);
+          if (isMobile) setSbOpen(false);
+        }}
         onClose={() => setPaletteOpen(false)}
       />
     </div>

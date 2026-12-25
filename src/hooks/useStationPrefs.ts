@@ -35,12 +35,14 @@ function applyResolvedTheme(pref: ThemePreference): "light" | "dark" {
 }
 
 /**
- * Pi Station 界面偏好状态与持久化：
+ * piweb 界面偏好状态与持久化：
  * 侧栏宽度/收起、代码块换行、主题、字号/内容宽度、默认新会话目录、常用目录。
  */
 export function useStationPrefs() {
   const [sbWidth, setSbWidthState] = useState<number>(loadSidebarWidth);
-  const [sbOpen, setSbOpen] = useState<boolean>(() => !loadSidebarCollapsed());
+  const [sbOpen, setSbOpen] = useState<boolean>(
+    () => !loadSidebarCollapsed() && !window.matchMedia("(max-width: 900px)").matches,
+  );
   const [codeWrap, setCodeWrap] = useState<boolean>(loadCodeWrap);
   const [savedDirs, setSavedDirs] = useState<string[]>(loadSavedDirs);
   const [defaultCwd, setDefaultCwd] = useState<string>(loadDefaultCwd);
@@ -62,6 +64,8 @@ export function useStationPrefs() {
   );
 
   useEffect(() => {
+    // 手机端抽屉的开关不覆盖桌面端的侧栏偏好，避免移动端访问后桌面也变成收起
+    if (window.matchMedia("(max-width: 900px)").matches) return;
     writePref(STATION_KEYS.sbCollapsed, sbOpen ? "0" : "1");
   }, [sbOpen]);
 

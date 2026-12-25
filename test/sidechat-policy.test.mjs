@@ -85,21 +85,21 @@ test("sidechat policy: tool_call 按只读 fail-closed 拦截写工具与网关"
   assert.equal(isSidechatToolCallAllowed("custom_ro", {}, meta({ reachesTools: ["bash"] }))?.block, true);
 });
 
-test("sidechat extension: 仅在 PI_STATION_SIDECHAT=1 时生效，user_bash 以失败结果返回拒绝原因", () => {
+test("sidechat extension: 仅在 PIWEB_SIDECHAT=1 时生效，user_bash 以失败结果返回拒绝原因", () => {
   const handlers = {};
   sidechatReadonlyExtension({ on: (name, fn) => { handlers[name] = fn; }, getAllTools: () => [] });
-  const prev = process.env.PI_STATION_SIDECHAT;
+  const prev = process.env.PIWEB_SIDECHAT;
   try {
-    delete process.env.PI_STATION_SIDECHAT;
+    delete process.env.PIWEB_SIDECHAT;
     assert.equal(handlers.tool_call({ toolName: "write", input: {} }), undefined);
-    process.env.PI_STATION_SIDECHAT = "1";
+    process.env.PIWEB_SIDECHAT = "1";
     assert.equal(handlers.tool_call({ toolName: "write", input: {} }).block, true);
     const blocked = handlers.user_bash({ command: "touch /tmp/x", cwd: "/tmp" });
     assert.equal(blocked.result.exitCode, 1);
     assert.match(blocked.result.output, /只读/);
     assert.equal(handlers.user_bash({ command: "ls -la", cwd: "/tmp" }), undefined);
   } finally {
-    if (prev === undefined) delete process.env.PI_STATION_SIDECHAT;
-    else process.env.PI_STATION_SIDECHAT = prev;
+    if (prev === undefined) delete process.env.PIWEB_SIDECHAT;
+    else process.env.PIWEB_SIDECHAT = prev;
   }
 });

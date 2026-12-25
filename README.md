@@ -1,18 +1,18 @@
-# Pi Station
+# piweb
 
 English | [简体中文](./README.zh-CN.md) | [Landing Page](https://xintrace.github.io/pi-station/)
 
-[![npm version](https://img.shields.io/npm/v/pi-station.svg)](https://www.npmjs.com/package/pi-station)
-[![npm downloads](https://img.shields.io/npm/dm/pi-station.svg)](https://www.npmjs.com/package/pi-station)
-[![license](https://img.shields.io/npm/l/pi-station.svg)](https://github.com/xintrace/pi-station/blob/main/LICENSE)
+[![npm version](https://img.shields.io/npm/v/piweb.svg)](https://www.npmjs.com/package/piweb)
+[![npm downloads](https://img.shields.io/npm/dm/piweb.svg)](https://www.npmjs.com/package/piweb)
+[![license](https://img.shields.io/npm/l/piweb.svg)](https://github.com/xintrace/pi-station/blob/main/LICENSE)
 
-A lightweight, light-themed local web client for the [pi coding agent](https://github.com/badlogic/pi-mono). Pi Station reads session JSONL files directly from `~/.pi/agent/sessions` and talks to pi over `pi --mode rpc` to send prompts, steer or abort turns, switch models and thinking levels, and manage sessions and configuration — with zero UI framework dependencies beyond React.
+A lightweight, light-themed local web client for the [pi coding agent](https://github.com/badlogic/pi-mono). piweb reads session JSONL files directly from `~/.pi/agent/sessions` and talks to pi over `pi --mode rpc` to send prompts, steer or abort turns, switch models and thinking levels, and manage sessions and configuration — with zero UI framework dependencies beyond React.
 
 ## Screenshot
 
 > All sessions, file paths, diffs, providers, and configuration values shown here are **mock data** generated solely for illustration.
 
-![Pi Station main workspace with an edit diff card and Git diff panel](https://xintrace.github.io/pi-station/screenshots/chat-workspace.png)
+![piweb main workspace with an edit diff card and Git diff panel](https://xintrace.github.io/pi-station/screenshots/chat-workspace.png)
 
 Three-pane layout with project-grouped sessions on the left, rich message history in the center (thinking blocks, line-level `edit` diff cards, `bash` tool cards, Markdown tables and syntax-highlighted code blocks), branch/bookmark navigation, per-turn edited-file summary, and a right-hand context panel with workspace Git diff, files, terminal, and side chat tabs.
 
@@ -20,13 +20,13 @@ Three-pane layout with project-grouped sessions on the left, rich message histor
 
 Requires Node.js >= 20.11 and the `pi` CLI installed and available on `PATH`.
 
-Install from npm ([`pi-station`](https://www.npmjs.com/package/pi-station)):
+Install from npm ([`piweb`](https://www.npmjs.com/package/piweb)):
 
 ```bash
-npx pi-station               # run without installing, opens http://127.0.0.1:30142
+npx piweb               # run without installing, opens http://127.0.0.1:30142
 # or
-npm install -g pi-station
-pi-station
+npm install -g piweb
+piweb
 ```
 
 From a local checkout:
@@ -43,14 +43,42 @@ npm run dev:api   # API + RPC bridge on 30142
 npm run dev       # Vite dev server on 30143, proxying /api to 30142
 ```
 
+### CLI
+
+After a global install, `piweb` and its short alias `pis` are equivalent:
+
+```bash
+piweb                    # start on http://127.0.0.1:30142
+piweb --open             # start and open the browser
+piweb --port 30150       # start on another port
+pis status                    # list running servers
+pis open                      # open the running server in the browser
+pis stop --port 30142         # stop a running server (--all stops every instance)
+pis update                    # update the global npm install (--check only checks)
+pis --version                 # print the installed version
+pis --help                    # show full help
+```
+
+| Command | Description |
+| --- | --- |
+| `piweb [start]` | Start the server (default) |
+| `piweb status` | List running servers |
+| `piweb stop [--port N] [--all]` | Stop a running server |
+| `piweb open [--port N]` | Open the running server in the browser |
+| `piweb update [--check]` | Update the global install, or only check for updates |
+| `piweb version` | Print the installed version (`-v`, `--version`) |
+| `piweb help` | Show help (`-h`, `--help`) |
+
+Start options: `-p, --port <port>`, `-H, --host <host>`, `--sessions <dir>`, `--open` / `--no-open`.
+
 ### Environment Variables
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `PI_STATION_PORT` | `30142` | HTTP listen port |
-| `PI_STATION_HOST` | `127.0.0.1` | HTTP listen address |
-| `PI_STATION_SESSIONS` | `~/.pi/agent/sessions` | Root directory of session JSONL files |
-| `PI_STATION_PI_BIN` | `pi` | Path to the `pi` binary used to spawn RPC hosts |
+| `PIWEB_PORT` | `30142` | HTTP listen port |
+| `PIWEB_HOST` | `127.0.0.1` | HTTP listen address |
+| `PIWEB_SESSIONS` | `~/.pi/agent/sessions` | Root directory of session JSONL files |
+| `PIWEB_PI_BIN` | `pi` | Path to the `pi` binary used to spawn RPC hosts |
 | `PI_CODING_AGENT_DIR` | `~/.pi/agent` | Pi agent directory (settings, models, MCP, agents, skills) |
 
 ## Features
@@ -166,7 +194,7 @@ npm run build      # Production build
 
 ## Known Limitations
 
-- **Shared session files**: do not send messages to a session currently being used by another pi process (such as a local TUI or pi-web instance). Each Pi Station RPC host is a separate `pi` process that writes to the same session JSONL file.
+- **Shared session files**: do not send messages to a session currently being used by another pi process (such as a local TUI or pi-web instance). Each piweb RPC host is a separate `pi` process that writes to the same session JSONL file.
 - **Terminal access**: the embedded terminal uses a local PTY and is intended for `127.0.0.1` access only; it defaults to `$SHELL` (or `/bin/zsh` on macOS) as a login shell.
 - **Multi-window viewing**: opening the same live session in another tab or window restores streaming text and thinking snapshots from the server's `liveTurn` cache when switching back to it.
 - **Language**: UI strings are Chinese-keyed with an English dictionary; the interface defaults to English for English browsers and Chinese otherwise (configurable in settings).
