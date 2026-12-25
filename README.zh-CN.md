@@ -1,8 +1,8 @@
 # piweb
 
-[![npm version](https://img.shields.io/npm/v/piweb.svg)](https://www.npmjs.com/package/piweb)
-[![npm downloads](https://img.shields.io/npm/dm/piweb.svg)](https://www.npmjs.com/package/piweb)
-[![license](https://img.shields.io/npm/l/piweb.svg)](https://github.com/xintrace/pi-station/blob/main/LICENSE)
+[![npm version](https://img.shields.io/npm/v/@xintrace/piweb.svg)](https://www.npmjs.com/package/@xintrace/piweb)
+[![npm downloads](https://img.shields.io/npm/dm/@xintrace/piweb.svg)](https://www.npmjs.com/package/@xintrace/piweb)
+[![license](https://img.shields.io/npm/l/@xintrace/piweb.svg)](https://github.com/xintrace/pi-station/blob/main/LICENSE)
 
 [English](./README.md) | 简体中文 | [介绍页](https://xintrace.github.io/pi-station/)
 
@@ -20,12 +20,12 @@
 
 需要 Node.js >= 20.11，并已安装 `pi` CLI 且可在 `PATH` 中找到。
 
-从 npm 安装（[`piweb`](https://www.npmjs.com/package/piweb)）：
+从 npm 安装（[`@xintrace/piweb`](https://www.npmjs.com/package/@xintrace/piweb)）：
 
 ```bash
-npx piweb               # 免安装直接运行，打开 http://127.0.0.1:30142
+npx @xintrace/piweb               # 免安装直接运行，打开 http://127.0.0.1:30142
 # 或
-npm install -g piweb
+npm install -g @xintrace/piweb
 piweb
 ```
 

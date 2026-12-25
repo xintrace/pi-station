@@ -375,7 +375,7 @@ async function updateCommand(cli, currentVersion) {
   if (cli.check) {
     let latest;
     try {
-      const res = await fetch("https://registry.npmjs.org/piweb/latest", {
+      const res = await fetch("https://registry.npmjs.org/@xintrace%2Fpiweb/latest", {
         signal: AbortSignal.timeout(8000),
       });
       if (!res.ok) throw new Error(`npm registry returned ${res.status}`);
@@ -394,7 +394,7 @@ async function updateCommand(cli, currentVersion) {
   console.log(`Updating piweb from ${currentVersion}...`);
   const npm = process.platform === "win32" ? "npm.cmd" : "npm";
   return new Promise((resolvePromise) => {
-    const child = spawn(npm, ["install", "-g", "piweb@latest"], { stdio: "inherit" });
+    const child = spawn(npm, ["install", "-g", "@xintrace/piweb@latest"], { stdio: "inherit" });
     child.on("error", (e) => {
       console.error(`failed to run npm: ${e?.message ?? e}`);
       resolvePromise(1);

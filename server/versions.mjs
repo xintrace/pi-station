@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 const PI_PKG = "@earendil-works/pi-coding-agent";
-const STATION_PKG = "piweb";
+const STATION_PKG = "@xintrace/piweb";
 const LATEST_TTL_OK = 10 * 60 * 1000;
 
 // 只缓存远端 npm 查询结果；本地已安装版本每次实时读取，避免升级后仍显示旧版本

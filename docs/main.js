@@ -117,7 +117,7 @@
     "c2.title": "Install globally",
     "c2.req": "Install the piweb command for regular use",
     "c2.hint":
-      "Package page: [npmjs.com/package/piweb](https://www.npmjs.com/package/piweb)",
+      "Package page: [npmjs.com/package/@xintrace/piweb](https://www.npmjs.com/package/@xintrace/piweb)",
     "c3.title": "From source",
     "c3.req": "Clone the repository, build, and start",
     "c3.hint":
@@ -473,7 +473,7 @@
   if (pill && versionText && typeof fetch === "function") {
     const ctrl = typeof AbortController === "function" ? new AbortController() : null;
     const timeout = ctrl ? setTimeout(() => ctrl.abort(), 6000) : null;
-    fetch("https://registry.npmjs.org/piweb/latest", {
+    fetch("https://registry.npmjs.org/@xintrace%2Fpiweb/latest", {
       headers: { Accept: "application/json" },
       signal: ctrl?.signal,
     })

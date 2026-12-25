@@ -2,9 +2,9 @@
 
 English | [简体中文](./README.zh-CN.md) | [Landing Page](https://xintrace.github.io/pi-station/)
 
-[![npm version](https://img.shields.io/npm/v/piweb.svg)](https://www.npmjs.com/package/piweb)
-[![npm downloads](https://img.shields.io/npm/dm/piweb.svg)](https://www.npmjs.com/package/piweb)
-[![license](https://img.shields.io/npm/l/piweb.svg)](https://github.com/xintrace/pi-station/blob/main/LICENSE)
+[![npm version](https://img.shields.io/npm/v/@xintrace/piweb.svg)](https://www.npmjs.com/package/@xintrace/piweb)
+[![npm downloads](https://img.shields.io/npm/dm/@xintrace/piweb.svg)](https://www.npmjs.com/package/@xintrace/piweb)
+[![license](https://img.shields.io/npm/l/@xintrace/piweb.svg)](https://github.com/xintrace/pi-station/blob/main/LICENSE)
 
 A lightweight, light-themed local web client for the [pi coding agent](https://github.com/badlogic/pi-mono). piweb reads session JSONL files directly from `~/.pi/agent/sessions` and talks to pi over `pi --mode rpc` to send prompts, steer or abort turns, switch models and thinking levels, and manage sessions and configuration — with zero UI framework dependencies beyond React.
 
@@ -20,12 +20,12 @@ Three-pane layout with project-grouped sessions on the left, rich message histor
 
 Requires Node.js >= 20.11 and the `pi` CLI installed and available on `PATH`.
 
-Install from npm ([`piweb`](https://www.npmjs.com/package/piweb)):
+Install from npm ([`@xintrace/piweb`](https://www.npmjs.com/package/@xintrace/piweb)):
 
 ```bash
-npx piweb               # run without installing, opens http://127.0.0.1:30142
+npx @xintrace/piweb               # run without installing, opens http://127.0.0.1:30142
 # or
-npm install -g piweb
+npm install -g @xintrace/piweb
 piweb
 ```
 

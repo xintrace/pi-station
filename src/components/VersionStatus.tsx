@@ -14,7 +14,7 @@ interface VersionsPayload {
   checkedAt: number;
 }
 
-const STATION_UPGRADE_CMD = "npm install -g piweb@latest";
+const STATION_UPGRADE_CMD = "npm install -g @xintrace/piweb@latest";
 const PI_UPGRADE_CMD = "pi update";
 
 export function VersionStatus() {
