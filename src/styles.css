@@ -1451,8 +1451,8 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 .set-backdrop {
   position: fixed; inset: 0; z-index: 200;
   display: flex; align-items: center; justify-content: center;
-  /* 与主会话内容列对齐：侧栏展开时右侧让出侧栏宽度 */
-  padding: 20px 20px 20px calc(20px + var(--set-sidebar, 0px));
+  /* 始终相对视口水平垂直居中，不随侧栏宽度偏移 */
+  padding: 20px;
   background: rgba(20, 24, 32, .28);
 }
 .set-backdrop-hit { position: absolute; inset: 0; cursor: default; }
