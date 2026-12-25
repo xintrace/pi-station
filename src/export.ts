@@ -1,9 +1,8 @@
 import { entriesToMessages } from "./messages";
 import type { SessionDetail } from "./types";
 
-/** 触发浏览器下载文本文件 */
-export function downloadTextFile(filename: string, content: string, mime: string) {
-  const blob = new Blob([content], { type: `${mime};charset=utf-8` });
+/** 触发浏览器下载 Blob 文件 */
+export function downloadBlob(filename: string, blob: Blob) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
@@ -12,6 +11,11 @@ export function downloadTextFile(filename: string, content: string, mime: string
   a.click();
   a.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/** 触发浏览器下载文本文件 */
+export function downloadTextFile(filename: string, content: string, mime: string) {
+  downloadBlob(filename, new Blob([content], { type: `${mime};charset=utf-8` }));
 }
 
 export function safeExportName(name: string, fallback = "session"): string {

@@ -5,12 +5,12 @@ import {
   ArrowUpIcon,
   ChatIcon,
   CloseIcon,
-  FileIcon,
   PaperclipIcon,
   StopIcon,
   TerminalIcon,
   TrashIcon,
 } from "./Icons";
+import { FileTypeIcon } from "./FileTypeIcon";
 import { useT } from "../i18n";
 
 export interface AttachedImage {
@@ -309,8 +309,8 @@ export function Composer({
 
   let placeholder: string;
   if (disabled && disabledPlaceholder) placeholder = disabledPlaceholder;
-  else if (running) placeholder = tr("正在运行，⌘Enter 排队发送…");
-  else if (value.startsWith("!")) placeholder = tr("输入要执行的 shell 命令（Enter/⌘Enter 执行，结果写入会话）");
+  else if (running) placeholder = tr("正在运行，Enter 排队发送…");
+  else if (value.startsWith("!")) placeholder = tr("输入要执行的 shell 命令（Enter 执行，Shift+Enter 换行，结果写入会话）");
   else if (isNew) placeholder = tr("输入消息或任务；可粘贴图片、上传文件、@ 引用文件、/ 命令、! 执行 shell");
   else placeholder = tr("继续追问；可粘贴图片、上传文件、@ 引用文件、/ 命令、! 执行 shell");
 
@@ -406,7 +406,7 @@ export function Composer({
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => applyFileSuggestion(p)}
                 >
-                  <span className="slash-name"><FileIcon size={12} />{base}</span>
+                  <span className="slash-name"><FileTypeIcon path={p} size={12} />{base}</span>
                   {dir && <span className="slash-desc">{dir}</span>}
                 </button>
               );
@@ -455,7 +455,7 @@ export function Composer({
             <div className="file-strip" aria-label={tr("待上传文件")}>
               {files.map((f) => (
                 <div key={f.id} className="file-chip" title={f.name}>
-                  <FileIcon size={12} className="file-chip-icon" />
+                  <FileTypeIcon path={f.name} size={12} className="file-chip-icon" />
                   <span className="file-chip-name">{f.name}</span>
                   <span className="file-chip-size">{formatFileSize(f.size)}</span>
                   <button
@@ -550,29 +550,19 @@ export function Composer({
                   return;
                 }
               }
-              if (
-                e.key === "Enter" &&
-                !e.shiftKey &&
-                !e.metaKey &&
-                !e.ctrlKey &&
-                value.trim().startsWith("!") &&
-                !e.nativeEvent.isComposing
-              ) {
-                e.preventDefault();
-                void submit();
-                return;
-              }
               if (e.key === "Escape" && !menuOpen && running && onAbort) {
                 e.preventDefault();
                 void onAbort();
-              } else if (
-                e.key === "Enter" &&
-                (e.metaKey || e.ctrlKey) &&
-                !e.shiftKey &&
-                !e.nativeEvent.isComposing
-              ) {
-                e.preventDefault();
-                void submit();
+                return;
+              }
+              // Enter 发送，Shift+Enter 换行（输入法合成中的 Enter 不拦截）
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && !disabled) {
+                const canSend =
+                  value.trim().length > 0 || images.length > 0 || files.length > 0 || quotes.length > 0;
+                if (canSend) {
+                  e.preventDefault();
+                  void submit();
+                }
               }
             }}
           />
@@ -626,7 +616,7 @@ export function Composer({
             {tr("shell · Enter 执行")}
           </span>
         )}
-        {!running && !value.startsWith("!") && <span>{tr("⌘Enter 发送 · Enter 换行")}</span>}
+        {!running && !value.startsWith("!") && <span>{tr("Enter 发送 · Shift+Enter 换行")}</span>}
       </div>
     </div>
   );

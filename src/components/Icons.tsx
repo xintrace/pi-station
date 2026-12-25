@@ -142,6 +142,58 @@ export function ImageFileIcon(props: IconProps) {
   );
 }
 
+/** 表格类文件（xlsx/csv 等）：网格表格 */
+export function SheetFileIcon(props: IconProps) {
+  return (
+    <Base {...props}>
+      <rect x="2.6" y="3" width="10.8" height="10" rx="1.4" />
+      <path d="M2.6 6.6h10.8M2.6 9.9h10.8M6.4 3v10M10 3v10" />
+    </Base>
+  );
+}
+
+/** PDF 文件：折角文档页加 P 形标记 */
+export function PdfFileIcon(props: IconProps) {
+  return (
+    <Base {...props}>
+      <path d="M4 2.2h4.9L11.8 5v7.8a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V3.2a1 1 0 0 1 1-1z" />
+      <path d="M8.9 2.2V5h2.9" />
+      <path d="M5.6 11.4V8.2h1.1a1 1 0 0 1 0 2H5.6" />
+    </Base>
+  );
+}
+
+/** 演示文稿类文件（pptx/key 等）：投影屏幕 */
+export function SlideFileIcon(props: IconProps) {
+  return (
+    <Base {...props}>
+      <rect x="2.4" y="2.8" width="11.2" height="7.6" rx="1.2" />
+      <path d="M8 10.4v2.6M5.6 13h4.8M5.4 5.6h5.2M5.4 8h3.4" />
+    </Base>
+  );
+}
+
+/** 音频类文件（mp3/wav/flac 等）：双连音符 */
+export function AudioFileIcon(props: IconProps) {
+  return (
+    <Base {...props}>
+      <path d="M6.6 11.4V4.6l5-1.2v6.4" />
+      <circle cx="5" cy="11.6" r="1.6" />
+      <circle cx="10" cy="9.8" r="1.6" />
+    </Base>
+  );
+}
+
+/** 视频类文件（mp4/mov/mkv 等）：摄像机 */
+export function VideoFileIcon(props: IconProps) {
+  return (
+    <Base {...props}>
+      <rect x="2.2" y="4.4" width="8" height="7.2" rx="1.4" />
+      <path d="M10.2 7.4 13.8 5.4v5.2l-3.6-2" />
+    </Base>
+  );
+}
+
 export function PaperclipIcon(props: IconProps) {
   return (
     <Base {...props}>

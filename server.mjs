@@ -2,10 +2,10 @@
 import { createServer } from "node:http";
 import { readFile, readdir, stat, writeFile, mkdir, rename, unlink, open, rm } from "node:fs/promises";
 import { existsSync, readFileSync, watch } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join, resolve, extname, dirname, basename, isAbsolute } from "node:path";
 import { execFile, spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import { attachTerminal } from "./server/terminal.mjs";
 import { isWithin, normalizeCwd, realpathSafe, writeTextAtomic } from "./server/paths.mjs";
@@ -1112,7 +1112,8 @@ function rpcSend(cwd, sessionFile, command) {
   return new Promise((resolve, reject) => {
     const timeoutMs =
       payload.type === "bash" ? 300_000 :
-      payload.type === "compact" ? 240_000 : 30_000;
+      payload.type === "compact" ? 240_000 :
+      payload.type === "export_html" ? 120_000 : 30_000;
     const timer = setTimeout(() => {
       host.pending.delete(id);
       reject(new Error("rpc timeout"));
@@ -1802,6 +1803,45 @@ async function handleRequest(req, res, url, path) {
       return json(res, 200, rec);
     } catch (e) {
       return json(res, 502, { error: String(e) });
+    }
+  }
+
+  // 导出会话 HTML：由 pi 的 export_html 生成到临时文件，再以附件形式返回给浏览器直接下载
+  if (path === "/api/sessions/export-html" && req.method === "POST") {
+    let tmpPath = null;
+    try {
+      const body = await readJsonBody(req);
+      let cwd = "";
+      try { cwd = await normalizeCwd(body.cwd); } catch { return json(res, 400, { error: "目录不存在" }); }
+      const sessionFile = typeof body.sessionFile === "string" ? body.sessionFile : "";
+      if (!sessionFile.endsWith(".jsonl") || !existsSync(sessionFile)) {
+        return json(res, 404, { error: "session not found" });
+      }
+      tmpPath = join(tmpdir(), `pi-station-export-${randomUUID()}.html`);
+      const rec = await rpcSend(cwd, sessionFile, {
+        id: `export-${Date.now()}`,
+        type: "export_html",
+        outputPath: tmpPath,
+      });
+      if (!rec?.success) throw new Error(rec?.error || "export failed");
+      const html = await readFile(tmpPath);
+      const rawName = typeof body.name === "string" ? body.name.trim() : "";
+      const base = (rawName || basename(sessionFile).replace(/\.jsonl$/i, ""))
+        .replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_")
+        .slice(0, 80) || "session";
+      const filename = `${base}.html`;
+      const asciiName = filename.replace(/[^\x20-\x7e]/g, "_");
+      res.writeHead(200, {
+        "content-type": "text/html; charset=utf-8",
+        "content-disposition": `attachment; filename="${asciiName.replace(/"/g, "_")}"; filename*=UTF-8''${encodeURIComponent(filename)}`,
+        "cache-control": "no-store",
+      });
+      res.end(html);
+      return;
+    } catch (e) {
+      return json(res, 502, { error: String(e?.message ?? e) });
+    } finally {
+      if (tmpPath) await rm(tmpPath, { force: true }).catch(() => {});
     }
   }
 

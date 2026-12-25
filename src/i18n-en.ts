@@ -168,8 +168,8 @@ export const EN: Record<string, string> = {
   "克隆当前分支为新会话": "Clone current branch as a new session",
   "导出会话为 HTML": "Export session as HTML",
   "新建会话": "New session",
-  "正在运行，⌘Enter 排队发送…": "Running — ⌘Enter queues message…",
-  "输入要执行的 shell 命令（Enter/⌘Enter 执行，结果写入会话）": "Enter a shell command (Enter/⌘Enter runs it; result is written to the session)",
+  "正在运行，Enter 排队发送…": "Running — Enter queues message…",
+  "输入要执行的 shell 命令（Enter 执行，Shift+Enter 换行，结果写入会话）": "Enter a shell command (Enter runs it, Shift+Enter for newline; result is written to the session)",
   "输入消息或任务；可粘贴图片、上传文件、@ 引用文件、/ 命令、! 执行 shell": "Type a message or task; paste images, upload files, @ reference files, / commands, ! for shell",
   "继续追问；可粘贴图片、上传文件、@ 引用文件、/ 命令、! 执行 shell": "Follow up; paste images, upload files, @ reference files, / commands, ! for shell",
   "排队的消息": "Queued messages",
@@ -183,7 +183,7 @@ export const EN: Record<string, string> = {
   "follow-up 后续": "follow-up",
   "Esc 中断": "Esc to stop",
   "! shell · Enter 执行": "! shell · Enter to run",
-  "⌘Enter 发送 · Enter 换行": "⌘Enter to send · Enter for newline",
+  "Enter 发送 · Shift+Enter 换行": "Enter to send · Shift+Enter for newline",
 
   // ===== ContextMeter =====
   "上下文 {percent}%": "Context {percent}%",

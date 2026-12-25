@@ -152,6 +152,22 @@ test("server: 安全校验、ETag 与崩溃兜底", async (t) => {
     assert.equal(zipped.headers.get("content-encoding"), "gzip");
   });
 
+  await t.test("上传文件保存到 uploads 目录并清洗文件名", async () => {
+    const res = await fetch(`${BASE}/api/upload?name=${encodeURIComponent("../../notes/hello.txt")}`, {
+      method: "POST",
+      headers: { "content-type": "text/plain" },
+      body: "hello upload",
+    });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.name, "hello.txt");
+    assert.equal(body.size, 12);
+    assert.equal(body.binary, false);
+    assert.equal(body.text, "hello upload");
+    assert.ok(body.path.startsWith(join(agentDir, "pi-station-uploads")), "文件应保存到 agent 的 uploads 目录");
+    assert.equal(await (await import("node:fs/promises")).readFile(body.path, "utf8"), "hello upload");
+  });
+
   await t.test("路径穿越不会读取 dist 之外的文件", async () => {
     const res = await fetch(`${BASE}/%2e%2e%2f%2e%2e%2fetc%2fhosts`);
     assert.equal(res.status, 200);

@@ -6,3 +6,6 @@ dist
 
 # Session exports created from the UI
 pi-session-*.html
+
+# npm pack artifacts
+*.tgz

@@ -8,7 +8,7 @@ import {
   rpcAbort,
   rpcClose,
   rpcCommand,
-  rpcExport,
+  rpcExportHtml,
   rpcLive,
   rpcNewSession,
   rpcRename,
@@ -37,7 +37,7 @@ import { ErrorBoundary } from "./components/ErrorBoundary";
 import { Sidebar } from "./components/Sidebar";
 import { ThinkingMenu } from "./components/ThinkingMenu";
 import { entriesToMessages, summarizeArgs, toolDetails } from "./messages";
-import { downloadTextFile, safeExportName, sessionJson, sessionMarkdown } from "./export";
+import { downloadBlob, downloadTextFile, safeExportName, sessionJson, sessionMarkdown } from "./export";
 import { useT } from "./i18n";
 import { DRAFT_PREFIX, cleanStatusText, desktopNotify, emptyStateText, ensureNotificationPermission, isDraftId, migrateAttachmentMap, partialResultText, splitLeadingQuotes } from "./appHelpers";
 import { useStationPrefs } from "./hooks/useStationPrefs";
@@ -922,8 +922,10 @@ export function App() {
       if (activeRef.current?.id !== s.id) {
         await ensureHostOnFile(s.cwd, s.file, s.file);
       }
-      const out = await rpcExport(s.cwd, s.file);
-      notify(out ? tr("已导出：{path}", { path: out }) : tr("已导出"));
+      const blob = await rpcExportHtml(s.cwd, s.file, s.name || s.id);
+      const filename = `${safeExportName(s.name || s.id)}.html`;
+      downloadBlob(filename, blob);
+      notify(tr("已下载：{name}", { name: filename }));
     } catch (e) {
       setRpcError(String(e));
     }
@@ -1869,10 +1871,12 @@ export function App() {
 
   async function exportHtml() {
     const cur = activeRef.current;
-    if (!cur?.cwd) return;
+    if (!cur?.cwd || isDraftId(cur.id)) return;
     try {
-      const out = await rpcExport(cur.cwd, cur.file);
-      notify(out ? tr("已导出：{path}", { path: out }) : tr("已导出"));
+      const blob = await rpcExportHtml(cur.cwd, cur.file, cur.name || cur.id);
+      const filename = `${safeExportName(cur.name || cur.id)}.html`;
+      downloadBlob(filename, blob);
+      notify(tr("已下载：{name}", { name: filename }));
     } catch (e) {
       setRpcError(String(e));
     }

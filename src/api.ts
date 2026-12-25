@@ -345,10 +345,23 @@ export async function rpcSetThinking(cwd: string, sessionFile: string, level: st
   return rpcCommand(cwd, sessionFile, { id: `think-${Date.now()}`, type: "set_thinking_level", level });
 }
 
-export async function rpcExport(cwd: string, sessionFile: string): Promise<string> {
-  const rec = await rpcCommand(cwd, sessionFile, { id: `export-${Date.now()}`, type: "export_html" });
-  const data = (rec.data ?? {}) as { path?: string };
-  return data.path ?? "";
+export async function rpcExportHtml(cwd: string, sessionFile: string, name?: string): Promise<Blob> {
+  const res = await fetch("/api/sessions/export-html", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ cwd, sessionFile, name }),
+  });
+  if (!res.ok) {
+    let detail = "";
+    try {
+      const body = (await res.json()) as { error?: string };
+      detail = body.error ?? "";
+    } catch {
+      // 错误响应不是 JSON 时忽略，退回状态码
+    }
+    throw new Error(detail || `export html ${res.status}`);
+  }
+  return await res.blob();
 }
 
 export interface NewSessionResult {

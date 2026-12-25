@@ -7,26 +7,22 @@ import {
   AlertIcon,
   ArrowDownIcon,
   BookmarkIcon,
-  BracesFileIcon,
   BulbIcon,
   ChatIcon,
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
-  CodeFileIcon,
   CopyIcon,
   DiffIcon,
   FileIcon,
   FolderIcon,
-  ImageFileIcon,
   GitBranchIcon,
   PencilIcon,
   SearchIcon,
-  StyleFileIcon,
   TerminalIcon,
-  TextFileIcon,
   WrenchIcon,
 } from "./Icons";
+import { FileTypeIcon } from "./FileTypeIcon";
 import { useLang, useT } from "../i18n";
 import { buildOutline, formatOutlineTime } from "../outline";
 
@@ -101,7 +97,7 @@ function UserMessage({
               <details key={`${r.name}-${i}`} className="file-ref">
                 <summary title={tr("点击展开/收起引用的文件内容")}>
                   <span className="file-ref-caret"><ChevronRightIcon size={11} /></span>
-                  <FileIcon size={12} className="file-ref-icon" />
+                  <FileTypeIcon path={r.name} size={12} className="file-ref-icon" />
                   <span className="file-ref-name">@{r.name}</span>
                   <span className="file-ref-meta">{tr("{n} 行", { n: r.content.split("\n").length })}</span>
                 </summary>
@@ -616,57 +612,6 @@ function fmtDuration(sec: number): string {
   return `${m}m${Math.round(sec % 60)}s`;
 }
 
-type EditedFileKind = "code" | "style" | "config" | "doc" | "image" | "other";
-
-const EDITED_FILE_EXT_KIND: Record<string, EditedFileKind> = {
-  // 代码
-  ts: "code", tsx: "code", js: "code", jsx: "code", mjs: "code", cjs: "code",
-  py: "code", go: "code", rs: "code", java: "code", kt: "code", swift: "code",
-  rb: "code", php: "code", c: "code", cc: "code", cpp: "code", h: "code", hpp: "code",
-  cs: "code", scala: "code", lua: "code", sh: "code", bash: "code", zsh: "code",
-  html: "code", htm: "code", vue: "code", svelte: "code", sql: "code", graphql: "code",
-  // 样式
-  css: "style", scss: "style", sass: "style", less: "style",
-  // 配置 / 数据
-  json: "config", jsonc: "config", yaml: "config", yml: "config", toml: "config",
-  ini: "config", conf: "config", xml: "config", env: "config",
-  // 文档
-  md: "doc", mdx: "doc", txt: "doc", rst: "doc",
-  // 图片
-  png: "image", jpg: "image", jpeg: "image", gif: "image", svg: "image",
-  webp: "image", bmp: "image", ico: "image", avif: "image",
-};
-
-/** 按扩展名/文件名归类文件类型，用于选择不同图标 */
-function editedFileKind(path: string): EditedFileKind {
-  const base = path.split(/[\\/]/).pop() ?? "";
-  const lower = base.toLowerCase();
-  if (lower.startsWith(".env")) return "config";
-  if (lower === "dockerfile" || lower === "makefile") return "code";
-  const dot = lower.lastIndexOf(".");
-  if (dot <= 0 || dot === lower.length - 1) return "other";
-  return EDITED_FILE_EXT_KIND[lower.slice(dot + 1)] ?? "other";
-}
-
-function EditedFileIcon({ path, size = 12 }: { path: string; size?: number }) {
-  const kind = editedFileKind(path);
-  const cls = `file-type-icon file-type-${kind}`;
-  switch (kind) {
-    case "code":
-      return <CodeFileIcon size={size} className={cls} />;
-    case "style":
-      return <StyleFileIcon size={size} className={cls} />;
-    case "config":
-      return <BracesFileIcon size={size} className={cls} />;
-    case "doc":
-      return <TextFileIcon size={size} className={cls} />;
-    case "image":
-      return <ImageFileIcon size={size} className={cls} />;
-    default:
-      return <FileIcon size={size} className={cls} />;
-  }
-}
-
 /** 拆分目录与文件名：目录部分用于左侧省略，文件名始终完整显示 */
 function splitEditedFilePath(path: string): { dir: string; name: string } {
   const idx = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
@@ -723,7 +668,7 @@ function EditedFilesSection({ files, onOpenFile }: { files: RoundFileChange[]; o
                   title={tr("点击查看 {path}（完整文件）", { path: f.path })}
                   onClick={() => onOpenFile?.(f.path)}
                 >
-                  <EditedFileIcon path={f.path} />
+                  <FileTypeIcon path={f.path} />
                   <span className="edited-file-path">
                     {dir && (
                       <>
@@ -1008,12 +953,64 @@ export function ChatThread({
   const [railHover, setRailHover] = useState(false);
   const [railFocus, setRailFocus] = useState(false);
   const railListRef = useRef<HTMLDivElement>(null);
+  const railRef = useRef<HTMLElement | null>(null);
   const railCloseTimer = useRef<number | null>(null);
+  const [railHeight, setRailHeight] = useState(0);
   const outline = useMemo(() => buildOutline(messages), [messages]);
   const railItems = useMemo(
     () => outline.filter((item) => item.entryId && railTops[item.entryId] !== undefined),
     [outline, railTops],
   );
+  const hasRail = railItems.length > 0;
+  // 跟踪导航线容器高度，用于按像素距离合并过密的节点
+  useEffect(() => {
+    if (!hasRail) {
+      setRailHeight(0);
+      return;
+    }
+    const el = railRef.current;
+    if (!el) return;
+    const update = () => setRailHeight(el.clientHeight);
+    update();
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", update);
+      return () => window.removeEventListener("resize", update);
+    }
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [hasRail]);
+  // 把屏幕上距离过近的节点合并成一个簇：长会话（AI 回复很多）时避免导航点糊成一片
+  const railClusters = useMemo(() => {
+    const placed = railItems
+      .map((item) => ({
+        item,
+        pct: Math.min(98, Math.max(2, railTops[item.entryId ?? ""] ?? 50)),
+      }))
+      .sort((a, b) => a.pct - b.pct);
+    const minGapPct = railHeight > 0 ? (12 / railHeight) * 100 : 0;
+    const clusters: { pct: number; items: typeof railItems }[] = [];
+    for (const { item, pct } of placed) {
+      const last = clusters[clusters.length - 1];
+      if (minGapPct > 0 && last && pct - last.pct < minGapPct) {
+        last.items.push(item);
+      } else {
+        clusters.push({ pct, items: [item] });
+      }
+    }
+    return clusters.map((cluster) => {
+      // 合并簇优先以用户消息作为代表（蓝点），否则取簇内第一条
+      const users = cluster.items.filter((i) => i.role === "user");
+      const item = users.length > 0 ? users[users.length - 1]! : cluster.items[0]!;
+      return {
+        key: item.key,
+        pct: cluster.pct,
+        item,
+        count: cluster.items.length,
+        active: cluster.items.some((i) => i.entryId !== null && i.entryId === activeOutlineId),
+      };
+    });
+  }, [railItems, railTops, railHeight, activeOutlineId]);
   const railExpanded = railHover || railFocus;
   const cancelRailClose = () => {
     if (railCloseTimer.current !== null) {
@@ -1519,8 +1516,9 @@ export function ChatThread({
           {messages.length === 0 && runStatus && <RunStatusLine kind={runStatus} />}
         </div>
       </div>
-        {railItems.length > 0 && (
+        {hasRail && (
           <nav
+            ref={railRef}
             className={`msg-rail${railExpanded ? " open" : ""}`}
             aria-label={tr("会话时间线")}
             onMouseEnter={openRailHover}
@@ -1534,22 +1532,22 @@ export function ChatThread({
             }}
           >
             <div className="msg-rail-line" aria-hidden="true" />
-            {railItems.map((item) => {
-              const id = item.entryId;
+            {railClusters.map((cluster) => {
+              const id = cluster.item.entryId;
               if (!id) return null;
-              const pct = Math.min(98, Math.max(2, railTops[id] ?? 50));
-              const active = id === activeOutlineId;
-              const roleLabel = item.role === "user" ? tr("你") : tr("助手");
+              const roleLabel = cluster.item.role === "user" ? tr("你") : tr("助手");
+              const label = `${roleLabel}: ${cluster.item.preview || tr("(无内容)")}${cluster.count > 1 ? ` (+${cluster.count - 1})` : ""}`;
               return (
                 <button
-                  key={item.key}
+                  key={cluster.key}
                   type="button"
-                  className={`rail-node ${item.role}${active ? " active" : ""}`}
-                  style={{ top: `${pct}%` }}
-                  aria-label={`${roleLabel}: ${item.preview || tr("(无内容)")}`}
-                  aria-current={active ? "true" : undefined}
-                  onMouseEnter={() => setHoverRailKey(item.key)}
-                  onFocus={() => setHoverRailKey(item.key)}
+                  className={`rail-node ${cluster.item.role}${cluster.active ? " active" : ""}${cluster.count > 1 ? " merged" : ""}`}
+                  style={{ top: `${cluster.pct}%` }}
+                  aria-label={label}
+                  title={label}
+                  aria-current={cluster.active ? "true" : undefined}
+                  onMouseEnter={() => setHoverRailKey(cluster.key)}
+                  onFocus={() => setHoverRailKey(cluster.key)}
                   onClick={() => setScrollTarget(id)}
                 />
               );

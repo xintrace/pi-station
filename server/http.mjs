@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { basename } from "node:path";
 import { gzip as gzipCallback } from "node:zlib";
 import { promisify } from "node:util";
 

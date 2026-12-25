@@ -1203,7 +1203,7 @@ button:focus-visible, textarea:focus-visible {
 .ext-status-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; opacity: .85; }
 .ext-status-pop {
   position: absolute; right: 0; bottom: calc(100% + 7px); z-index: 50;
-  min-width: 180px; max-width: min(420px, 80vw);
+  min-width: 180px; width: max-content; max-width: min(560px, calc(100vw - 24px));
   padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px;
   background: var(--panel); box-shadow: 0 8px 24px rgba(0, 0, 0, .12);
   font: 11px/1.7 var(--mono); color: var(--muted);
@@ -1211,7 +1211,7 @@ button:focus-visible, textarea:focus-visible {
 .ext-status-row { display: flex; gap: 6px; min-width: 0; }
 .ext-status-key { flex: none; color: var(--faint); }
 .ext-status-key::after { content: "·"; margin-left: 6px; opacity: .6; }
-.ext-status-val { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ext-status-val { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .retry-bar { border-color: #f0dcb4; }
 
 /* 上下文卡片里的压缩指令与自动开关 */
@@ -1789,11 +1789,17 @@ button:focus-visible, textarea:focus-visible {
 .edited-file svg { flex: none; color: var(--faint); }
 .edited-file:hover svg { color: var(--muted); }
 /* 按文件类型着色的图标（置后以覆盖上面的 hover 颜色） */
-.edited-file svg.file-type-code { color: #3b6fb6; }
-.edited-file svg.file-type-style { color: #9b59b6; }
-.edited-file svg.file-type-config { color: #b07a1a; }
-.edited-file svg.file-type-doc { color: #5b7a99; }
-.edited-file svg.file-type-image { color: #2f8f6b; }
+svg.file-type-icon.file-type-code { color: #3b6fb6; }
+svg.file-type-icon.file-type-style { color: #9b59b6; }
+svg.file-type-icon.file-type-config { color: #b07a1a; }
+svg.file-type-icon.file-type-doc { color: #5b7a99; }
+svg.file-type-icon.file-type-image { color: #2f8f6b; }
+svg.file-type-icon.file-type-sheet { color: #1f8a4c; }
+svg.file-type-icon.file-type-pdf { color: #d64545; }
+svg.file-type-icon.file-type-slide { color: #d97706; }
+svg.file-type-icon.file-type-archive { color: #8a6d3b; }
+svg.file-type-icon.file-type-audio { color: #0e8a8a; }
+svg.file-type-icon.file-type-video { color: #c2185b; }
 .edited-file-path { display: flex; align-items: baseline; overflow: hidden; white-space: nowrap; min-width: 0; }
 /* 目录过长时从左侧省略，文件名始终完整可见 */
 .edited-file-dir { direction: rtl; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 0 1 auto; color: var(--muted); }
