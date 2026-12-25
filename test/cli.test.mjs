@@ -70,7 +70,7 @@ test("cli: help 与 version 直接退出", async () => {
   const help = await runCli(["--help"]);
   assert.equal(help.code, 0);
   assert.match(help.stdout, /Usage: piweb/);
-  assert.match(help.stdout, /\bpis\b/);
+  assert.doesNotMatch(help.stdout, /\bpis\b/);
   assert.match(help.stdout, /status/);
 
   const version = await runCli(["--version"]);
