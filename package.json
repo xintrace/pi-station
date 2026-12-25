@@ -1,11 +1,12 @@
 {
   "name": "@xintrace/piweb",
-  "version": "0.0.10",
+  "version": "0.0.1",
   "type": "module",
   "description": "piweb — a lightweight, light-themed local web client for the pi coding agent",
   "license": "MIT",
   "publishConfig": {
-    "access": "public"
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
   },
   "author": "ligudian",
   "homepage": "https://xintrace.github.io/pi-station/",
@@ -39,10 +40,6 @@
     "README.zh-CN.md",
     "LICENSE"
   ],
-  "publishConfig": {
-    "access": "public",
-    "registry": "https://registry.npmjs.org/"
-  },
   "scripts": {
     "dev": "vite",
     "dev:api": "node server.mjs",
