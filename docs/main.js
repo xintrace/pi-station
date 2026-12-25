@@ -124,7 +124,8 @@
   }
   for (const el of altNodes) zhAlt.set(el, el.getAttribute("alt") || "");
 
-  const toggle = document.getElementById("lang-toggle");
+  const langSwitch = document.getElementById("lang-switch");
+  const langButtons = Array.from(document.querySelectorAll(".lang-btn[data-lang]"));
   const top = document.getElementById("top");
   const pill = document.getElementById("version-pill");
   const versionText = document.getElementById("version-text");
@@ -134,13 +135,29 @@
   const metaDesc = document.querySelector('meta[name="description"]');
   const copyTimers = new WeakMap();
 
+  function langFromUrl() {
+    try {
+      const value = new URLSearchParams(window.location.search).get("lang");
+      if (value === "en" || value === "zh") return value;
+      if (value && /^zh/i.test(value)) return "zh";
+    } catch {
+      /* ignore */
+    }
+    return null;
+  }
+
   let lang = "zh";
-  try {
-    const saved = localStorage.getItem(STORAGE_KEY);
-    if (saved === "en" || saved === "zh") lang = saved;
-    else if (navigator.language && !/^zh/i.test(navigator.language)) lang = "en";
-  } catch {
-    /* 私密模式等环境下 localStorage 不可用 */
+  const urlLang = langFromUrl();
+  if (urlLang) {
+    lang = urlLang;
+  } else {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY);
+      if (saved === "en" || saved === "zh") lang = saved;
+      else if (navigator.language && !/^zh/i.test(navigator.language)) lang = "en";
+    } catch {
+      /* 私密模式等环境下 localStorage 不可用 */
+    }
   }
 
   const TOKEN = /`[^`]+`|\[[^\]\n]+\]\([^)\s]+\)|\n/g;
@@ -198,6 +215,13 @@
       } catch {
         /* ignore */
       }
+      try {
+        const url = new URL(window.location.href);
+        url.searchParams.set("lang", lang);
+        window.history.replaceState(null, "", url);
+      } catch {
+        /* ignore */
+      }
     }
     document.documentElement.lang = lang === "en" ? "en" : "zh-CN";
     for (const el of nodes) {
@@ -214,9 +238,9 @@
       if (!metaDesc.dataset.zhDesc) metaDesc.dataset.zhDesc = metaDesc.getAttribute("content") || "";
       metaDesc.setAttribute("content", lang === "en" ? EN["page.desc"] : metaDesc.dataset.zhDesc);
     }
-    if (toggle) {
-      toggle.textContent = lang === "en" ? "中文" : "English";
-      toggle.setAttribute("aria-label", lang === "en" ? "切换到中文" : "Switch to English");
+    if (langSwitch) langSwitch.setAttribute("aria-label", lang === "en" ? "Language" : "语言");
+    for (const btn of langButtons) {
+      btn.setAttribute("aria-pressed", btn.dataset.lang === lang ? "true" : "false");
     }
     // 语言切换会重置按钮文案，同时清掉复制成功的临时状态
     for (const btn of document.querySelectorAll(".copy")) {
@@ -229,7 +253,9 @@
     }
   }
 
-  toggle?.addEventListener("click", () => applyLang(lang === "en" ? "zh" : "en", true));
+  for (const btn of langButtons) {
+    btn.addEventListener("click", () => applyLang(btn.dataset.lang, true));
+  }
 
   /* ---------- 复制命令 ---------- */
 
