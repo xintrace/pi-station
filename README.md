@@ -1,10 +1,10 @@
 # piweb
 
-English | [简体中文](./README.zh-CN.md) | [Landing Page](https://xintrace.github.io/pi-station/)
+English | [简体中文](./README.zh-CN.md) | [Landing Page](https://xintrace.github.io/piweb/)
 
 [![npm version](https://img.shields.io/npm/v/@xintrace/piweb.svg)](https://www.npmjs.com/package/@xintrace/piweb)
 [![npm downloads](https://img.shields.io/npm/dm/@xintrace/piweb.svg)](https://www.npmjs.com/package/@xintrace/piweb)
-[![license](https://img.shields.io/npm/l/@xintrace/piweb.svg)](https://github.com/xintrace/pi-station/blob/main/LICENSE)
+[![license](https://img.shields.io/npm/l/@xintrace/piweb.svg)](https://github.com/xintrace/piweb/blob/main/LICENSE)
 
 A lightweight, light-themed local web client for the [pi coding agent](https://github.com/badlogic/pi-mono). piweb reads session JSONL files directly from `~/.pi/agent/sessions` and talks to pi over `pi --mode rpc` to send prompts, steer or abort turns, switch models and thinking levels, and manage sessions and configuration — with zero UI framework dependencies beyond React.
 
@@ -12,7 +12,7 @@ A lightweight, light-themed local web client for the [pi coding agent](https://g
 
 > All sessions, file paths, diffs, providers, and configuration values shown here are **mock data** generated solely for illustration.
 
-![piweb main workspace with an edit diff card and Git diff panel](https://xintrace.github.io/pi-station/screenshots/chat-workspace.png)
+![piweb main workspace with an edit diff card and Git diff panel](https://xintrace.github.io/piweb/screenshots/chat-workspace.png)
 
 Three-pane layout with project-grouped sessions on the left, rich message history in the center (thinking blocks, line-level `edit` diff cards, `bash` tool cards, Markdown tables and syntax-highlighted code blocks), branch/bookmark navigation, per-turn edited-file summary, and a right-hand context panel with workspace Git diff, files, terminal, and side chat tabs.
 

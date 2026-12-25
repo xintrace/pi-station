@@ -2,9 +2,9 @@
 
 [![npm version](https://img.shields.io/npm/v/@xintrace/piweb.svg)](https://www.npmjs.com/package/@xintrace/piweb)
 [![npm downloads](https://img.shields.io/npm/dm/@xintrace/piweb.svg)](https://www.npmjs.com/package/@xintrace/piweb)
-[![license](https://img.shields.io/npm/l/@xintrace/piweb.svg)](https://github.com/xintrace/pi-station/blob/main/LICENSE)
+[![license](https://img.shields.io/npm/l/@xintrace/piweb.svg)](https://github.com/xintrace/piweb/blob/main/LICENSE)
 
-[English](./README.md) | 简体中文 | [介绍页](https://xintrace.github.io/pi-station/)
+[English](./README.md) | 简体中文 | [介绍页](https://xintrace.github.io/piweb/)
 
 一个轻量、浅色主题的本地 Web 客户端，用于 [pi coding agent](https://github.com/badlogic/pi-mono)。piweb 直接读取 `~/.pi/agent/sessions` 下的会话 JSONL 文件，并通过 `pi --mode rpc` 与 pi 通信，支持发送提示词、引导或中止回合、切换模型与思考等级，以及管理会话和配置——除 React 外不依赖任何 UI 框架。
 
@@ -12,7 +12,7 @@
 
 > 这里展示的所有会话、文件路径、diff、provider 和配置值均为**模拟数据**，仅用于示意。
 
-![piweb 主界面，包含 edit diff 卡片和 Git diff 面板](https://xintrace.github.io/pi-station/screenshots/chat-workspace.png)
+![piweb 主界面，包含 edit diff 卡片和 Git diff 面板](https://xintrace.github.io/piweb/screenshots/chat-workspace.png)
 
 三栏布局：左侧按项目分组的会话列表，中间为富文本消息历史（thinking 块、行级 `edit` diff 卡片、`bash` 工具卡片、Markdown 表格和语法高亮代码块），支持分支/书签导航和本轮编辑文件摘要，右侧上下文面板包含工作区 Git diff、文件、终端和侧边聊天标签页。
 

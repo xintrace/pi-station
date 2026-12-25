@@ -9,13 +9,13 @@
     "registry": "https://registry.npmjs.org/"
   },
   "author": "ligudian",
-  "homepage": "https://xintrace.github.io/pi-station/",
+  "homepage": "https://xintrace.github.io/piweb/",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/xintrace/pi-station.git"
+    "url": "git+https://github.com/xintrace/piweb.git"
   },
   "bugs": {
-    "url": "https://github.com/xintrace/pi-station/issues"
+    "url": "https://github.com/xintrace/piweb/issues"
   },
   "keywords": [
     "pi",
