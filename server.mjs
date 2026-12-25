@@ -86,6 +86,8 @@ function lookupMessageTiming(sessionFile, timestamp) {
   return t ? { ttftMs: t.ttftMs, decodeMs: t.decodeMs } : null;
 }
 const UPLOAD_MAX_BYTES = 50 * 1024 * 1024;
+// RPC 命令可能携带多张 base64 图片（体积约为原图 4/3），上限与文件上传保持一致
+const RPC_BODY_MAX_BYTES = 50 * 1024 * 1024;
 const UPLOAD_TEXT_MAX_BYTES = 100 * 1024;
 const DIST = resolve(import.meta.dirname, "dist");
 const MIME = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".json": "application/json", ".png": "image/png", ".ico": "image/x-icon" };
@@ -1821,7 +1823,7 @@ async function handleRequest(req, res, url, path) {
 
   if (path === "/api/rpc/command" && req.method === "POST") {
     try {
-      const body = await readJsonBody(req);
+      const body = await readJsonBody(req, RPC_BODY_MAX_BYTES);
       if (!body.cwd || !body.command) return json(res, 400, { error: "cwd and command required" });
       const rec = await rpcSend(body.cwd, body.sessionFile, body.command);
       if (body.command?.type === "get_available_models" && Array.isArray(rec?.data?.models)) {
@@ -1832,6 +1834,7 @@ async function handleRequest(req, res, url, path) {
       }
       return json(res, 200, rec);
     } catch (e) {
+      if (e?.statusCode === 413) return json(res, 413, { error: "请求体过大" });
       return json(res, 502, { error: String(e) });
     }
   }

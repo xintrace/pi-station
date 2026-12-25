@@ -102,23 +102,35 @@ function readJsonBody(req, limit = 512 * 1024) {
   return new Promise((resolvePromise, reject) => {
     const chunks = [];
     let size = 0;
+    let settled = false;
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    };
     req.on("data", (chunk) => {
+      if (settled) return;
       size += chunk.length;
       if (size > limit) {
-        req.destroy();
-        reject(new Error("body too large"));
+        // 不销毁连接：排空剩余请求体后由路由返回 413，避免浏览器 fetch 报 "Failed to fetch"
+        req.resume();
+        const err = new Error("body too large");
+        err.statusCode = 413;
+        fail(err);
         return;
       }
       chunks.push(chunk);
     });
     req.on("end", () => {
+      if (settled) return;
+      settled = true;
       try {
         resolvePromise(JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}"));
       } catch (e) {
         reject(e);
       }
     });
-    req.on("error", reject);
+    req.on("error", fail);
   });
 }
 

@@ -51,6 +51,13 @@ test("server: 安全校验、ETag 与崩溃兜底", async (t) => {
     },
   ];
   await writeFile(sessionFile, lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
+  // 假的 pi RPC 进程：逐行读命令并回显成功响应，用于测试大请求体（图片）转发
+  const mockPi = join(temp, "mock-pi.mjs");
+  await writeFile(
+    mockPi,
+    `#!/usr/bin/env node\nimport { createInterface } from "node:readline";\nconst rl = createInterface({ input: process.stdin });\nrl.on("line", (line) => {\n  if (!line.trim()) return;\n  const cmd = JSON.parse(line);\n  process.stdout.write(JSON.stringify({ type: "response", id: cmd.id, command: cmd.type, success: true }) + "\\n");\n});\n`,
+    { mode: 0o755 },
+  );
 
   const child = spawn(process.execPath, ["server.mjs"], {
     cwd: ROOT,
@@ -59,6 +66,7 @@ test("server: 安全校验、ETag 与崩溃兜底", async (t) => {
       PI_STATION_PORT: String(PORT),
       PI_STATION_SESSIONS: sessionsRoot,
       PI_CODING_AGENT_DIR: agentDir,
+      PI_STATION_PI_BIN: mockPi,
     },
     stdio: "ignore",
   });
@@ -170,6 +178,37 @@ test("server: 安全校验、ETag 与崩溃兜底", async (t) => {
     assert.equal(body.text, "hello upload");
     assert.ok(body.path.startsWith(join(agentDir, "pi-station-uploads")), "文件应保存到 agent 的 uploads 目录");
     assert.equal(await (await import("node:fs/promises")).readFile(body.path, "utf8"), "hello upload");
+  });
+
+  await t.test("RPC 命令可携带超过 512KB 的图片数据", async () => {
+    const bigImage = "A".repeat(1024 * 1024);
+    const res = await fetch(`${BASE}/api/rpc/command`, {
+      method: "POST",
+      headers: { "content-type": "application/json", Origin: BASE },
+      body: JSON.stringify({
+        cwd: projectDir,
+        command: {
+          id: "prompt-1",
+          type: "prompt",
+          message: "看看这张图",
+          images: [{ type: "image", data: bigImage, mimeType: "image/png" }],
+        },
+      }),
+    });
+    assert.equal(res.status, 200, "1MB 图片请求体不应被 512KB 上限拒绝");
+    const body = await res.json();
+    assert.equal(body.success, true);
+  });
+
+  await t.test("请求体超限时返回错误响应而不是断开连接", async () => {
+    const res = await fetch(`${BASE}/api/sessions/archive`, {
+      method: "POST",
+      headers: { "content-type": "application/json", Origin: BASE },
+      body: JSON.stringify({ id: "x", pad: "A".repeat(700 * 1024) }),
+    });
+    const body = await res.json();
+    assert.notEqual(res.status, 200);
+    assert.match(String(body.error), /body too large/);
   });
 
   await t.test("路径穿越不会读取 dist 之外的文件", async () => {
