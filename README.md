@@ -45,7 +45,7 @@ npm run dev       # Vite dev server on 30143, proxying /api to 30142
 
 ### CLI
 
-After a global install, `piweb` and its short alias `pis` are equivalent (the examples below use `piweb`):
+After a global install, use the `piweb` command:
 
 ```bash
 piweb                    # start on http://127.0.0.1:30142

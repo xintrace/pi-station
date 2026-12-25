@@ -129,7 +129,6 @@ export function parseCli(argv) {
 
 export function helpText() {
   return `Usage: piweb [command] [options]
-       pis [command] [options]
 
 Local web UI for the pi coding agent.
 

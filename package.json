@@ -29,8 +29,7 @@
     "node": ">=20.11.0"
   },
   "bin": {
-    "piweb": "server.mjs",
-    "pis": "server.mjs"
+    "piweb": "server.mjs"
   },
   "files": [
     "dist",
