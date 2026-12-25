@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { createServer } from "node:http";
 import { readFile, readdir, stat, writeFile, mkdir, rename, unlink, open, rm } from "node:fs/promises";
-import { existsSync, watch } from "node:fs";
+import { existsSync, readFileSync, watch } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve, extname, dirname, basename, isAbsolute } from "node:path";
 import { execFile, spawn } from "node:child_process";
@@ -10,6 +10,7 @@ import { pathToFileURL } from "node:url";
 import { attachTerminal } from "./server/terminal.mjs";
 import { isWithin, normalizeCwd, realpathSafe, writeTextAtomic } from "./server/paths.mjs";
 import { runGit } from "./server/git.mjs";
+import { getVersions } from "./server/versions.mjs";
 import { listProjectFiles, rankProjectFiles } from "./server/project-files.mjs";
 import {
   json,
@@ -35,6 +36,50 @@ const HOST = process.env.PI_STATION_HOST ?? "127.0.0.1";
 const SESSIONS_ROOT = process.env.PI_STATION_SESSIONS ?? join(homedir(), ".pi", "agent", "sessions");
 const AGENT_DIR = resolve(process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent"));
 const UPLOADS_DIR = join(AGENT_DIR, "pi-station-uploads");
+// 生成速度计时缓存：按会话文件 + 消息 timestamp 记录首字延迟与解码耗时
+const TIMINGS_FILE = join(AGENT_DIR, "pi-station-timings.json");
+const TIMINGS_MAX = 20000;
+let messageTimings = new Map();
+try {
+  if (existsSync(TIMINGS_FILE)) {
+    const data = JSON.parse(readFileSync(TIMINGS_FILE, "utf8"));
+    for (const [k, v] of Object.entries(data?.timings ?? {})) {
+      if (v && Number.isFinite(v.ttftMs) && Number.isFinite(v.decodeMs)) {
+        messageTimings.set(k, { ttftMs: v.ttftMs, decodeMs: v.decodeMs, at: v.at ?? 0 });
+      }
+    }
+  }
+} catch {
+  // 损坏的计时缓存忽略，后续重新累积
+}
+let timingsSaveTimer = null;
+function flushTimings() {
+  timingsSaveTimer = null;
+  if (messageTimings.size > TIMINGS_MAX) {
+    const list = [...messageTimings.entries()].sort((a, b) => (a[1].at ?? 0) - (b[1].at ?? 0));
+    messageTimings = new Map(list.slice(list.length - TIMINGS_MAX));
+  }
+  const payload = { version: 1, timings: Object.fromEntries(messageTimings) };
+  writeFile(TIMINGS_FILE, JSON.stringify(payload), "utf8").catch(() => {});
+}
+function timingKey(sessionFile, timestamp) {
+  return `${sessionFile}|${timestamp}`;
+}
+function recordMessageTiming(sessionFile, timestamp, ttftMs, decodeMs) {
+  messageTimings.set(timingKey(sessionFile, timestamp), {
+    ttftMs: Math.max(0, Math.round(ttftMs)),
+    decodeMs: Math.max(0, Math.round(decodeMs)),
+    at: Date.now(),
+  });
+  if (!timingsSaveTimer) {
+    timingsSaveTimer = setTimeout(flushTimings, 1500);
+    timingsSaveTimer.unref?.();
+  }
+}
+function lookupMessageTiming(sessionFile, timestamp) {
+  const t = messageTimings.get(timingKey(sessionFile, timestamp));
+  return t ? { ttftMs: t.ttftMs, decodeMs: t.decodeMs } : null;
+}
 const UPLOAD_MAX_BYTES = 50 * 1024 * 1024;
 const UPLOAD_TEXT_MAX_BYTES = 100 * 1024;
 const DIST = resolve(import.meta.dirname, "dist");
@@ -678,7 +723,7 @@ const server = createServer(async (req, res) => {
     const item = all.find((s) => s.id === id || s.file === id);
     if (!item) return json(res, 404, { error: "session not found" });
     const s = await parseSessionFile(item.file);
-    const slimById = new Map(s.allEntries.map((e) => [e.id, slimEntry(e, item.file)]));
+    const slimById = new Map(s.allEntries.map((e) => [e.id, slimEntry(e, item.file, lookupMessageTiming)]));
     const branches = s.branches.map((b) => ({
       leafId: b.leafId,
       name: b.name,
@@ -690,7 +735,7 @@ const server = createServer(async (req, res) => {
       thinkingLevel: s.thinkingLevel,
       contextTokens: s.contextTokens,
       contextWindow: item.contextWindow ?? (await modelContextWindow(s.model)),
-      entries: s.entries.map((e) => slimEntry(e, item.file)),
+      entries: s.entries.map((e) => slimEntry(e, item.file, lookupMessageTiming)),
       branches,
       labels: s.labels,
     };
@@ -710,6 +755,13 @@ const server = createServer(async (req, res) => {
   }
 
   if (path === "/api/health") return json(res, 200, { ok: true, sessionsRoot: SESSIONS_ROOT });
+
+  if (path === "/api/versions" && req.method === "GET") {
+    const payload = await getVersions(import.meta.dirname, AGENT_DIR, {
+      force: url.searchParams.get("force") === "1",
+    });
+    return json(res, 200, payload);
+  }
 
   // 静态文件（dist），并限制在 DIST 目录内；带 hash 的资源长期缓存，文本资源 gzip
   const rel = path === "/" ? "index.html" : path.replace(/^\/+/, "");
@@ -748,6 +800,8 @@ const server = createServer(async (req, res) => {
 
 server.listen(PORT, HOST, () => {
   console.log(`[pi-station] http://${HOST}:${PORT}  sessions=${SESSIONS_ROOT}`);
+  // 启动后后台预热 npm 最新版本缓存，打开新会话时立即返回无需等待远端查询
+  void getVersions(import.meta.dirname, AGENT_DIR).catch(() => {});
 });
 
 // ===== RPC bridge =====
@@ -893,6 +947,8 @@ function startHost(cwd, sessionFile) {
     /** 尚未回答的扩展对话框请求（select/confirm/input/editor），供会话列表标记「等待确认」 */
     pendingUi: null,
     pendingUiTimer: null,
+    /** 当前 assistant 消息的计时：请求开始与首个输出 token 到达时间 */
+    msgTiming: null,
   };
   rpcHosts.set(key, host);
 
@@ -949,6 +1005,7 @@ function startHost(cwd, sessionFile) {
       }
       if (rec.type === "agent_start") {
         host.running = true;
+        host.msgTiming = null;
         resetLiveTurn(host.sessionFile);
         if (host.sessionFile && !liveSessions.has(host.sessionFile)) {
           liveSessions.add(host.sessionFile);
@@ -963,6 +1020,7 @@ function startHost(cwd, sessionFile) {
       } else if (rec.type === "message_start") {
         const msg = rec.message;
         if (msg?.role === "assistant" && host.sessionFile) {
+          host.msgTiming = { startAt: typeof msg.timestamp === "number" ? msg.timestamp : Date.now(), firstAt: null };
           const blocks = Array.isArray(msg.content) ? msg.content : [];
           const initialText = blocks
             .filter((b) => b && b.type === "text")
@@ -982,6 +1040,9 @@ function startHost(cwd, sessionFile) {
         }
       } else if (rec.type === "message_update" && host.sessionFile) {
         const ev = rec.assistantMessageEvent;
+        if (host.msgTiming && !host.msgTiming.firstAt && typeof ev?.type === "string" && ev.type.endsWith("_delta") && ev.delta !== undefined && ev.delta !== "") {
+          host.msgTiming.firstAt = Date.now();
+        }
         if (ev?.type === "text_delta" && ev.delta) {
           const prev = liveTurns.get(host.sessionFile) ?? { running: true, text: "", thinking: "", startedAt: Date.now() };
           updateLiveTurn(host.sessionFile, { running: true, text: prev.text + ev.delta });
@@ -989,7 +1050,21 @@ function startHost(cwd, sessionFile) {
           const prev = liveTurns.get(host.sessionFile) ?? { running: true, text: "", thinking: "", startedAt: Date.now() };
           updateLiveTurn(host.sessionFile, { running: true, thinking: prev.thinking + ev.delta });
         }
+      } else if (rec.type === "message_end" && host.sessionFile) {
+        // 用首 token 到达时间拆出真实解码耗时，供界面计算生成速度（不含 TTFT 与工具执行）
+        const msg = rec.message;
+        const timing = host.msgTiming;
+        host.msgTiming = null;
+        if (msg?.role === "assistant" && timing && timing.firstAt && typeof msg.timestamp === "number") {
+          const ttftMs = timing.firstAt - timing.startAt;
+          const totalMs = typeof msg.durationMs === "number" ? msg.durationMs : Date.now() - timing.startAt;
+          const decodeMs = totalMs - ttftMs;
+          if (ttftMs >= 0 && decodeMs > 0) {
+            recordMessageTiming(host.sessionFile, msg.timestamp, ttftMs, decodeMs);
+          }
+        }
       } else if (rec.type === "agent_settled" || rec.type === "agent_end") {
+        host.msgTiming = null;
         if (host.running) host.running = false;
         if (host.sessionFile && liveSessions.delete(host.sessionFile)) broadcastSessionList();
         if (rec.type === "agent_settled" && host.sessionFile) liveTurns.delete(host.sessionFile);
@@ -1271,6 +1346,18 @@ function validateSettingsObject(settings, scope) {
     const cm = settings.codemode;
     if (!isPlainObject(cm)) return "codemode 必须是对象";
     if (has(cm, "mode") && !["on", "only"].includes(cm.mode)) return "codemode.mode 只能是 on 或 only";
+  }
+  if (has(settings, "httpProxy") && typeof settings.httpProxy !== "string") {
+    return "httpProxy 必须是字符串";
+  }
+  if (has(settings, "transport") && !["auto", "sse", "websocket", "websocket-cached"].includes(settings.transport)) {
+    return "transport 只能是 auto / sse / websocket / websocket-cached";
+  }
+  if (has(settings, "httpIdleTimeoutMs")) {
+    const v = settings.httpIdleTimeoutMs;
+    if (!(v === "disabled" || (typeof v === "number" && Number.isFinite(v) && v >= 0))) {
+      return "httpIdleTimeoutMs 必须是非负数字或 disabled";
+    }
   }
   return null;
 }
@@ -1882,6 +1969,33 @@ async function handleRequest(req, res, url, path) {
         },
         hosts: hostSummary(),
       });
+    } catch (e) {
+      return json(res, 500, { error: String(e?.message ?? e) });
+    }
+  }
+
+  if (path === "/api/config/trust" && req.method === "POST") {
+    try {
+      const body = await readJsonBody(req, 64 * 1024);
+      if (!body.cwd || typeof body.cwd !== "string") return json(res, 400, { error: "缺少项目目录 cwd" });
+      let cwd = null;
+      try { cwd = await normalizeCwd(body.cwd); } catch { return json(res, 400, { error: "项目目录不存在" }); }
+      const dirStat = await stat(cwd).catch(() => null);
+      if (!dirStat?.isDirectory()) return json(res, 400, { error: "项目目录不存在" });
+
+      const trustFile = join(AGENT_DIR, "trust.json");
+      let data = {};
+      try {
+        const raw = await readFile(trustFile, "utf8");
+        const parsed = JSON.parse(raw);
+        if (!isPlainObject(parsed)) return json(res, 400, { error: "trust.json 格式异常（应为 JSON 对象），请先修复原文件" });
+        data = parsed;
+      } catch (e) {
+        if (e?.code !== "ENOENT") return json(res, 400, { error: `trust.json 解析失败：${e?.message ?? e}` });
+      }
+      data[cwd] = true;
+      await writeTextAtomic(trustFile, JSON.stringify(data, null, 2) + "\n");
+      return json(res, 200, { ok: true, cwd, trust: true });
     } catch (e) {
       return json(res, 500, { error: String(e?.message ?? e) });
     }

@@ -83,7 +83,9 @@ export function ContextMeter({
       ]);
       setStats(data);
       if (st && typeof st.autoCompactionEnabled === "boolean") setAutoCompaction(st.autoCompactionEnabled);
+      // pi 的 get_state 不返回 autoRetryEnabled（但支持 set_auto_retry）：按默认开启兜底为可点状态；已手动切换的本地状态不被刷新覆盖
       if (st && typeof st.autoRetryEnabled === "boolean") setAutoRetry(st.autoRetryEnabled);
+      else setAutoRetry((prev) => prev ?? true);
       setError(null);
     } catch (e: unknown) {
       setError(String(e));
@@ -253,6 +255,7 @@ export function ContextMeter({
           )}
           <div className="ctx-toggles">
             <button
+              type="button"
               className="ctx-toggle"
               disabled={autoCompaction === null}
               onClick={() => void toggleAutoCompaction()}
@@ -261,6 +264,7 @@ export function ContextMeter({
               {tr("自动压缩：{state}", { state: autoCompaction === null ? "—" : autoCompaction ? tr("开") : tr("关") })}
             </button>
             <button
+              type="button"
               className="ctx-toggle"
               disabled={autoRetry === null}
               onClick={() => void toggleAutoRetry()}

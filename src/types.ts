@@ -71,6 +71,12 @@ export interface RawMessage {
   stopReason?: string;
   errorMessage?: string;
   usage?: RawUsage;
+  /** 本次模型请求的总耗时（毫秒，含首 token 延迟） */
+  durationMs?: number;
+  /** 首 token 延迟（毫秒，服务端实时采集） */
+  ttftMs?: number;
+  /** 首个输出 token 到响应结束的解码耗时（毫秒，服务端实时采集） */
+  decodeMs?: number;
 }
 
 export type ToolStatus = "ok" | "run" | "err";
@@ -124,6 +130,9 @@ export interface AssistantMessage {
   model?: string;
   stopReason?: string;
   errorMessage?: string;
+  durationMs?: number;
+  ttftMs?: number;
+  decodeMs?: number;
 }
 
 /** 会话里的分隔事件：上下文压缩、分支摘要、上下文编辑等 */

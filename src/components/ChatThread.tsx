@@ -44,6 +44,35 @@ function splitFileRefs(text: string): { refs: { name: string; content: string }[
   return { refs, rest };
 }
 
+/** 用户消息分段：连续以 ">" 开头的行作为引用块，其余保持纯文本 */
+type UserSegment = { quote: string } | { text: string };
+
+function splitQuoteSegments(text: string): UserSegment[] {
+  const segments: UserSegment[] = [];
+  let buffer: string[] = [];
+  let quoting = false;
+  const flush = () => {
+    if (buffer.length === 0) return;
+    const joined = buffer.join("\n");
+    if (quoting) {
+      const quote = joined.replace(/^>\s?/gm, "").trim();
+      if (quote) segments.push({ quote });
+    } else {
+      const plain = joined.trim();
+      if (plain) segments.push({ text: plain });
+    }
+    buffer = [];
+  };
+  for (const line of text.split("\n")) {
+    const isQuote = line.startsWith(">");
+    if (buffer.length > 0 && isQuote !== quoting) flush();
+    quoting = isQuote;
+    buffer.push(line);
+  }
+  flush();
+  return segments;
+}
+
 function UserMessage({
   text,
   images,
@@ -61,6 +90,8 @@ function UserMessage({
   const { refs, rest } = useMemo(() => splitFileRefs(text), [text]);
   // 图片已渲染为缩略图，气泡里不再显示 [图片×n] 标记
   const restDisplay = rest.replace(/\[图片×\d+\]/g, "").trim();
+  // 引用到输入框时写入的 ">" 前缀在气泡里渲染为引用块，而不是原样显示符号
+  const segments = useMemo(() => splitQuoteSegments(restDisplay), [restDisplay]);
   return (
     <div className={`user-row ${pending === "sending" ? "sending" : ""}`}>
       <div className="user-msg">
@@ -86,7 +117,17 @@ function UserMessage({
             ))}
           </div>
         )}
-        {restDisplay}
+        {segments.map((seg, i) =>
+          "quote" in seg ? (
+            <blockquote key={i} className="user-quote">
+              {seg.quote}
+            </blockquote>
+          ) : (
+            <div key={i} className="user-text">
+              {seg.text}
+            </div>
+          ),
+        )}
         {pending === "sending" && (
           <span className="msg-state" role="status" aria-label={tr("发送中")}>
             <span className="spinner" />
@@ -393,7 +434,10 @@ interface RoundStats {
   cacheRead: number;
   cacheWrite: number;
   cost: number;
+  /** 本轮墙钟耗时（从用户消息到轮末，含工具执行） */
   durationSec: number | null;
+  /** 本轮模型生成耗时（各次请求解码耗时之和，不含工具执行与等待；缺失时回退为 durationSec） */
+  genSec: number | null;
   model: string | null;
   toolCalls: number;
   toolErrors: number;
@@ -470,10 +514,13 @@ function collectRoundFileChanges(round: Message[], cwd: string | null): RoundFil
 function collectRoundStats(round: Message[]): RoundStats {
   const s: RoundStats = {
     input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0,
-    durationSec: null, model: null, toolCalls: 0, toolErrors: 0, stopReason: null, errorMessage: null, hasUsage: false,
+    durationSec: null, genSec: null, model: null, toolCalls: 0, toolErrors: 0, stopReason: null, errorMessage: null, hasUsage: false,
   };
   let startTs: number | null = null;
   let endTs: number | null = null;
+  let genMs = 0;
+  let genComplete = true;
+  let hasTimedOutput = false;
   for (const m of round) {
     if (m.kind === "user" || m.kind === "assistant") {
       const ts = m.timestamp ? Date.parse(m.timestamp) : NaN;
@@ -490,6 +537,17 @@ function collectRoundStats(round: Message[]): RoundStats {
       s.cacheRead += m.usage.cacheRead ?? 0;
       s.cacheWrite += m.usage.cacheWrite ?? 0;
       s.cost += m.usage.cost?.total ?? 0;
+      const out = m.usage.output ?? 0;
+      if (out > 0) {
+        const gen = typeof m.decodeMs === "number" && m.decodeMs > 0
+          ? m.decodeMs
+          : typeof m.durationMs === "number" && m.durationMs > 0 ? m.durationMs : null;
+        if (gen === null) genComplete = false;
+        else {
+          genMs += gen;
+          hasTimedOutput = true;
+        }
+      }
     }
     if (m.model) s.model = m.model.split("/").pop() ?? m.model;
     if (m.stopReason) s.stopReason = m.stopReason;
@@ -503,6 +561,7 @@ function collectRoundStats(round: Message[]): RoundStats {
   if (startTs !== null && endTs !== null && endTs >= startTs) {
     s.durationSec = Math.round((endTs - startTs) / 100) / 10;
   }
+  s.genSec = genComplete && hasTimedOutput && genMs > 0 ? Math.round(genMs) / 1000 : s.durationSec;
   return s;
 }
 
@@ -608,6 +667,13 @@ function EditedFileIcon({ path, size = 12 }: { path: string; size?: number }) {
   }
 }
 
+/** 拆分目录与文件名：目录部分用于左侧省略，文件名始终完整显示 */
+function splitEditedFilePath(path: string): { dir: string; name: string } {
+  const idx = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+  if (idx < 0) return { dir: "", name: path };
+  return { dir: path.slice(0, idx + 1), name: path.slice(idx + 1) };
+}
+
 /** 本轮修改文件卡片：文件级 +N −M 汇总，支持单文件或整轮展开本轮 diff */
 function EditedFilesSection({ files, onOpenFile }: { files: RoundFileChange[]; onOpenFile?: (path: string) => void }) {
   const tr = useT();
@@ -638,6 +704,7 @@ function EditedFilesSection({ files, onOpenFile }: { files: RoundFileChange[]; o
       <div className="edited-files-list">
         {files.map((f) => {
           const isOpen = Boolean(openMap[f.path]);
+          const { dir, name } = splitEditedFilePath(f.path);
           return (
             <div key={f.path} className="edited-file-row">
               <div className="edited-file-item">
@@ -657,7 +724,15 @@ function EditedFilesSection({ files, onOpenFile }: { files: RoundFileChange[]; o
                   onClick={() => onOpenFile?.(f.path)}
                 >
                   <EditedFileIcon path={f.path} />
-                  <span className="edited-file-path">{f.path}</span>
+                  <span className="edited-file-path">
+                    {dir && (
+                      <>
+                        <span className="edited-file-dir">{dir.slice(0, -1)}</span>
+                        <span className="edited-file-sep">{dir.slice(-1)}</span>
+                      </>
+                    )}
+                    <span className="edited-file-name">{name}</span>
+                  </span>
                   <span className="edited-file-diff"><span className="add">+{f.added}</span> <span className="del">−{f.removed}</span></span>
                 </button>
               </div>
@@ -714,8 +789,8 @@ function RoundFooter({
   const [labelErr, setLabelErr] = useState<string | null>(null);
 
   const s = meta.stats;
-  // 生成速度：本轮累计输出 tokens ÷ 本轮耗时（含工具执行时间）
-  const tps = s.hasUsage && s.output > 0 && s.durationSec !== null && s.durationSec > 0 ? s.output / s.durationSec : null;
+  // 生成速度：本轮累计输出 tokens ÷ 模型生成耗时（不含工具执行与等待）
+  const tps = s.hasUsage && s.output > 0 && s.genSec !== null && s.genSec > 0 ? s.output / s.genSec : null;
   const fmtTps = (n: number) => (n >= 100 ? n.toFixed(0) : n.toFixed(1));
   const labelTargetId = meta.labelEntryId;
   const currentPiLabel = (labelTargetId && labels?.[labelTargetId]) || "";
@@ -725,6 +800,7 @@ function RoundFooter({
     `${tr("输入")} ${s.input} · ${tr("输出")} ${s.output}`,
     `${tr("缓存读取")} ${s.cacheRead} · ${tr("缓存写入")} ${s.cacheWrite}`,
     `${tr("费用")} $${s.cost.toFixed(6)}`,
+    s.genSec === null ? "" : `${tr("生成耗时")} ${s.genSec}s`,
     s.durationSec === null ? "" : `${tr("耗时")} ${s.durationSec}s`,
     s.model ? `${tr("模型")} ${s.model}` : "",
   ].filter(Boolean).join("\n");
@@ -923,6 +999,9 @@ export function ChatThread({
   const branchPickerRef = useRef<HTMLDivElement>(null);
   const [scrollTarget, setScrollTarget] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  /** 划选引用浮层：选中文本与其在 chat-wrap 内的定位 */
+  const [selectionPopup, setSelectionPopup] = useState<{ text: string; top: number; left: number } | null>(null);
+  const wrapRef = useRef<HTMLDivElement>(null);
   const [activeOutlineId, setActiveOutlineId] = useState<string | null>(null);
   const [railTops, setRailTops] = useState<Record<string, number>>({});
   const [hoverRailKey, setHoverRailKey] = useState<string | null>(null);
@@ -1158,6 +1237,55 @@ export function ChatThread({
     if (el) el.scrollTop = el.scrollHeight;
   }
 
+  // 划选文本引用：在消息流内选中一段文字后，浮出「引用」按钮把选区送进输入框
+  function handleSelectionEnd() {
+    if (!onQuote) return;
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+      setSelectionPopup(null);
+      return;
+    }
+    const text = sel.toString().trim();
+    const stream = scrollRef.current?.querySelector(".stream");
+    const wrap = wrapRef.current;
+    const range = sel.getRangeAt(0);
+    if (!text || !stream || !wrap || !stream.contains(range.commonAncestorContainer)) {
+      setSelectionPopup(null);
+      return;
+    }
+    const rect = range.getBoundingClientRect();
+    const wrapRect = wrap.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) {
+      setSelectionPopup(null);
+      return;
+    }
+    // 浮层在选区上方居中，靠近顶部时改放下方，横向留出自身宽度避免贴边
+    const half = 60;
+    const centerX = Math.min(Math.max(rect.left - wrapRect.left + rect.width / 2, half), Math.max(wrapRect.width - half, half));
+    const topInWrap = rect.top - wrapRect.top;
+    const top = topInWrap > 42 ? topInWrap - 34 : Math.max(rect.bottom - wrapRect.top + 8, 4);
+    setSelectionPopup({ text, top, left: centerX });
+  }
+
+  function applySelectionQuote() {
+    const popup = selectionPopup;
+    setSelectionPopup(null);
+    if (!popup) return;
+    window.getSelection()?.removeAllRanges();
+    onQuote?.(popup.text);
+  }
+
+  // 选区被清空（点击别处、Esc）时收起浮层
+  useEffect(() => {
+    if (!selectionPopup) return;
+    const onSelectionChange = () => {
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed) setSelectionPopup(null);
+    };
+    document.addEventListener("selectionchange", onSelectionChange);
+    return () => document.removeEventListener("selectionchange", onSelectionChange);
+  }, [selectionPopup]);
+
   // 每轮对话的轮末元数据（修改文件与 diff、token/费用/工具统计、分支/标签锚点 entryId）
   const roundMeta = useMemo(() => buildRoundMeta(messages, cwd), [messages, cwd]);
   // 会话运行中不展示更改的文件，等会话结束（空闲）后再显示
@@ -1201,7 +1329,7 @@ export function ChatThread({
   const showToolbar = branches.length > 1 || bookmarkItems.length > 0;
 
   return (
-    <div className="chat-wrap">
+    <div className="chat-wrap" ref={wrapRef}>
       <div className="chat-body">
         <div className="chat-main">
           {showToolbar && (
@@ -1274,11 +1402,14 @@ export function ChatThread({
           <div
           className="scroll"
           ref={scrollRef}
+        onMouseUp={handleSelectionEnd}
+        onKeyUp={handleSelectionEnd}
         onScroll={(e) => {
           const el = e.currentTarget;
           const near = isNearBottom(el);
           pinnedRef.current = near;
           setAtBottom(near);
+          setSelectionPopup((p) => (p ? null : p));
         }}
       >
         <div className="stream">
@@ -1459,6 +1590,20 @@ export function ChatThread({
       </div>
         </div>
       </div>
+      {selectionPopup && onQuote && (
+        <button
+          type="button"
+          className="selection-quote"
+          style={{ top: `${selectionPopup.top}px`, left: `${selectionPopup.left}px` }}
+          title={tr("引用所选内容到输入框")}
+          aria-label={tr("引用所选内容到输入框")}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={applySelectionQuote}
+        >
+          <ChatIcon size={12} />
+          {tr("引用")}
+        </button>
+      )}
       {!atBottom && (
         <button type="button" className="scroll-jump" onClick={jumpToBottom} title={tr("回到底部")}>
           <ArrowDownIcon size={13} />

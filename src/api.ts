@@ -636,6 +636,16 @@ export async function saveConfigSettings(params: {
   return { ok: true, scope: body.scope ?? params.scope, file: body.file, hosts: body.hosts };
 }
 
+export async function trustProject(cwd: string): Promise<void> {
+  const r = await fetch("/api/config/trust", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ cwd }),
+  });
+  const body = (await r.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+  if (!r.ok || !body.ok) throw new Error(translateServerError(body.error ?? "") || `trust ${r.status}`);
+}
+
 export async function fetchConfigBackup(
   scope: ConfigScope,
   cwd: string | null,

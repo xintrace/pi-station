@@ -132,3 +132,28 @@ test("出错的 assistant 空消息仍保留并携带错误信息", () => {
     assert.equal(msg.stopReason, "error");
   }
 });
+
+test("assistant 携带模型耗时与首字延迟字段", () => {
+  const msgs = entriesToMessages([
+    {
+      id: "a1",
+      type: "message",
+      timestamp: "2026-12-24T00:00:01.200Z",
+      message: {
+        role: "assistant",
+        content: [{ type: "text", text: "ok" }],
+        timestamp: 1798000000000,
+        durationMs: 1200,
+        decodeMs: 800,
+        ttftMs: 400,
+      },
+    },
+  ]);
+  const msg = msgs[0];
+  assert.equal(msg.kind, "assistant");
+  if (msg.kind === "assistant") {
+    assert.equal(msg.durationMs, 1200);
+    assert.equal(msg.decodeMs, 800);
+    assert.equal(msg.ttftMs, 400);
+  }
+});

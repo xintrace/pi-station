@@ -24,13 +24,13 @@ import {
 } from "./api";
 
 import { ChatThread, type BranchView, type RunStatusKind } from "./components/ChatThread";
-import { Composer, formatFileSize, type AttachedFile, type AttachedImage, type QueueItem } from "./components/Composer";
+import { Composer, formatFileSize, type AttachedFile, type AttachedImage, type AttachedQuote, type QueueItem } from "./components/Composer";
 import { ContextMeter } from "./components/ContextMeter";
 import { ExtStatusBar } from "./components/ExtStatusBar";
 import { AlertIcon, InfoIcon, PanelLeftIcon, PanelRightIcon, RefreshIcon, SettingsIcon } from "./components/Icons";
 import { ContextPanel } from "./components/ContextPanel";
 import { ModelMenu } from "./components/ModelMenu";
-import { SessionRuntimeMenu } from "./components/SessionRuntimeMenu";
+import { VersionStatus } from "./components/VersionStatus";
 import { BranchPicker, DirPicker } from "./components/DirBranchPicker";
 import { CommandPalette, type PaletteAction } from "./components/CommandPalette";
 import { ErrorBoundary } from "./components/ErrorBoundary";
@@ -39,7 +39,7 @@ import { ThinkingMenu } from "./components/ThinkingMenu";
 import { entriesToMessages, summarizeArgs, toolDetails } from "./messages";
 import { downloadTextFile, safeExportName, sessionJson, sessionMarkdown } from "./export";
 import { useT } from "./i18n";
-import { DRAFT_PREFIX, cleanStatusText, desktopNotify, emptyStateText, ensureNotificationPermission, isDraftId, migrateAttachmentMap, partialResultText } from "./appHelpers";
+import { DRAFT_PREFIX, cleanStatusText, desktopNotify, emptyStateText, ensureNotificationPermission, isDraftId, migrateAttachmentMap, partialResultText, splitLeadingQuotes } from "./appHelpers";
 import { useStationPrefs } from "./hooks/useStationPrefs";
 import { SB_DEFAULT_WIDTH } from "./stationPrefs";
 import type { Message, RawBlock, SessionDetail, SessionSummary, ToolPart } from "./types";
@@ -141,6 +141,11 @@ export function App() {
   const files = filesBySession[activeKey] ?? [];
   const filesRef = useRef<AttachedFile[]>(files);
   filesRef.current = files;
+  // 待发送的引用片段同样按会话 id 隔离
+  const [quotesBySession, setQuotesBySession] = useState<Record<string, AttachedQuote[]>>({});
+  const quotes = quotesBySession[activeKey] ?? [];
+  const quotesRef = useRef<AttachedQuote[]>(quotes);
+  quotesRef.current = quotes;
   const setImagesFor = (key: string, value: AttachedImage[] | ((prev: AttachedImage[]) => AttachedImage[])) => {
     setImagesBySession((prev) => {
       const cur = prev[key] ?? [];
@@ -169,10 +174,25 @@ export function App() {
       return { ...prev, [key]: next };
     });
   };
+  const setQuotesFor = (key: string, value: AttachedQuote[] | ((prev: AttachedQuote[]) => AttachedQuote[])) => {
+    setQuotesBySession((prev) => {
+      const cur = prev[key] ?? [];
+      const next = typeof value === "function" ? value(cur) : value;
+      if (next === cur) return prev;
+      if (next.length === 0) {
+        if (!(key in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[key];
+        return copy;
+      }
+      return { ...prev, [key]: next };
+    });
+  };
   const migrateAttachments = (pairs: Iterable<[string, string]>) => {
     const list = [...pairs];
     setImagesBySession((prev) => migrateAttachmentMap(prev, list));
     setFilesBySession((prev) => migrateAttachmentMap(prev, list));
+    setQuotesBySession((prev) => migrateAttachmentMap(prev, list));
   };
   const [bashRun, setBashRun] = useState<{
     id: string;
@@ -480,7 +500,13 @@ export function App() {
         document.title = typeof rec.title === "string" && rec.title ? rec.title : "Pi Station";
       } else if (method === "set_editor_text") {
         if (typeof rec.text === "string") {
-          setInput(rec.text);
+          // 扩展把文本推回编辑器时（如 fork 的编辑重发），开头的 ">" 引用块还原成输入框上方的引用卡片
+          const targetKey = activeIdRef.current ?? "";
+          const { quotes: editorQuotes, rest: editorRest } = splitLeadingQuotes(rec.text);
+          setInput(editorRest, targetKey);
+          if (editorQuotes.length > 0) {
+            setQuotesFor(targetKey, editorQuotes.map((text, i) => ({ id: `q-editor-${Date.now()}-${i}`, text })));
+          }
           setFocusTick((v) => v + 1);
         }
       }
@@ -1223,13 +1249,15 @@ export function App() {
     }, 5000);
   }
 
+  // 引用不再写进输入框文本，而是作为卡片停在输入框上方，发送时再拼成 ">" 引用块
   function quoteToInput(text: string) {
-    const clipped = text.length > 1200 ? `${text.slice(0, 1200)}…` : text;
-    const quoted = clipped
-      .split("\n")
-      .map((l) => `> ${l}`)
-      .join("\n");
-    setInput((prev) => (prev.trim() ? `${quoted}\n\n${prev}` : `${quoted}\n\n`));
+    const clipped = (text.length > 1200 ? `${text.slice(0, 1200)}…` : text).trim();
+    if (!clipped) return;
+    const key = activeIdRef.current ?? "";
+    setQuotesFor(key, (prev) => [
+      ...prev,
+      { id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, text: clipped },
+    ]);
     setFocusTick((v) => v + 1);
   }
 
@@ -1450,7 +1478,13 @@ export function App() {
         setDrafts((prev) => [forkDraft, ...prev]);
         setActiveId(forkDraft.id);
         resetLiveState();
-        setInput(data.text ?? "", forkDraft.id);
+        // 原文开头可能是引用块：还原成输入框上方的引用卡片，而不是留在正文里
+        const forkText = data.text ?? "";
+        const { quotes: forkQuotes, rest: forkRest } = splitLeadingQuotes(forkText);
+        setInput(forkRest, forkDraft.id);
+        if (forkQuotes.length > 0) {
+          setQuotesFor(forkDraft.id, forkQuotes.map((text, i) => ({ id: `q-fork-${Date.now()}-${i}`, text })));
+        }
         setFocusTick((v) => v + 1);
         notify(tr("已就绪：修改输入框内容后发送即在新分支继续，原会话保持不变"));
       }
@@ -1593,7 +1627,8 @@ export function App() {
 
     const curImages = imagesRef.current;
     const curFiles = filesRef.current;
-    if (!t && curImages.length === 0 && curFiles.length === 0) return;
+    const curQuotes = quotesRef.current;
+    if (!t && curImages.length === 0 && curFiles.length === 0 && curQuotes.length === 0) return;
 
     bumpCurrentSession(cur.id);
     setRpcError(null);
@@ -1626,10 +1661,20 @@ export function App() {
       .join("\n");
     // @path 文件引用：命中时把文件内容附在消息前发给 agent；否则保留原文
     const expandedPrompt = t ? (await expandFileRefs(cur.cwd, t)).prompt : t;
-    const promptText = [expandedPrompt, fileBlocks].filter(Boolean).join("\n\n");
+    // 输入框上方的引用卡片转成 ">" 引用块，放在正文之前
+    const quoteBlock = curQuotes
+      .map((q) =>
+        q.text
+          .split("\n")
+          .map((l) => `> ${l}`)
+          .join("\n"),
+      )
+      .join("\n\n");
+    const promptText = [quoteBlock, expandedPrompt, fileBlocks].filter(Boolean).join("\n\n");
     const restoreAttachments = () => {
       setImagesFor(cur.id, curImages);
       setFilesFor(cur.id, curFiles);
+      setQuotesFor(cur.id, curQuotes);
     };
     // 乐观显示：发送瞬间就把它放进消息流，不必等 RPC / 落盘
     const displayText = [promptText, curImages.length > 0 ? `[图片×${curImages.length}]` : ""].filter(Boolean).join("\n");
@@ -1652,6 +1697,7 @@ export function App() {
     setInput("", cur.id);
     setImagesFor(cur.id, []);
     setFilesFor(cur.id, []);
+    setQuotesFor(cur.id, []);
     setPendingSend(true);
 
     try {
@@ -1952,7 +1998,6 @@ export function App() {
               setJumpTarget(entryId ? { file, entryId, tick: Date.now() } : null);
             }}
           />
-          {/* biome-ignore lint/a11y/useSemanticElements: 拖拽分隔条使用带 ARIA 属性的 div */}
           <div
             className="sb-resizer"
             role="separator"
@@ -1991,13 +2036,11 @@ export function App() {
                 onBlur={() => void confirmRename()}
               />
             ) : (
-              // biome-ignore lint/a11y/noStaticElementInteractions: 标题双击重命名是辅助快捷方式
               <span className="title" onDoubleClick={onDraft ? undefined : startRename} title={onDraft ? tr("新会话") : tr("双击重命名")}>
                 {current?.name ? tr(current.name) : "Pi Station"}
               </span>
             )}
           </div>
-          <SessionRuntimeMenu session={activeSavedSession} />
         </header>
 
         {(error || rpcError) && <div className="placeholder">{error ?? tr("RPC 错误：{error}", { error: String(rpcError) })}</div>}
@@ -2011,7 +2054,10 @@ export function App() {
           <div className="placeholder">{sessions.length === 0 ? tr("没有找到会话，先在终端里运行 pi。") : tr("从左侧选择一个会话")}</div>
         )}
         {current && messages.length === 0 && !streaming && !bashRun && !compacting && (
-          <div className="placeholder">{emptyStateText(detailLoading, onDraft, current.file.endsWith(".jsonl"), tr)}</div>
+          <div className={`placeholder ${onDraft ? "placeholder-draft" : ""}`}>
+            <span>{emptyStateText(detailLoading, onDraft, current.file.endsWith(".jsonl"), tr)}</span>
+            {onDraft && <VersionStatus />}
+          </div>
         )}
         {current && (messages.length > 0 || streaming || bashRun || compacting) && (
           <ErrorBoundary compact resetKey={current.id}>
@@ -2076,6 +2122,8 @@ export function App() {
           files={files}
           onAddFiles={addFiles}
           onRemoveFile={(id) => setFilesFor(activeIdRef.current ?? "", (prev) => prev.filter((f) => f.id !== id))}
+          quotes={quotes}
+          onRemoveQuote={(id) => setQuotesFor(activeIdRef.current ?? "", (prev) => prev.filter((q) => q.id !== id))}
           focusSignal={focusTick}
           isNew={messages.length === 0}
           cwd={current?.cwd ?? null}
@@ -2188,7 +2236,6 @@ export function App() {
             cwd={current?.cwd ?? null}
             activeSession={activeSavedSession}
             knownCwds={knownCwds}
-            sbWidth={sbWidth}
             defaultCwd={defaultCwd}
             savedDirs={savedDirs}
             sessionRunning={streaming || pendingSend || Boolean(bashRun)}

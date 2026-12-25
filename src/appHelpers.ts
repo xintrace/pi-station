@@ -22,6 +22,28 @@ export function migrateAttachmentMap<T>(
   return next ?? prev;
 }
 
+/** 编辑重发回填输入框时，把开头连续的 ">" 引用块抽出来还原成引用卡片 */
+export function splitLeadingQuotes(text: string): { quotes: string[]; rest: string } {
+  const lines = text.split("\n");
+  const quotes: string[] = [];
+  let i = 0;
+  // 跳过开头的空行
+  while (i < lines.length && !lines[i]!.trim()) i += 1;
+  while (i < lines.length && lines[i]!.startsWith(">")) {
+    const block: string[] = [];
+    while (i < lines.length && lines[i]!.startsWith(">")) {
+      block.push(lines[i]!.replace(/^>\s?/, ""));
+      i += 1;
+    }
+    const quote = block.join("\n").trim();
+    if (quote) quotes.push(quote);
+    // 多个引用块之间允许有空行分隔
+    while (i < lines.length && !lines[i]!.trim()) i += 1;
+  }
+  if (quotes.length === 0) return { quotes: [], rest: text };
+  return { quotes, rest: lines.slice(i).join("\n").trim() };
+}
+
 export function emptyStateText(
   detailLoading: boolean,
   onDraft: boolean,
@@ -31,7 +53,7 @@ export function emptyStateText(
   if (detailLoading) return tr("加载中…");
   if (onDraft) {
     if (hasFile) return tr("分叉已就绪，确认或修改输入框中的内容后发送");
-    return tr("新会话已就绪，选择目录或分支后直接输入消息");
+    return tr("开始新的对话");
   }
   return tr("这个会话还没有消息");
 }

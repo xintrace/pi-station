@@ -241,9 +241,12 @@ function slimContent(content, file, entryId) {
   }).filter(Boolean);
 }
 
-function slimMessage(msg, file, entryId) {
+function slimMessage(msg, file, entryId, timingLookup) {
   if (!msg) return undefined;
   const content = slimContent(msg.content, file, entryId);
+  const timing = msg.role === "assistant" && typeof msg.timestamp === "number" && timingLookup
+    ? timingLookup(file, msg.timestamp)
+    : null;
   return {
     role: msg.role,
     ...(msg.command ? { command: msg.command } : {}),
@@ -256,6 +259,8 @@ function slimMessage(msg, file, entryId) {
     ...(msg.model ? { model: msg.model } : {}),
     ...(msg.stopReason ? { stopReason: msg.stopReason } : {}),
     ...(typeof msg.errorMessage === "string" && msg.errorMessage ? { errorMessage: msg.errorMessage } : {}),
+    ...(typeof msg.durationMs === "number" ? { durationMs: msg.durationMs } : {}),
+    ...(timing ? { ttftMs: timing.ttftMs, decodeMs: timing.decodeMs } : {}),
     ...(msg.usage ? {
       usage: {
         input: Number(msg.usage.input ?? 0),
@@ -269,8 +274,8 @@ function slimMessage(msg, file, entryId) {
   };
 }
 
-function slimEntry(e, file) {
-  const out = { type: e.type, id: e.id, timestamp: e.timestamp, message: slimMessage(e.message, file, e.id) };
+function slimEntry(e, file, timingLookup) {
+  const out = { type: e.type, id: e.id, timestamp: e.timestamp, message: slimMessage(e.message, file, e.id, timingLookup) };
   if (e.type === "compaction") {
     out.summary = e.summary;
     out.tokensBefore = e.tokensBefore;

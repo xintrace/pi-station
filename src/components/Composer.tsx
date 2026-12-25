@@ -3,6 +3,7 @@ import { fsProjectFiles, rpcCommands, type CommandInfo } from "../api";
 import {
   ArrowDownIcon,
   ArrowUpIcon,
+  ChatIcon,
   CloseIcon,
   FileIcon,
   PaperclipIcon,
@@ -25,6 +26,12 @@ export interface AttachedFile {
   name: string;
   size: number;
   file: File;
+}
+
+/** 待发送的引用片段：以卡片停在输入框上方，发送时转成 ">" 引用块带给模型 */
+export interface AttachedQuote {
+  id: string;
+  text: string;
 }
 
 export function formatFileSize(bytes: number): string {
@@ -102,6 +109,9 @@ interface ComposerProps {
   files?: AttachedFile[];
   onAddFiles?: (files: File[]) => void;
   onRemoveFile?: (id: string) => void;
+  /** 待发送的引用片段：显示在输入框上方的引用卡片 */
+  quotes?: AttachedQuote[];
+  onRemoveQuote?: (id: string) => void;
   focusSignal?: number;
   /** 是否新会话（尚无消息）：用于区分 placeholder 文案 */
   isNew?: boolean;
@@ -133,6 +143,8 @@ export function Composer({
   files = [],
   onAddFiles,
   onRemoveFile,
+  quotes = [],
+  onRemoveQuote,
   focusSignal = 0,
   isNew = false,
   disabledPlaceholder,
@@ -289,7 +301,7 @@ export function Composer({
   async function submit() {
     if (disabled) return;
     const text = value.trim();
-    if (!text && images.length === 0 && files.length === 0) return;
+    if (!text && images.length === 0 && files.length === 0 && quotes.length === 0) return;
     // 点击发送按钮后保持输入框焦点，方便连续输入下一条
     inputRef.current?.focus();
     await onSend(text);
@@ -402,6 +414,25 @@ export function Composer({
           </div>
         )}
         <div className="composer-input-col">
+          {quotes.length > 0 && (
+            <div className="quote-strip" aria-label={tr("待发送引用")}>
+              {quotes.map((q) => (
+                <div key={q.id} className="quote-chip">
+                  <ChatIcon size={11} className="quote-chip-icon" />
+                  <span className="quote-chip-text">{q.text}</span>
+                  <button
+                    type="button"
+                    className="quote-chip-remove"
+                    aria-label={tr("移除引用")}
+                    title={tr("移除")}
+                    onClick={() => onRemoveQuote?.(q.id)}
+                  >
+                    <CloseIcon size={10} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
           {images.length > 0 && (
             <div className="image-strip">
               {images.map((img) => (
@@ -565,7 +596,7 @@ export function Composer({
             type="button"
             className="send-btn"
             aria-label={tr("发送")}
-            disabled={disabled || (!value.trim() && images.length === 0 && files.length === 0)}
+            disabled={disabled || (!value.trim() && images.length === 0 && files.length === 0 && quotes.length === 0)}
             onClick={() => void submit()}
           >
             <ArrowUpIcon size={15} />
