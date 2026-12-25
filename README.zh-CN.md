@@ -10,37 +10,11 @@
 
 ## 截图
 
-> 下方展示的所有会话、文件路径、diff、provider 和配置值均为**模拟数据**，仅用于示意。
+> 这里展示的所有会话、文件路径、diff、provider 和配置值均为**模拟数据**，仅用于示意。
 
-### 工作区与 Git Diff
+![Pi Station 主界面，包含 edit diff 卡片和 Git diff 面板](https://xintrace.github.io/pi-station/screenshots/chat-workspace.png)
 
-三栏布局：左侧按项目分组的会话列表，中间为富文本消息历史（thinking 块、行级 `edit` diff 卡片、`bash` 工具卡片、Markdown 表格和语法高亮代码块），支持分支/书签导航，右侧上下文面板展示工作区 Git diff。
-
-![Pi Station 工作区，包含 edit diff 卡片和 Git diff 面板](https://xintrace.github.io/pi-station/screenshots/chat-workspace.png)
-
-### 跨会话全文搜索
-
-侧边栏搜索框会过滤会话标题，并在所有会话的消息内容（包括工具调用、工具结果和压缩摘要）中搜索，命中片段高亮显示。
-
-![跨会话全文搜索](https://xintrace.github.io/pi-station/screenshots/session-search.png)
-
-### 上下文用量与压缩
-
-输入框下方的 **Context** 指示器展示实时 token 用量和费用明细，支持一键压缩并可附加聚焦提示词，还提供按会话的自动压缩和自动重试开关。
-
-![上下文窗口用量与压缩弹层](https://xintrace.github.io/pi-station/screenshots/context-usage.png)
-
-### 设置与模型 Provider
-
-统一的设置对话框（`⌘,` / `Ctrl+,`），同时管理用户级（`~/.pi/agent/settings.json`）和项目级（`<cwd>/.pi/settings.json`）配置，逐字段显示配置来源，并支持 `models.json` provider 管理。
-
-![设置对话框，展示默认模型与自定义 provider](https://xintrace.github.io/pi-station/screenshots/settings-models.png)
-
-### MCP 服务管理
-
-跨用户和项目作用域管理 stdio 与 HTTP MCP 服务——添加、启用/禁用、配置工具暴露范围，或直接编辑原始 JSON（带备份与冲突保护）。
-
-![MCP 服务管理面板](https://xintrace.github.io/pi-station/screenshots/settings-mcp.png)
+三栏布局：左侧按项目分组的会话列表，中间为富文本消息历史（thinking 块、行级 `edit` diff 卡片、`bash` 工具卡片、Markdown 表格和语法高亮代码块），支持分支/书签导航和本轮编辑文件摘要，右侧上下文面板包含工作区 Git diff、文件、终端和侧边聊天标签页。
 
 ## 快速开始
 

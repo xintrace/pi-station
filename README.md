@@ -8,39 +8,13 @@ English | [简体中文](./README.zh-CN.md)
 
 A lightweight, light-themed local web client for the [pi coding agent](https://github.com/badlogic/pi-mono). Pi Station reads session JSONL files directly from `~/.pi/agent/sessions` and talks to pi over `pi --mode rpc` to send prompts, steer or abort turns, switch models and thinking levels, and manage sessions and configuration — with zero UI framework dependencies beyond React.
 
-## Screenshots
+## Screenshot
 
-> All sessions, file paths, diffs, providers, and configuration values shown below are **mock data** generated solely for illustration.
+> All sessions, file paths, diffs, providers, and configuration values shown here are **mock data** generated solely for illustration.
 
-### Workspace & Git Diff
+![Pi Station main workspace with an edit diff card and Git diff panel](https://xintrace.github.io/pi-station/screenshots/chat-workspace.png)
 
-Three-pane layout with project-grouped sessions on the left, rich message history in the center (thinking blocks, line-level `edit` diff cards, `bash` tool cards, Markdown tables and syntax-highlighted code blocks), branch/bookmark navigation, and a right-hand context panel showing the workspace Git diff.
-
-![Pi Station workspace with an edit diff card and Git diff panel](https://xintrace.github.io/pi-station/screenshots/chat-workspace.png)
-
-### Cross-Session Full-Text Search
-
-The sidebar search box filters session titles and searches message contents across all sessions (including tool calls, tool results, and compaction summaries) with highlighted snippets.
-
-![Cross-session full-text search](https://xintrace.github.io/pi-station/screenshots/session-search.png)
-
-### Context Usage & Compaction
-
-The **Context** meter below the composer shows live token usage and cost breakdowns and provides one-click compaction with an optional focus prompt, plus per-session auto-compaction and auto-retry toggles.
-
-![Context window usage and compaction popover](https://xintrace.github.io/pi-station/screenshots/context-usage.png)
-
-### Settings & Model Providers
-
-Unified settings dialog (`⌘,` / `Ctrl+,`) for user-level (`~/.pi/agent/settings.json`) and project-level (`<cwd>/.pi/settings.json`) configuration, with per-field source tracking and `models.json` provider management.
-
-![Settings dialog showing default model and custom providers](https://xintrace.github.io/pi-station/screenshots/settings-models.png)
-
-### MCP Server Management
-
-Manage stdio and HTTP MCP servers across user and project scopes — add, enable/disable, configure tool exposure, or edit raw JSON with backup and conflict protection.
-
-![MCP server management panel](https://xintrace.github.io/pi-station/screenshots/settings-mcp.png)
+Three-pane layout with project-grouped sessions on the left, rich message history in the center (thinking blocks, line-level `edit` diff cards, `bash` tool cards, Markdown tables and syntax-highlighted code blocks), branch/bookmark navigation, per-turn edited-file summary, and a right-hand context panel with workspace Git diff, files, terminal, and side chat tabs.
 
 ## Quick Start
 
