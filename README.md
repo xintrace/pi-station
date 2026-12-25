@@ -45,18 +45,18 @@ npm run dev       # Vite dev server on 30143, proxying /api to 30142
 
 ### CLI
 
-After a global install, `piweb` and its short alias `pis` are equivalent:
+After a global install, `piweb` and its short alias `pis` are equivalent (the examples below use `piweb`):
 
 ```bash
 piweb                    # start on http://127.0.0.1:30142
 piweb --open             # start and open the browser
 piweb --port 30150       # start on another port
-pis status                    # list running servers
-pis open                      # open the running server in the browser
-pis stop --port 30142         # stop a running server (--all stops every instance)
-pis update                    # update the global npm install (--check only checks)
-pis --version                 # print the installed version
-pis --help                    # show full help
+piweb status             # list running servers
+piweb open               # open the running server in the browser
+piweb stop --port 30142  # stop a running server (--all stops every instance)
+piweb update             # update the global npm install (--check only checks)
+piweb --version          # print the installed version
+piweb --help             # show full help
 ```
 
 | Command | Description |

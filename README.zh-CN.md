@@ -45,18 +45,18 @@ npm run dev       # Vite 开发服务器，端口 30143，将 /api 代理到 301
 
 ### 命令行
 
-全局安装后，`piweb` 与短别名 `pis` 完全等价：
+全局安装后，`piweb` 与短别名 `pis` 完全等价（以下示例统一使用 `piweb`）：
 
 ```bash
 piweb                    # 启动，默认 http://127.0.0.1:30142
 piweb --open             # 启动并打开浏览器
 piweb --port 30150       # 使用其他端口启动
-pis status                    # 查看运行中的实例
-pis open                      # 在浏览器中打开运行中的实例
-pis stop --port 30142         # 停止指定端口的实例（--all 停止全部实例）
-pis update                    # 更新全局安装（--check 仅检查版本）
-pis --version                 # 查看已安装版本
-pis --help                    # 查看完整帮助
+piweb status             # 查看运行中的实例
+piweb open               # 在浏览器中打开运行中的实例
+piweb stop --port 30142  # 停止指定端口的实例（--all 停止全部实例）
+piweb update             # 更新全局安装（--check 仅检查版本）
+piweb --version          # 查看已安装版本
+piweb --help             # 查看完整帮助
 ```
 
 | 命令 | 说明 |
