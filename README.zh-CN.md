@@ -4,7 +4,7 @@
 [![npm downloads](https://img.shields.io/npm/dm/pi-station.svg)](https://www.npmjs.com/package/pi-station)
 [![license](https://img.shields.io/npm/l/pi-station.svg)](https://github.com/xintrace/pi-station/blob/main/LICENSE)
 
-[English](./README.md) | 简体中文
+[English](./README.md) | 简体中文 | [介绍页](https://xintrace.github.io/pi-station/)
 
 一个轻量、浅色主题的本地 Web 客户端，用于 [pi coding agent](https://github.com/badlogic/pi-mono)。Pi Station 直接读取 `~/.pi/agent/sessions` 下的会话 JSONL 文件，并通过 `pi --mode rpc` 与 pi 通信，支持发送提示词、引导或中止回合、切换模型与思考等级，以及管理会话和配置——除 React 外不依赖任何 UI 框架。
 

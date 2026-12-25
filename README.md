@@ -1,6 +1,6 @@
 # Pi Station
 
-English | [简体中文](./README.zh-CN.md)
+English | [简体中文](./README.zh-CN.md) | [Landing Page](https://xintrace.github.io/pi-station/)
 
 [![npm version](https://img.shields.io/npm/v/pi-station.svg)](https://www.npmjs.com/package/pi-station)
 [![npm downloads](https://img.shields.io/npm/dm/pi-station.svg)](https://www.npmjs.com/package/pi-station)

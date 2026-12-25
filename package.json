@@ -1,11 +1,11 @@
 {
   "name": "pi-station",
-  "version": "0.0.7",
+  "version": "0.0.8",
   "type": "module",
   "description": "Pi Station — a lightweight, light-themed local web client for the pi coding agent",
   "license": "MIT",
   "author": "ligudian",
-  "homepage": "https://github.com/xintrace/pi-station#readme",
+  "homepage": "https://xintrace.github.io/pi-station/",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/xintrace/pi-station.git"
