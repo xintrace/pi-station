@@ -124,8 +124,7 @@
   }
   for (const el of altNodes) zhAlt.set(el, el.getAttribute("alt") || "");
 
-  const langSwitch = document.getElementById("lang-switch");
-  const langButtons = Array.from(document.querySelectorAll(".lang-btn[data-lang]"));
+  const langLinks = Array.from(document.querySelectorAll(".lang-links a[data-lang]"));
   const top = document.getElementById("top");
   const pill = document.getElementById("version-pill");
   const versionText = document.getElementById("version-text");
@@ -238,9 +237,11 @@
       if (!metaDesc.dataset.zhDesc) metaDesc.dataset.zhDesc = metaDesc.getAttribute("content") || "";
       metaDesc.setAttribute("content", lang === "en" ? EN["page.desc"] : metaDesc.dataset.zhDesc);
     }
-    if (langSwitch) langSwitch.setAttribute("aria-label", lang === "en" ? "Language" : "语言");
-    for (const btn of langButtons) {
-      btn.setAttribute("aria-pressed", btn.dataset.lang === lang ? "true" : "false");
+    for (const link of langLinks) {
+      const active = link.dataset.lang === lang;
+      link.classList.toggle("active", active);
+      if (active) link.setAttribute("aria-current", "true");
+      else link.removeAttribute("aria-current");
     }
     // 语言切换会重置按钮文案，同时清掉复制成功的临时状态
     for (const btn of document.querySelectorAll(".copy")) {
@@ -253,8 +254,11 @@
     }
   }
 
-  for (const btn of langButtons) {
-    btn.addEventListener("click", () => applyLang(btn.dataset.lang, true));
+  for (const link of langLinks) {
+    link.addEventListener("click", (event) => {
+      event.preventDefault();
+      applyLang(link.dataset.lang, true);
+    });
   }
 
   /* ---------- 复制命令 ---------- */

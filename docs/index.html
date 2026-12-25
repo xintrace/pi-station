@@ -21,8 +21,8 @@
     <link rel="icon" href="favicon.ico" sizes="any" />
     <link rel="icon" type="image/png" href="icon.png" />
     <link rel="apple-touch-icon" href="apple-touch-icon.png" />
-    <link rel="stylesheet" href="style.css" />
-    <script src="main.js" defer></script>
+    <link rel="stylesheet" href="style.css?v=0.0.8" />
+    <script src="main.js?v=0.0.8" defer></script>
   </head>
   <body>
     <header class="top" id="top">
@@ -36,10 +36,9 @@
           <a href="#interface" data-i18n="nav.interface">界面</a>
           <a href="#install" data-i18n="nav.install">安装</a>
           <a href="https://github.com/xintrace/pi-station" target="_blank" rel="noopener">GitHub ↗</a>
-          <div class="lang-switch" id="lang-switch" role="group" aria-label="Language / 语言">
-            <button type="button" class="lang-btn" data-lang="zh" aria-pressed="true">中文</button>
-            <button type="button" class="lang-btn" data-lang="en" aria-pressed="false">EN</button>
-          </div>
+          <span class="lang-links" aria-label="Language / 语言"
+            ><a href="?lang=zh" data-lang="zh" lang="zh-CN">中文</a><span class="lang-sep" aria-hidden="true">/</span
+            ><a href="?lang=en" data-lang="en" lang="en">EN</a></span>
         </nav>
       </div>
     </header>

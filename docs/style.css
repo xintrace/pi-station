@@ -174,37 +174,25 @@ h3 {
   color: var(--text);
 }
 
-.lang-switch {
-  margin-left: 8px;
+.lang-links {
+  margin-left: 6px;
   display: inline-flex;
   align-items: center;
-  padding: 2px;
-  border: 1px solid var(--line-strong);
-  border-radius: 9px;
-  background: var(--panel);
+  white-space: nowrap;
 }
 
-.lang-btn {
-  height: 26px;
-  padding: 0 10px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--faint);
-  font: 600 12.5px var(--sans);
-  cursor: pointer;
-  transition:
-    background-color 0.12s,
-    color 0.12s;
+.top nav .lang-links a {
+  padding: 7px 6px;
 }
 
-.lang-btn:hover {
+.top nav .lang-links a.active {
   color: var(--blue);
+  font-weight: 600;
 }
 
-.lang-btn[aria-pressed="true"] {
-  background: var(--blue, #2563eb);
-  color: #fff;
+.lang-sep {
+  color: var(--line-strong);
+  font-size: 13px;
 }
 
 /* ---------- Hero ---------- */
