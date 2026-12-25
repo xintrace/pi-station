@@ -1,5 +1,5 @@
-/* Pi Station 落地页：语言切换、复制命令、版本徽章、滚动阴影与截图预览。
-   所有文案均为本文件与 index.html 中的静态内容，不使用 innerHTML。 */
+/* Pi Station 落地页：语言切换、主题切换、复制命令、版本徽章、滚动进度、功能 tabs、
+   hero 演示动画、滚动 reveal 与截图预览。所有文案均为静态内容，不使用 innerHTML。 */
 
 (() => {
   "use strict";
@@ -20,7 +20,9 @@
     "nav.interface": "Interface",
     "nav.install": "Install",
 
-    "hero.title": "A local web client\nfor the pi coding agent",
+    "hero.eyebrow": "Local-first · Web client",
+    "hero.title.a": "The pi coding agent",
+    "hero.title.b": "in your browser",
     "hero.lede":
       "Reads session JSONL directly from `~/.pi/agent/sessions` and drives conversations over `pi --mode rpc`. Resume sessions, inspect files and Git diffs, open a terminal, and manage models, MCP, skills, and plugins in your browser.",
     "hero.start": "Get started",
@@ -32,24 +34,42 @@
     copied: "Copied",
     copyFailed: "Copy failed",
 
-    "stage.title": "One window for the whole workflow",
-    "stage.lede":
+    "demo.replay": "Replay demo",
+    "demo.note": "Auto-playing demo · UI and data are simulated",
+
+    "stat.1.b": "1 command",
+    "stat.1.d": "Zero-install start, run it right away",
+    "stat.2.d": "Loopback only, Origin/Host checked",
+    "stat.3.d": "Command palette for sessions and commands",
+    "stat.4.d": "Open source · No telemetry · Local-first",
+
+    "interface.eyebrow": "Interface",
+    "interface.title": "One window for the whole workflow",
+    "interface.lede":
       "Three panes: sessions grouped by project, a streaming thread with rich tool cards, and a workspace context panel.",
-    "stage.alt":
+    "interface.open": "Open full size ↗",
+    "interface.sim": "Illustration only: sessions, paths, diffs, and config values are mock data.",
+    "interface.alt":
       "Pi Station main workspace: sessions grouped in the sidebar, a thread with edit diff cards, and a Git diff panel on the right",
-    "stage.open": "Open full size ↗",
-    "stage.sim": "Illustration only: sessions, paths, diffs, and config values are mock data.",
 
-    "cap.sidebar.t": "Sessions and branches",
-    "cap.sidebar.d":
+    "tab.sessions": "Sessions & branches",
+    "tab.messages": "Messages & tools",
+    "tab.panel": "Files & diffs",
+    "tab.full": "Full view",
+    "tab1.title": "Sessions and branches",
+    "tab1.d":
       "Grouped by project and following each session's active branch in its JSONL; branch switching, bookmarks, a navigation rail, and the ⌘K command palette.",
-    "cap.thread.t": "Messages and tools",
-    "cap.thread.d":
-      "Thinking blocks, line-level edit diffs, write previews, live bash output, Markdown tables, and highlighted code blocks.",
-    "cap.panel.t": "Workspace context",
-    "cap.panel.d":
-      "Real file tree, Git status and diffs, a file viewer, an embedded terminal, and multi-tab side chats.",
+    "tab2.title": "Messages and tools",
+    "tab2.d":
+      "Thinking blocks, line-level edit diffs, write previews, live bash output, Markdown, and highlighted code.",
+    "tab3.title": "Files and diffs",
+    "tab3.d":
+      "Real file tree, Git status and diffs, switching between file content and single-file diffs; an embedded terminal starts on demand.",
+    "tab4.title": "Full view",
+    "tab4.d":
+      "Three panes at once: sessions, thread, and workspace panel — with Terminal and side-chat tabs on the right.",
 
+    "features.eyebrow": "Features",
     "features.title": "Designed for daily use",
     "features.lede":
       "No UI framework beyond React. Reads pi's real session directory and shares the same configuration as the pi CLI.",
@@ -73,6 +93,19 @@
     "f6.d":
       "Models, session, tools, subagents, MCP, skills, plugins, interface, and notices in one place. Preview a field-by-field diff before saving, with atomic writes, .bak backups, and mtime-based conflict detection.",
 
+    "why.eyebrow": "Why a browser",
+    "why.title": "A handy alternative to the TUI",
+    "why1.t": "Keep going while watching the diff",
+    "why1.d":
+      "No more scrolling back and forth in the terminal: the right pane shows the real Git diff and file tree, so you verify as you go and let the agent continue.",
+    "why2.t": "Pick it up on another device",
+    "why2.d":
+      "Sessions are read straight from `~/.pi/agent/sessions` JSONL. The browser on the same machine, a tablet, or a device connected over an SSH tunnel all see the same sessions.",
+    "why3.t": "Manage models and MCP in one place",
+    "why3.d":
+      "Providers, model toggles, MCP, skills, plugins, and subagents live in one settings center with a field-by-field diff before saving — no more hand-editing JSON.",
+
+    "install.eyebrow": "Install",
     "install.title": "Get started",
     "install.lede":
       "Requires Node.js ≥ 20.11 and the `pi` CLI installed and available on your `PATH`.",
@@ -112,6 +145,14 @@
   };
 
   const STORAGE_KEY = "pi-station-site-lang";
+  const THEME_KEY = "pi-station-site-theme";
+  const root = document.documentElement;
+  const reduceMotion = Boolean(
+    window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+  );
+
+  /* ---------- 语言 ---------- */
+
   const nodes = Array.from(document.querySelectorAll("[data-i18n]"));
   const altNodes = Array.from(document.querySelectorAll("[data-i18n-alt]"));
   const zhChildren = new Map();
@@ -129,7 +170,6 @@
   const pill = document.getElementById("version-pill");
   const versionText = document.getElementById("version-text");
   const dialog = document.getElementById("lightbox");
-  const shotLink = document.getElementById("shot-link");
   const dialogClose = document.getElementById("lightbox-close");
   const metaDesc = document.querySelector('meta[name="description"]');
   const copyTimers = new WeakMap();
@@ -222,7 +262,7 @@
         /* ignore */
       }
     }
-    document.documentElement.lang = lang === "en" ? "en" : "zh-CN";
+    root.lang = lang === "en" ? "en" : "zh-CN";
     for (const el of nodes) {
       const key = el.dataset.i18n;
       if (lang === "en" && key in EN) renderRich(el, EN[key]);
@@ -232,7 +272,8 @@
       const key = el.dataset.i18nAlt;
       el.setAttribute("alt", lang === "en" && key in EN ? EN[key] : zhAlt.get(el));
     }
-    document.title = lang === "en" ? EN["page.title"] : "Pi Station — pi coding agent 的本地 Web 客户端";
+    document.title =
+      lang === "en" ? EN["page.title"] : "Pi Station — pi coding agent 的本地 Web 客户端";
     if (metaDesc) {
       if (!metaDesc.dataset.zhDesc) metaDesc.dataset.zhDesc = metaDesc.getAttribute("content") || "";
       metaDesc.setAttribute("content", lang === "en" ? EN["page.desc"] : metaDesc.dataset.zhDesc);
@@ -252,6 +293,7 @@
       }
       btn.classList.remove("copied");
     }
+    updateThemeLabel();
   }
 
   for (const link of langLinks) {
@@ -259,6 +301,67 @@
       event.preventDefault();
       applyLang(link.dataset.lang, true);
     });
+  }
+
+  /* ---------- 主题 ---------- */
+
+  const themeToggle = document.getElementById("theme-toggle");
+  const themeMeta = document.querySelector('meta[name="theme-color"]');
+  const darkQuery = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+
+  function effectiveTheme(mode) {
+    return mode === "dark" || (mode === "auto" && Boolean(darkQuery && darkQuery.matches))
+      ? "dark"
+      : "light";
+  }
+
+  function updateThemeLabel() {
+    if (!themeToggle) return;
+    const dark = root.dataset.theme === "dark";
+    const target = dark
+      ? lang === "en"
+        ? "Switch to light theme"
+        : "切换到浅色主题"
+      : lang === "en"
+        ? "Switch to dark theme"
+        : "切换到深色主题";
+    themeToggle.setAttribute("aria-label", target);
+    themeToggle.setAttribute("title", target);
+  }
+
+  function applyTheme(mode, persist) {
+    const next = mode === "light" || mode === "dark" || mode === "auto" ? mode : "auto";
+    const eff = effectiveTheme(next);
+    root.dataset.theme = eff;
+    root.dataset.themeMode = next;
+    root.style.colorScheme = eff;
+    if (themeMeta) themeMeta.setAttribute("content", eff === "dark" ? "#0a0b0e" : "#f6f7f9");
+    if (persist) {
+      try {
+        localStorage.setItem(THEME_KEY, next);
+      } catch {
+        /* ignore */
+      }
+    }
+    updateThemeLabel();
+  }
+
+  if (themeToggle) {
+    themeToggle.addEventListener("click", () => {
+      const next = root.dataset.theme === "dark" ? "light" : "dark";
+      applyTheme(next, true);
+    });
+  }
+
+  if (darkQuery) {
+    const onSchemeChange = () => {
+      if (root.dataset.themeMode === "auto") applyTheme("auto", false);
+    };
+    if (typeof darkQuery.addEventListener === "function") {
+      darkQuery.addEventListener("change", onSchemeChange);
+    } else if (typeof darkQuery.addListener === "function") {
+      darkQuery.addListener(onSchemeChange);
+    }
   }
 
   /* ---------- 复制命令 ---------- */
@@ -306,13 +409,64 @@
     });
   }
 
-  /* ---------- 顶部滚动阴影 ---------- */
+  /* ---------- 顶部滚动阴影、进度条与区块高亮 ---------- */
 
-  function updateTop() {
-    if (top) top.classList.toggle("scrolled", window.scrollY > 4);
+  const navLinks = Array.from(document.querySelectorAll('.top nav > a[href^="#"]'));
+  const sections = navLinks
+    .map((link) => {
+      const id = link.getAttribute("href")?.slice(1);
+      const el = id ? document.getElementById(id) : null;
+      return el ? { link, el } : null;
+    })
+    .filter(Boolean);
+  let scrollTick = false;
+
+  function updateScrollUi() {
+    scrollTick = false;
+    const y = window.scrollY || 0;
+    if (top) top.classList.toggle("scrolled", y > 4);
+    const max = document.documentElement.scrollHeight - window.innerHeight;
+    const progress = max > 0 ? Math.min(1, Math.max(0, y / max)) : 0;
+    root.style.setProperty("--p", progress.toFixed(3));
+
+    let activeLink = null;
+    for (const { link, el } of sections) {
+      if (el.getBoundingClientRect().top <= 140) activeLink = link;
+    }
+    for (const { link } of sections) {
+      link.classList.toggle("active", link === activeLink);
+    }
   }
-  window.addEventListener("scroll", updateTop, { passive: true });
-  updateTop();
+
+  function onScroll() {
+    if (scrollTick) return;
+    scrollTick = true;
+    window.requestAnimationFrame(updateScrollUi);
+  }
+
+  window.addEventListener("scroll", onScroll, { passive: true });
+  window.addEventListener("resize", onScroll, { passive: true });
+  updateScrollUi();
+
+  /* ---------- 滚动 reveal ---------- */
+
+  const revealEls = Array.from(document.querySelectorAll(".reveal"));
+  if (reduceMotion || !("IntersectionObserver" in window)) {
+    for (const el of revealEls) el.classList.add("in");
+  } else {
+    const io = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) {
+            entry.target.classList.add("in");
+            io.unobserve(entry.target);
+          }
+        }
+      },
+      { threshold: 0.12, rootMargin: "0px 0px -8% 0px" },
+    );
+    for (const el of revealEls) io.observe(el);
+  }
 
   /* ---------- npm 版本徽章 ---------- */
 
@@ -337,18 +491,162 @@
       });
   }
 
+  /* ---------- 界面 tabs ---------- */
+
+  const tabButtons = Array.from(document.querySelectorAll('.tabs [role="tab"]'));
+  const tabPanels = tabButtons.map((btn) => document.getElementById(btn.getAttribute("aria-controls")));
+
+  function selectTab(index, focus) {
+    tabButtons.forEach((btn, i) => {
+      const on = i === index;
+      btn.setAttribute("aria-selected", on ? "true" : "false");
+      btn.tabIndex = on ? 0 : -1;
+      const panel = tabPanels[i];
+      if (!panel) return;
+      const wasHidden = panel.hidden;
+      panel.hidden = !on;
+      if (on && wasHidden) {
+        panel.style.animation = "none";
+        void panel.offsetWidth;
+        panel.style.animation = "";
+      }
+    });
+    if (focus) tabButtons[index]?.focus();
+  }
+
+  tabButtons.forEach((btn, i) => {
+    btn.addEventListener("click", () => selectTab(i));
+    btn.addEventListener("keydown", (event) => {
+      const count = tabButtons.length;
+      if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+        event.preventDefault();
+        selectTab((i + 1) % count, true);
+      } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+        event.preventDefault();
+        selectTab((i - 1 + count) % count, true);
+      } else if (event.key === "Home") {
+        event.preventDefault();
+        selectTab(0, true);
+      } else if (event.key === "End") {
+        event.preventDefault();
+        selectTab(count - 1, true);
+      }
+    });
+  });
+
   /* ---------- 截图大图预览 ---------- */
 
-  if (dialog && shotLink && typeof dialog.showModal === "function") {
-    shotLink.addEventListener("click", (event) => {
-      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-      event.preventDefault();
-      dialog.showModal();
-    });
+  if (dialog && typeof dialog.showModal === "function") {
+    const openers = [
+      document.getElementById("shot-open"),
+      ...document.querySelectorAll(".shot"),
+    ].filter(Boolean);
+    for (const el of openers) {
+      el.addEventListener("click", (event) => {
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        if (!dialog.open) dialog.showModal();
+      });
+    }
     dialog.addEventListener("click", (event) => {
       if (event.target === dialog) dialog.close();
     });
     dialogClose?.addEventListener("click", () => dialog.close());
+  }
+
+  /* ---------- Hero 演示动画 ---------- */
+
+  const demo = document.getElementById("demo");
+  const replayBtn = document.getElementById("demo-replay");
+  const demoSteps = demo ? Array.from(demo.querySelectorAll(".demo-step")) : [];
+  const demoType = document.getElementById("demo-type");
+  const DEMO_TEXT =
+    "I'll swap the timestamp array for a per-IP token bucket and keep the existing rateLimit(opts) signature:";
+
+  let demoRun = 0;
+
+  function waitFor(ms, run) {
+    return new Promise((resolve) => {
+      setTimeout(() => resolve(run === demoRun), ms);
+    });
+  }
+
+  function resetDemo() {
+    for (const step of demoSteps) step.classList.remove("show");
+    if (demoType) demoType.textContent = "";
+  }
+
+  async function playDemo() {
+    if (!demo) return;
+    if (reduceMotion) {
+      if (replayBtn) replayBtn.hidden = true;
+      return;
+    }
+    const run = ++demoRun;
+    demo.classList.add("run");
+    resetDemo();
+
+    // 0：thinking
+    let ok = await waitFor(450, run);
+    if (!ok) return;
+    demoSteps[0]?.classList.add("show");
+
+    // 1：助手流式输出
+    ok = await waitFor(850, run);
+    if (!ok) return;
+    demoSteps[1]?.classList.add("show");
+    if (demoType) {
+      for (let i = 1; i <= DEMO_TEXT.length; i++) {
+        if (run !== demoRun) return;
+        demoType.textContent = DEMO_TEXT.slice(0, i);
+        await new Promise((resolve) => setTimeout(resolve, 15));
+      }
+    }
+
+    // 2：edit diff 卡片
+    ok = await waitFor(450, run);
+    if (!ok) return;
+    demoSteps[2]?.classList.add("show");
+
+    // 3：bash 结果
+    ok = await waitFor(1350, run);
+    if (!ok) return;
+    demoSteps[3]?.classList.add("show");
+
+    // 4：收尾回复
+    ok = await waitFor(700, run);
+    if (!ok) return;
+    demoSteps[4]?.classList.add("show");
+
+    // 停留后循环
+    ok = await waitFor(3600, run);
+    if (!ok) return;
+    if (run === demoRun) playDemo();
+  }
+
+  if (demo && replayBtn) {
+    replayBtn.addEventListener("click", () => {
+      playDemo();
+    });
+    if (!reduceMotion) {
+      // 演示进入视口后开始播放，避免用户还没看到就已循环
+      if ("IntersectionObserver" in window) {
+        const demoIo = new IntersectionObserver(
+          (entries) => {
+            for (const entry of entries) {
+              if (entry.isIntersecting) {
+                demoIo.disconnect();
+                playDemo();
+              }
+            }
+          },
+          { threshold: 0.25 },
+        );
+        demoIo.observe(demo);
+      } else {
+        playDemo();
+      }
+    }
   }
 
   applyLang(lang, false);
