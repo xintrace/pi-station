@@ -84,36 +84,48 @@ export interface RpcRecord {
   [key: string]: unknown;
 }
 
+type RpcEventListener = (rec: RpcRecord, event: string) => void;
+
+// 整个页面共享一个 /api/rpc/events 连接（App 与所有侧边聊天共用），避免多个 EventSource 占满连接数
+const rpcEventListeners = new Set<RpcEventListener>();
+let rpcEventSource: EventSource | null = null;
+
+function ensureRpcEventSource() {
+  if (rpcEventSource) return;
+  const es = new EventSource("/api/rpc/events");
+  const dispatch = (event: string) => (ev: Event) => {
+    try {
+      const rec = JSON.parse((ev as MessageEvent).data) as RpcRecord;
+      for (const listener of [...rpcEventListeners]) listener(rec, event);
+    } catch {
+      // 忽略畸形事件，下一次事件会覆盖
+    }
+  };
+  es.addEventListener("rpc", dispatch("rpc"));
+  es.addEventListener("ui_request", dispatch("ui_request"));
+  es.addEventListener("ui_event", dispatch("ui_event"));
+  es.onerror = () => {};
+  rpcEventSource = es;
+}
+
+/** 订阅全局 RPC 事件；多个订阅者共享同一个 EventSource，全部取消后自动关闭 */
+export function subscribeRpcEvents(onRecord: RpcEventListener): () => void {
+  rpcEventListeners.add(onRecord);
+  ensureRpcEventSource();
+  return () => {
+    rpcEventListeners.delete(onRecord);
+    if (rpcEventListeners.size === 0 && rpcEventSource) {
+      rpcEventSource.close();
+      rpcEventSource = null;
+    }
+  };
+}
+
 export function useRpcEvents(onRecord: (rec: RpcRecord, event: string) => void) {
   const handlerRef = useRef(onRecord);
   handlerRef.current = onRecord;
 
-  useEffect(() => {
-    const es = new EventSource("/api/rpc/events");
-    es.addEventListener("rpc", (ev) => {
-      try {
-        handlerRef.current(JSON.parse((ev as MessageEvent).data) as RpcRecord, "rpc");
-      } catch {
-        // 忽略畸形事件，下一次事件会覆盖
-      }
-    });
-    es.addEventListener("ui_request", (ev) => {
-      try {
-        handlerRef.current(JSON.parse((ev as MessageEvent).data) as RpcRecord, "ui_request");
-      } catch {
-        // 忽略畸形事件，下一次事件会覆盖
-      }
-    });
-    es.addEventListener("ui_event", (ev) => {
-      try {
-        handlerRef.current(JSON.parse((ev as MessageEvent).data) as RpcRecord, "ui_event");
-      } catch {
-        // 忽略畸形事件，下一次事件会覆盖
-      }
-    });
-    es.onerror = () => {};
-    return () => es.close();
-  }, []);
+  useEffect(() => subscribeRpcEvents((rec, event) => handlerRef.current(rec, event)), []);
 }
 
 export async function rpcCommand(
@@ -383,10 +395,30 @@ export async function rpcNewSession(cwd: string): Promise<NewSessionResult> {
   return (await res.json()) as NewSessionResult;
 }
 
+export interface SideChatSession {
+  key: string;
+  cwd: string;
+  /** 是否继承了当前会话的历史（fork 成功） */
+  inherited?: boolean;
+}
+
+/** 创建侧边聊天：以当前会话 fork 出临时分支，不写入主会话也不进入会话列表 */
+export async function createSideChat(cwd: string, sessionFile?: string | null): Promise<SideChatSession> {
+  const res = await fetch("/api/side-chat/new", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ cwd, ...(sessionFile ? { sessionFile } : {}) }),
+  });
+  if (!res.ok) throw new Error(`side chat ${res.status}`);
+  return (await res.json()) as SideChatSession;
+}
+
 export interface LiveTurnSnapshot {
   running: boolean;
   text: string;
   thinking: string;
+  /** 思考是否仍在流式输出 */
+  thinkingActive?: boolean;
   startedAt: number;
 }
 

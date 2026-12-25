@@ -5,22 +5,26 @@ const FileViewer = lazy(() => import("./FileViewer").then((m) => ({ default: m.F
 const TerminalPane = lazy(() => import("./TerminalPane").then((m) => ({ default: m.TerminalPane })));
 import {
   ArrowUpIcon,
+  ChatIcon,
   ChevronRightIcon,
   DiffIcon,
   FileIcon,
   FolderIcon,
+  PanelRightIcon,
   TerminalIcon,
   type IconProps,
 } from "./Icons";
+import { SideChatPanel } from "./SideChatPanel";
 import { useT } from "../i18n";
 import { STATION_KEYS } from "../stationPrefs";
 
-type TabId = "files" | "diff" | "terminal";
+type TabId = "files" | "diff" | "terminal" | "chat";
 
 const TABS: { id: TabId; label: string; icon: ComponentType<IconProps> }[] = [
   { id: "files", label: "文件", icon: FolderIcon },
   { id: "diff", label: "Diff", icon: DiffIcon },
   { id: "terminal", label: "终端", icon: TerminalIcon },
+  { id: "chat", label: "聊天", icon: ChatIcon },
 ];
 
 interface FileRowProps {
@@ -53,8 +57,12 @@ function FileRow({ name, path, dir, tag, active, onOpen }: FileRowProps) {
 interface ContextPanelProps {
   open: boolean;
   cwd: string | null;
+  /** 当前主会话的会话文件（.jsonl）；侧边聊天以它为基准 fork 出临时分支 */
+  sessionFile?: string | null;
   /** 外部请求在右侧面板打开指定文件（如消息流末尾点击编辑过的文件） */
   openRequest?: { path: string; cwd: string; tick: number } | null;
+  /** 收起右侧面板（保留主区左上角开关的同时，在面板内也提供收起入口） */
+  onClose?: () => void;
 }
 
 const PANEL_WIDTH_KEY = STATION_KEYS.panelWidth;
@@ -88,7 +96,7 @@ function readPanelWidth() {
   return PANEL_DEFAULT_WIDTH;
 }
 
-export function ContextPanel({ open, cwd, openRequest = null }: ContextPanelProps) {
+export function ContextPanel({ open, cwd, sessionFile = null, openRequest = null, onClose }: ContextPanelProps) {
   const tr = useT();
   const [width, setWidth] = useState<number>(readPanelWidth);
   const [tab, setTab] = useState<TabId>("files");
@@ -96,6 +104,11 @@ export function ContextPanel({ open, cwd, openRequest = null }: ContextPanelProp
   const [terminalSeen, setTerminalSeen] = useState(false);
   useEffect(() => {
     if (tab === "terminal") setTerminalSeen(true);
+  }, [tab]);
+  // 侧边聊天同样在首次打开后保持挂载，切到其它页签时不中断回答
+  const [chatSeen, setChatSeen] = useState(false);
+  useEffect(() => {
+    if (tab === "chat") setChatSeen(true);
   }, [tab]);
 
   // 窗口变窄时同步收缩，避免挤压主区
@@ -257,24 +270,37 @@ export function ContextPanel({ open, cwd, openRequest = null }: ContextPanelProp
         onDoubleClick={resetWidth}
         title={tr("拖拽调整宽度，双击复位")}
       />
-      <div className="tabs">
-        {TABS.map((t) => {
-          const TabIcon = t.icon;
-          return (
-            <button
-              type="button"
-              key={t.id}
-              className={`tab ${tab === t.id ? "active" : ""}`}
-              onClick={() => setTab(t.id)}
-            >
-              <TabIcon size={13} />
-              {tr(t.label)}
-              {t.id === "diff" && changedFiles.length > 0 && (
-                <span className="tab-count">{changedFiles.length}</span>
-              )}
-            </button>
-          );
-        })}
+      <div className="panel-head">
+        <div className="tabs">
+          {TABS.map((t) => {
+            const TabIcon = t.icon;
+            return (
+              <button
+                type="button"
+                key={t.id}
+                className={`tab ${tab === t.id ? "active" : ""}`}
+                onClick={() => setTab(t.id)}
+              >
+                <TabIcon size={13} />
+                {tr(t.label)}
+                {t.id === "diff" && changedFiles.length > 0 && (
+                  <span className="tab-count">{changedFiles.length}</span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+        {onClose && (
+          <button
+            type="button"
+            className="icon-btn sm panel-close"
+            aria-label={tr("收起文件面板")}
+            title={tr("收起文件面板")}
+            onClick={onClose}
+          >
+            <PanelRightIcon size={14} />
+          </button>
+        )}
       </div>
       <div className="panel-body">
         {tab === "files" && diffPath && cwd && (
@@ -384,6 +410,8 @@ export function ContextPanel({ open, cwd, openRequest = null }: ContextPanelProp
             <TerminalPane cwd={cwd} active={tab === "terminal"} />
           </Suspense>
         )}
+
+        {chatSeen && <SideChatPanel cwd={cwd} sessionFile={sessionFile} active={tab === "chat"} />}
       </div>
     </aside>
   );

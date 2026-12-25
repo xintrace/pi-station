@@ -8,6 +8,7 @@ import {
   type ModelInfo,
   type SessionStats,
 } from "../api";
+import type { UsageTotals } from "../types";
 import {
   CompressIcon,
   GaugeIcon,
@@ -24,6 +25,8 @@ interface ContextMeterProps {
   initialTokens?: number | null;
   /** 服务端解析出的 contextWindow */
   initialWindow?: number | null;
+  /** 服务端从 JSONL 聚合的当前分支累计用量（无需 RPC 即可展示费用） */
+  initialUsage?: UsageTotals | null;
   /** 外部触发刷新（如 agent_settled 后 reloadTick 变化） */
   refreshKey?: number;
   running?: boolean;
@@ -53,12 +56,22 @@ function fmtTokens(n: number | null | undefined): string {
   return String(n);
 }
 
+function fmtCost(n: number | null | undefined): string {
+  if (n == null) return "—";
+  if (n === 0) return "$0.00";
+  if (n < 0.0001) return "<$0.0001";
+  if (n < 0.01) return `$${n.toFixed(4)}`;
+  if (n < 1) return `$${n.toFixed(3)}`;
+  return `$${n.toFixed(2)}`;
+}
+
 export function ContextMeter({
   cwd,
   sessionFile,
   modelLabel = "",
   initialTokens = null,
   initialWindow = null,
+  initialUsage = null,
   refreshKey = 0,
   running = false,
   compacting = false,
@@ -181,6 +194,19 @@ export function ContextMeter({
     [cu?.contextWindow, initialWindow, modelLabel],
   );
   const tokens = cu?.tokens !== undefined ? cu.tokens : initialTokens;
+  // 会话累计用量：优先 RPC 的 get_session_stats（含消息/工具数），否则用 JSONL 聚合值
+  const usage: UsageTotals | null = stats
+    ? {
+        input: stats.tokens?.input ?? 0,
+        output: stats.tokens?.output ?? 0,
+        cacheRead: stats.tokens?.cacheRead ?? 0,
+        cacheWrite: stats.tokens?.cacheWrite ?? 0,
+        totalTokens:
+          stats.tokens?.total ??
+          (stats.tokens?.input ?? 0) + (stats.tokens?.output ?? 0) + (stats.tokens?.cacheRead ?? 0) + (stats.tokens?.cacheWrite ?? 0),
+        cost: stats.cost ?? 0,
+      }
+    : initialUsage;
   const percent =
     tokens != null && contextWindow
       ? Math.round((tokens / contextWindow) * 100)
@@ -198,6 +224,7 @@ export function ContextMeter({
       >
         <GaugeIcon size={13} />
         {label}
+        {usage && <span className="ctx-cost">{fmtCost(usage.cost)}</span>}
       </button>
       {open && (
         <div className="hint-pop ctx-pop">
@@ -243,14 +270,20 @@ export function ContextMeter({
                 ? tr("上限 {total}", { total: fmtTokens(contextWindow) })
                 : tr("暂不可用")}
           </div>
-          {stats && (
+          {usage && (
             <div className="ctx-grid">
-              <span>{tr("输入")}</span><span>{fmtTokens(stats.tokens?.input)}</span>
-              <span>{tr("输出")}</span><span>{fmtTokens(stats.tokens?.output)}</span>
-              <span>{tr("缓存读取")}</span><span>{fmtTokens(stats.tokens?.cacheRead)}</span>
-              <span>{tr("费用")}</span><span>${(stats.cost ?? 0).toFixed(4)}</span>
-              <span>{tr("消息")}</span><span>{stats.totalMessages ?? 0}</span>
-              <span>{tr("工具调用")}</span><span>{stats.toolCalls ?? 0}</span>
+              <span>{tr("输入")}</span><span>{fmtTokens(usage.input)}</span>
+              <span>{tr("输出")}</span><span>{fmtTokens(usage.output)}</span>
+              <span>{tr("缓存读取")}</span><span>{fmtTokens(usage.cacheRead)}</span>
+              <span>{tr("缓存写入")}</span><span>{fmtTokens(usage.cacheWrite)}</span>
+              <span>{tr("总 tokens")}</span><span>{fmtTokens(usage.totalTokens)}</span>
+              <span>{tr("费用")}</span><span title={`$${usage.cost.toFixed(6)}`}>{fmtCost(usage.cost)}</span>
+              {stats && (
+                <>
+                  <span>{tr("消息")}</span><span>{stats.totalMessages ?? 0}</span>
+                  <span>{tr("工具调用")}</span><span>{stats.toolCalls ?? 0}</span>
+                </>
+              )}
             </div>
           )}
           <div className="ctx-toggles">

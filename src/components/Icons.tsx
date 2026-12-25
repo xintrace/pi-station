@@ -488,3 +488,21 @@ export function EyeIcon(props: IconProps) {
     </Base>
   );
 }
+
+export function LockIcon(props: IconProps) {
+  return (
+    <Base {...props}>
+      <rect x="3.2" y="7" width="9.6" height="6.5" rx="1.5" />
+      <path d="M5.4 7V5.2a2.6 2.6 0 0 1 5.2 0V7" />
+    </Base>
+  );
+}
+
+export function LockOpenIcon(props: IconProps) {
+  return (
+    <Base {...props}>
+      <rect x="3.2" y="7" width="9.6" height="6.5" rx="1.5" />
+      <path d="M5.4 7V5.2a2.6 2.6 0 0 1 4.9-1.2" />
+    </Base>
+  );
+}

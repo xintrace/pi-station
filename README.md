@@ -103,7 +103,7 @@ npm run dev       # Vite dev server on 30143, proxying /api to 30142
 
 ### Forking, Attachments & Commands
 
-- **Edit & resend / fork**: hover a user message for **Edit & resend** (or clone from the session menu) to `fork` into a new branch session without modifying the original. When forking the first user message of a session (nothing precedes the fork point), the original session is automatically **archived** after your edited message is sent — keeping the sidebar free of duplicate-looking threads while remaining recoverable from Archived.
+- **Edit & resend / fork**: hover a user message for **Edit & resend** (or clone from the session menu): clicking edit only fills the composer with the original text while the current message view stays untouched; the `fork` into a new branch session happens when you send, restarting from that message without modifying the original. If you edit the first user message of a session (nothing precedes the fork point), the original session is automatically deleted after your edited message is sent, so no duplicate session is left in the sidebar (if deletion fails it falls back to Archived, where it can still be restored).
 - **Attachments & multimodal input**: paste or drag images into the composer (thumbnail previews, removable), or click the paperclip / drag arbitrary files. Pending attachments are kept per session, so switching sessions preserves them. Text files are inlined as `<file>` blocks, images are sent as image attachments, and other files are saved to `~/.pi/agent/pi-station-uploads/` with the path attached for the agent to read.
 - **`@` file references**: typing `@` opens project file completion (`git ls-files` first, respecting `.gitignore`, falling back to directory traversal outside git repos) with arrow-key / Tab / Enter selection. Matched text files are attached as `<file name="...">` blocks (100 KB per file, 300 KB total cap; binary or oversized files keep the literal `@path`), collapsed into expandable cards in sent messages.
 - **Slash commands & shell**: the `/` menu includes `/compact`, `/clone`, `/export`, and `/new` (mapped to pi RPCs), plus RPC commands returned by pi. Typing `!command` runs directly through pi's `bash` RPC (`Enter` to run, `Esc` to abort) with output recorded in the session.
@@ -118,6 +118,7 @@ npm run dev       # Vite dev server on 30143, proxying /api to 30142
 
 - Reads the real project directory tree, Git status, and Git diffs, with a file viewer supporting content / per-file diff switching and "edited files in this turn" shortcuts.
 - Embedded **Terminal** (xterm.js + node-pty) launched lazily on first use in the session's working directory: interactive login shell, resize handling, Restart and Clear controls; keeps the PTY connection alive while switching panel tabs.
+- **Side chat** ("Chat" tab): a temporary branch forked from the current session (inherits the current branch history with a boundary notice), stored in a separate directory so it never changes the main session, never shows up in the sidebar, and does not affect the main session's context; falls back to an empty temporary session when the current session has no saved history yet; supports multiple side-chat tabs (each an independent temporary branch, switching tabs keeps them running), streaming replies, collapsible thinking, tool chips, and Stop; closing a tab or switching sessions removes its temporary file, and replies keep running while you switch panel tabs.
 
 ### Settings & Management
 
@@ -164,7 +165,9 @@ src/
     ChatThread.tsx        Message stream, tool cards, branch & bookmark bar, conversation navigation rail
     Composer.tsx          Prompt editor, attachments, @ mentions, / and ! commands
     ContextMeter.tsx      Context usage popover and compaction controls
-    ContextPanel.tsx      Right-hand Files / Diff / Terminal panel
+    ContextPanel.tsx      Right-hand Files / Diff / Terminal / Chat panel
+    SideChatPanel.tsx     Multi-tab side chat container in the right panel
+    SideChat.tsx          Single side chat (temporary branch of the current session)
     TerminalPane.tsx      Embedded xterm.js + node-pty terminal pane
     FileViewer.tsx        File content and single-file diff viewer
     SettingsDialog.tsx    Unified settings and management dialog

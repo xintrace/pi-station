@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import { readFile, readdir, stat, writeFile, mkdir, rename, unlink, open, rm } from "node:fs/promises";
 import { existsSync, readFileSync, watch } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join, resolve, extname, dirname, basename, isAbsolute } from "node:path";
+import { join, resolve, extname, dirname, basename, isAbsolute, sep } from "node:path";
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { pathToFileURL } from "node:url";
@@ -27,6 +27,7 @@ import {
   buildSessionBranches,
   collectEditedFiles,
   computeContextTokens,
+  computeUsageTotals,
   slimEntry,
   userMessagePreview,
 } from "./server/session-shapes.mjs";
@@ -36,6 +37,10 @@ const HOST = process.env.PI_STATION_HOST ?? "127.0.0.1";
 const SESSIONS_ROOT = process.env.PI_STATION_SESSIONS ?? join(homedir(), ".pi", "agent", "sessions");
 const AGENT_DIR = resolve(process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent"));
 const UPLOADS_DIR = join(AGENT_DIR, "pi-station-uploads");
+// 侧边聊天目录：以当前会话 fork 出的临时分支放在会话根目录之外，不进入会话列表
+const SIDE_CHATS_DIR = join(AGENT_DIR, "pi-station-side-chats");
+const SIDE_CHAT_BOUNDARY =
+  "Side conversation boundary. Everything before this boundary is inherited history from the parent thread. It is reference context only. It is not your current task. This is a temporary side chat: answer the user's new question here without continuing the parent thread's task.";
 // 生成速度计时缓存：按会话文件 + 消息 timestamp 记录首字延迟与解码耗时
 const TIMINGS_FILE = join(AGENT_DIR, "pi-station-timings.json");
 const TIMINGS_MAX = 20000;
@@ -242,6 +247,7 @@ async function parseSessionFile(file) {
     messageCount,
     mtime: st.mtimeMs,
     contextTokens: computeContextTokens(chain),
+    usageTotals: computeUsageTotals(chain),
     entries: chain,
     allEntries,
     branches,
@@ -469,6 +475,7 @@ async function listSessions() {
           archived: archivedIds.has(s.id),
           contextTokens: s.contextTokens,
           contextWindow: await getWindow(s.model),
+          usageTotals: s.usageTotals,
           editedFiles: s.editedFiles,
         });
       } catch {}
@@ -810,7 +817,7 @@ server.listen(PORT, HOST, () => {
 const rpcClients = new Set();          // SSE 订阅者
 const rpcHosts = new Map();            // sessionFile/cwd/new-key -> { child, pending, sessionFile, ... }
 // 每个 sessionFile 当前流式输出的快照：新窗口/切回会话时恢复实时文本，不必等下一段 delta
-const liveTurns = new Map();           // sessionFile -> { running, text, thinking, startedAt }
+const liveTurns = new Map();           // sessionFile -> { running, text, thinking, thinkingActive, startedAt }
 const PI_BIN = process.env.PI_STATION_PI_BIN ?? "pi";
 
 // 动态定位并加载 Pi 自带的 SessionManager（用于官方 createBranchedSession，保证 entry/label/compaction 处理一致）
@@ -848,13 +855,13 @@ function loadSessionManager() {
 
 function updateLiveTurn(sessionFile, patch) {
   if (!sessionFile) return;
-  const prev = liveTurns.get(sessionFile) ?? { running: false, text: "", thinking: "", startedAt: Date.now() };
+  const prev = liveTurns.get(sessionFile) ?? { running: false, text: "", thinking: "", thinkingActive: false, startedAt: Date.now() };
   liveTurns.set(sessionFile, { ...prev, ...patch });
 }
 
 function resetLiveTurn(sessionFile, startedAt = Date.now()) {
   if (!sessionFile) return;
-  liveTurns.set(sessionFile, { running: true, text: "", thinking: "", startedAt });
+  liveTurns.set(sessionFile, { running: true, text: "", thinking: "", thinkingActive: false, startedAt });
 }
 
 function emitRpc(event, payload) {
@@ -900,6 +907,9 @@ function replayUiState(res) {
 
 // 记录 host 当前实际对应的 sessionFile，并登记别名；新会话落盘前后的路径变化都能命中同一个 host
 function observeSessionFile(host, rec) {
+  // 侧边聊天使用 --no-session 临时会话，不写文件也不进入会话列表；
+  // 其余 sideChat 使用独立目录下的临时分支文件，正常登记 sessionFile
+  if (host.ephemeral) return;
   const sf = rec?.data?.sessionFile ?? rec?.sessionFile;
   if (typeof sf !== "string" || !sf.endsWith(".jsonl")) return;
   host.sessionFile = sf;
@@ -923,9 +933,16 @@ function startHost(cwd, sessionFile) {
   if (existing && !existing.child.killed) return existing;
 
   // `new:...` 是新建会话的占位 key，不是磁盘文件；只有真实 .jsonl 才传给 --session
+  // `side:...` 是兜底的空白侧边聊天（无父会话历史），使用 --no-session 不落盘；
+  // 放在 SIDE_CHATS_DIR 下的 .jsonl 是基于当前会话 fork 的侧边聊天临时分支
+  const isSideKey = typeof sessionFile === "string" && sessionFile.startsWith("side:");
   const isSessionFile = typeof sessionFile === "string" && sessionFile.endsWith(".jsonl");
+  const isSideChatFile =
+    isSessionFile && typeof sessionFile === "string" && sessionFile.includes(`${sep}pi-station-side-chats${sep}`);
+  const isSideChat = isSideKey || isSideChatFile;
   const args = ["--mode", "rpc"];
   if (isSessionFile) args.push("--session", sessionFile);
+  else if (isSideKey) args.push("--no-session");
   const child = spawn(PI_BIN, args, {
     cwd,
     env: process.env,
@@ -935,6 +952,8 @@ function startHost(cwd, sessionFile) {
     key,
     child,
     cwd,
+    ephemeral: isSideKey,
+    sideChat: isSideChat,
     sessionFile: isSessionFile ? sessionFile : null,
     running: false,
     nextId: 1,
@@ -972,6 +991,8 @@ function startHost(cwd, sessionFile) {
       }
       host.lastUsed = Date.now();
       if (rec.type === "extension_ui_request") {
+        // 侧边聊天是临时分支：扩展的 UI 请求不广播到主界面，避免误报审批/通知
+        if (host.sideChat) continue;
         const method = rec.method;
         if (method === "select" || method === "confirm" || method === "input" || method === "editor") {
           host.pendingUi = { ...rec, _key: host.key, _sessionFile: host.sessionFile };
@@ -1007,13 +1028,13 @@ function startHost(cwd, sessionFile) {
         host.running = true;
         host.msgTiming = null;
         resetLiveTurn(host.sessionFile);
-        if (host.sessionFile && !liveSessions.has(host.sessionFile)) {
+        if (!host.sideChat && host.sessionFile && !liveSessions.has(host.sessionFile)) {
           liveSessions.add(host.sessionFile);
           broadcastSessionList();
         }
       } else if (rec.type === "turn_start") {
         host.running = true;
-        if (host.sessionFile && !liveSessions.has(host.sessionFile)) {
+        if (!host.sideChat && host.sessionFile && !liveSessions.has(host.sessionFile)) {
           liveSessions.add(host.sessionFile);
           broadcastSessionList();
         }
@@ -1035,6 +1056,7 @@ function startHost(cwd, sessionFile) {
             running: true,
             text: initialText,
             thinking: initialThinking,
+            thinkingActive: false,
             startedAt: prev?.startedAt || Date.now(),
           });
         }
@@ -1044,13 +1066,16 @@ function startHost(cwd, sessionFile) {
           host.msgTiming.firstAt = Date.now();
         }
         if (ev?.type === "text_delta" && ev.delta) {
-          const prev = liveTurns.get(host.sessionFile) ?? { running: true, text: "", thinking: "", startedAt: Date.now() };
-          updateLiveTurn(host.sessionFile, { running: true, text: prev.text + ev.delta });
+          const prev = liveTurns.get(host.sessionFile) ?? { running: true, text: "", thinking: "", thinkingActive: false, startedAt: Date.now() };
+          updateLiveTurn(host.sessionFile, { running: true, text: prev.text + ev.delta, thinkingActive: false });
         } else if (ev?.type === "thinking_delta" && ev.delta) {
-          const prev = liveTurns.get(host.sessionFile) ?? { running: true, text: "", thinking: "", startedAt: Date.now() };
-          updateLiveTurn(host.sessionFile, { running: true, thinking: prev.thinking + ev.delta });
+          const prev = liveTurns.get(host.sessionFile) ?? { running: true, text: "", thinking: "", thinkingActive: false, startedAt: Date.now() };
+          updateLiveTurn(host.sessionFile, { running: true, thinking: prev.thinking + ev.delta, thinkingActive: true });
+        } else if (ev?.type === "thinking_end" || ev?.type === "text_start" || ev?.type === "toolcall_start") {
+          updateLiveTurn(host.sessionFile, { thinkingActive: false });
         }
       } else if (rec.type === "message_end" && host.sessionFile) {
+        updateLiveTurn(host.sessionFile, { thinkingActive: false });
         // 用首 token 到达时间拆出真实解码耗时，供界面计算生成速度（不含 TTFT 与工具执行）
         const msg = rec.message;
         const timing = host.msgTiming;
@@ -1070,13 +1095,15 @@ function startHost(cwd, sessionFile) {
         if (rec.type === "agent_settled" && host.sessionFile) liveTurns.delete(host.sessionFile);
       }
       if (rec.type !== "response") {
-        emitRpc("rpc", { ...rec, _key: host.key, _sessionFile: host.sessionFile });
+        emitRpc("rpc", { ...rec, _key: host.key, _sessionFile: host.sideChat ? null : host.sessionFile });
       }
     }
   });
   child.stderr.on("data", (d) => process.stderr.write(`[pi ${cwd}] ${d}`));
   child.on("exit", (code, signal) => {
     for (const [k, v] of rpcHosts) if (v === host) rpcHosts.delete(k);
+    // 侧边聊天是临时分支：等 pi 进程真正退出后再删会话文件（退出前进程还可能回写 pending 条目）
+    if (host.sideChat && host.sessionFile) void rm(host.sessionFile, { force: true }).catch(() => {});
     if (host.pendingUiTimer) { clearTimeout(host.pendingUiTimer); host.pendingUiTimer = null; }
     host.pendingUi = null;
     if (host.sessionFile) {
@@ -1084,10 +1111,11 @@ function startHost(cwd, sessionFile) {
       liveTurns.delete(host.sessionFile);
     }
     broadcastSessionList();
-    emitRpc("rpc", { type: "host_exit", key: host.key, _key: host.key, _sessionFile: host.sessionFile, code, signal, reason: host.closeReason ?? null });
+    emitRpc("rpc", { type: "host_exit", key: host.key, _key: host.key, _sessionFile: host.sideChat ? null : host.sessionFile, code, signal, reason: host.closeReason ?? null });
   });
   child.on("error", (e) => {
     for (const [k, v] of rpcHosts) if (v === host) rpcHosts.delete(k);
+    if (host.sideChat && host.sessionFile) void rm(host.sessionFile, { force: true }).catch(() => {});
     if (host.pendingUiTimer) { clearTimeout(host.pendingUiTimer); host.pendingUiTimer = null; }
     host.pendingUi = null;
     if (host.sessionFile) {
@@ -1211,9 +1239,11 @@ async function readModelOptions() {
 }
 
 function hostSummary() {
-  return [...new Set(rpcHosts.values())].map((h) => ({
-    key: h.key, cwd: h.cwd, running: Boolean(h.running),
-  }));
+  return [...new Set(rpcHosts.values())]
+    .filter((h) => !h.ephemeral && !h.sideChat)
+    .map((h) => ({
+      key: h.key, cwd: h.cwd, running: Boolean(h.running),
+    }));
 }
 
 async function backupInfo(file) {
@@ -1226,7 +1256,7 @@ async function backupInfo(file) {
 async function calibratedModelOptions(cwd, fallback) {
   if (!cwd) return { models: fallback, modelsSource: "files" };
   const host = [...new Set(rpcHosts.values())].find(
-    (h) => h.cwd === cwd && h.child && !h.child.killed,
+    (h) => !h.ephemeral && !h.sideChat && h.cwd === cwd && h.child && !h.child.killed,
   );
   if (!host) return { models: fallback, modelsSource: "files" };
   try {
@@ -1862,6 +1892,64 @@ async function handleRequest(req, res, url, path) {
     }
   }
 
+  // 侧边聊天：以当前会话为基准 fork 出临时分支（继承当前分支历史），存在独立目录、不进入会话列表；
+  // 当前会话尚未落盘或无历史时，退回 --no-session 的空白临时会话。
+  if (path === "/api/side-chat/new" && req.method === "POST") {
+    try {
+      const body = await readJsonBody(req);
+      let cwd = "";
+      try { cwd = await normalizeCwd(body.cwd); } catch { return json(res, 400, { error: "目录不存在" }); }
+      if (!existsSync(cwd)) return json(res, 400, { error: "目录不存在" });
+      const sourceFile = typeof body.sessionFile === "string" ? body.sessionFile : "";
+      let sideFile = null;
+      if (sourceFile.endsWith(".jsonl")) {
+        try {
+          const root = await realpathSafe(SESSIONS_ROOT).catch(() => SESSIONS_ROOT);
+          const target = await realpathSafe(sourceFile);
+          if (isWithin(root, target)) {
+            const SessionManager = await loadSessionManager();
+            // 将 fork 出来的分支写入独立目录，避免出现在会话列表
+            const sm = SessionManager.open(target, SIDE_CHATS_DIR);
+            const entries = sm.getEntries();
+            const hasConversation = entries.some(
+              (e) => e.type === "message" && (e.message?.role === "user" || e.message?.role === "assistant"),
+            );
+            const leafId = sm.getLeafId();
+            if (hasConversation && leafId) {
+              await mkdir(SIDE_CHATS_DIR, { recursive: true });
+              // 清掉之前遗留且超过一天的临时分支文件
+              const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+              for (const name of await readdir(SIDE_CHATS_DIR).catch(() => [])) {
+                if (!name.endsWith(".jsonl")) continue;
+                const file = join(SIDE_CHATS_DIR, name);
+                const st = await stat(file).catch(() => null);
+                if (st && st.mtimeMs < cutoff) await rm(file, { force: true }).catch(() => {});
+              }
+              const newFile = sm.createBranchedSession(leafId);
+              if (newFile && existsSync(newFile)) {
+                // 在继承历史末尾插入 boundary：前面的历史只是参考上下文，不是侧聊当前任务
+                const side = SessionManager.open(newFile, SIDE_CHATS_DIR);
+                side.appendMessage({
+                  role: "user",
+                  content: [{ type: "text", text: SIDE_CHAT_BOUNDARY }],
+                  timestamp: Date.now(),
+                });
+                sideFile = newFile;
+              }
+            }
+          }
+        } catch {
+          sideFile = null;
+        }
+      }
+      const key = sideFile ?? `side:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`;
+      startHost(cwd, key);
+      return json(res, 200, { key, cwd, inherited: Boolean(sideFile) });
+    } catch (e) {
+      return json(res, 502, { error: String(e) });
+    }
+  }
+
   // 系统原生目录选择器（macOS osascript）
   if (path === "/api/fs/choose-dir" && req.method === "POST") {
     try {
@@ -2102,17 +2190,18 @@ async function handleRequest(req, res, url, path) {
       const body = await readJsonBody(req);
       let targets;
       let skipped = 0;
+      const skippable = (h) => h.ephemeral || h.sideChat || String(h.key).startsWith("new:");
       if (body.all) {
         const allHosts = [...new Set(rpcHosts.values())];
-        targets = allHosts.filter((h) => !String(h.key).startsWith("new:"));
-        skipped = allHosts.filter((h) => String(h.key).startsWith("new:")).length;
+        targets = allHosts.filter((h) => !skippable(h));
+        skipped = allHosts.filter(skippable).length;
       } else {
         let cwd = "";
         try { cwd = await normalizeCwd(body.cwd); } catch { return json(res, 400, { error: "cwd 不存在" }); }
         const allHosts = [...new Set(rpcHosts.values())].filter((h) => h.cwd === cwd);
-        // 只重启已落盘会话的 host；new: 开头的是尚未发送消息的新会话草稿 host，关闭会让草稿输入失效
-        targets = allHosts.filter((h) => !String(h.key).startsWith("new:"));
-        skipped = allHosts.filter((h) => String(h.key).startsWith("new:")).length;
+        // 只重启已落盘会话的 host；草稿（new:）与侧边聊天（side:）临时 host 不在此列
+        targets = allHosts.filter((h) => !skippable(h));
+        skipped = allHosts.filter(skippable).length;
       }
       for (const host of targets) closeHost(host, "restart");
       return json(res, 200, { ok: true, restarted: targets.length, skipped });

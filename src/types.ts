@@ -14,6 +14,8 @@ export interface SessionSummary {
   archived?: boolean;
   contextTokens?: number | null;
   contextWindow?: number | null;
+  /** 当前分支累计模型用量（token 与费用，服务端从 JSONL 聚合） */
+  usageTotals?: UsageTotals;
   /** 草稿新会话选择的目标分支（空表示保持当前分支） */
   branch?: string;
   /** 本会话中通过 edit / write 工具编辑修改过的文件（相对 cwd 或绝对路径） */
@@ -56,6 +58,16 @@ export interface RawUsage {
   cacheWrite?: number;
   totalTokens?: number;
   cost?: { total?: number };
+}
+
+/** 当前分支累计模型用量 */
+export interface UsageTotals {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  totalTokens: number;
+  cost: number;
 }
 
 export interface RawMessage {
@@ -106,6 +118,8 @@ export interface TextPart {
 export interface ThinkingPart {
   kind: "thinking";
   text: string;
+  /** 当前思考仍在流式输出中（用于默认展开，结束后收起） */
+  streaming?: boolean;
 }
 
 export interface UserMessage {

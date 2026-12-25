@@ -119,6 +119,10 @@ interface ComposerProps {
   disabledPlaceholder?: string;
   /** 项目目录：提供时启用输入框 @ 引用项目文件补全 */
   cwd?: string | null;
+  /** 输入历史（按时间正序），按上下方向键类似终端翻阅 */
+  history?: string[];
+  /** 历史所属会话标识：变化时重置翻阅状态 */
+  historyKey?: string;
 }
 
 export function Composer({
@@ -149,9 +153,16 @@ export function Composer({
   isNew = false,
   disabledPlaceholder,
   cwd = null,
+  history = [],
+  historyKey = "",
 }: ComposerProps) {
   const tr = useT();
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const historyRef = useRef(history);
+  historyRef.current = history;
+  const [histIndex, setHistIndex] = useState<number | null>(null);
+  const historyDraftRef = useRef("");
+  const historyNavValueRef = useRef<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [dragOver, setDragOver] = useState(false);
   const [commands, setCommands] = useState<CommandInfo[] | null>(null);
@@ -167,6 +178,21 @@ export function Composer({
   useEffect(() => {
     if (focusSignal > 0) inputRef.current?.focus();
   }, [focusSignal]);
+
+  // 切换会话时重置历史翻阅状态
+  useEffect(() => {
+    setHistIndex(null);
+    historyDraftRef.current = "";
+    historyNavValueRef.current = null;
+  }, [historyKey]);
+
+  // 外部改写输入（发送清空、回填编辑等）时退出历史翻阅
+  useEffect(() => {
+    if (histIndex !== null && historyNavValueRef.current !== null && value !== historyNavValueRef.current) {
+      setHistIndex(null);
+      historyNavValueRef.current = null;
+    }
+  }, [value, histIndex]);
 
   useEffect(() => {
     setCommands(null);
@@ -265,6 +291,24 @@ export function Composer({
     onChange(`/${name} `);
     setCmdDismissed(false);
     inputRef.current?.focus();
+  }
+
+  function applyHistoryValue(nextValue: string, nextIndex: number | null, el: HTMLTextAreaElement) {
+    historyNavValueRef.current = nextIndex === null ? null : nextValue;
+    setHistIndex(nextIndex);
+    // 翻阅历史时关闭补全弹层，避免上/下键被菜单拦截
+    setCmdDismissed(true);
+    setFileDismissed(true);
+    setMention(null);
+    onChange(nextValue);
+    const len = nextValue.length;
+    requestAnimationFrame(() => {
+      try {
+        el.setSelectionRange(len, len);
+      } catch {
+        // 忽略不支持 setSelectionRange 的环境
+      }
+    });
   }
 
   function updateMention(nextValue: string, caret: number) {
@@ -490,6 +534,10 @@ export function Composer({
             }}
             onChange={(e) => {
               const next = e.target.value;
+              if (histIndex !== null) {
+                setHistIndex(null);
+                historyNavValueRef.current = null;
+              }
               onChange(next);
               if (cmdDismissed) setCmdDismissed(false);
               if (fileDismissed) setFileDismissed(false);
@@ -547,6 +595,52 @@ export function Composer({
                   e.preventDefault();
                   setFileDismissed(true);
                   setMention(null);
+                  return;
+                }
+              }
+              // 终端式输入历史：上键向上翻阅，下键向前翻阅并恢复草稿
+              const el = e.currentTarget;
+              if (
+                !disabled &&
+                !e.shiftKey &&
+                !e.altKey &&
+                !e.ctrlKey &&
+                !e.metaKey &&
+                el.selectionStart === el.selectionEnd
+              ) {
+                if (e.key === "ArrowUp" && !value.slice(0, el.selectionStart).includes("\n")) {
+                  const list = historyRef.current;
+                  if (list.length > 0) {
+                    let nextIndex: number;
+                    if (histIndex === null) {
+                      historyDraftRef.current = value;
+                      nextIndex = list.length - 1;
+                    } else if (histIndex > 0) {
+                      nextIndex = histIndex - 1;
+                    } else {
+                      // 已到最旧一条，保持不动
+                      e.preventDefault();
+                      return;
+                    }
+                    const nextValue = list[nextIndex] ?? "";
+                    e.preventDefault();
+                    applyHistoryValue(nextValue, nextIndex, el);
+                    return;
+                  }
+                }
+                if (
+                  e.key === "ArrowDown" &&
+                  histIndex !== null &&
+                  !value.slice(el.selectionEnd).includes("\n")
+                ) {
+                  const list = historyRef.current;
+                  e.preventDefault();
+                  if (histIndex < list.length - 1) {
+                    const nextIndex = histIndex + 1;
+                    applyHistoryValue(list[nextIndex] ?? "", nextIndex, el);
+                  } else {
+                    applyHistoryValue(historyDraftRef.current, null, el);
+                  }
                   return;
                 }
               }

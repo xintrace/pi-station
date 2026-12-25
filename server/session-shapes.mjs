@@ -20,6 +20,22 @@ function estimateMessageChars(m) {
   return n;
 }
 
+// 当前分支累计模型用量：所有带 usage 的 assistant 消息求和
+function computeUsageTotals(chain) {
+  const totals = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: 0 };
+  for (const e of chain) {
+    if (e.type !== "message" || e.message?.role !== "assistant" || !e.message.usage) continue;
+    const u = e.message.usage;
+    totals.input += Number(u.input ?? 0) || 0;
+    totals.output += Number(u.output ?? 0) || 0;
+    totals.cacheRead += Number(u.cacheRead ?? 0) || 0;
+    totals.cacheWrite += Number(u.cacheWrite ?? 0) || 0;
+    totals.totalTokens += usageTokens(u);
+    totals.cost += Number(u.cost?.total ?? 0) || 0;
+  }
+  return totals;
+}
+
 // 与服务端 get_session_stats 一致的口径：最后一条有效 assistant 的 usage + 其后消息的估算
 function computeContextTokens(chain) {
   let lastUsageIdx = -1;
@@ -301,6 +317,7 @@ export {
   buildSessionBranches,
   collectEditedFiles,
   computeContextTokens,
+  computeUsageTotals,
   slimContent,
   slimEntry,
   slimMessage,

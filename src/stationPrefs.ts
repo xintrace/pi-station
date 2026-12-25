@@ -16,7 +16,12 @@ export const STATION_KEYS = {
   projectOrder: "pi-station:project-order",
   panelWidth: "pi-station:panel-width",
   lang: "pi-station:lang",
+  queueMode: "pi-station:queue-mode",
+  railLocked: "pi-station:rail-locked",
 } as const;
+
+/** 运行中发送消息的排队方式：steer=下一轮前插入；followUp=等本轮结束后执行 */
+export type QueueMode = "steer" | "followUp";
 
 export const SB_MIN_WIDTH = 180;
 export const SB_MAX_WIDTH = 560;
@@ -68,6 +73,22 @@ export function loadSidebarCollapsed(): boolean {
 
 export function loadCodeWrap(): boolean {
   return readPref(STATION_KEYS.codeWrap) === "1";
+}
+
+export function loadQueueMode(): QueueMode {
+  return readPref(STATION_KEYS.queueMode) === "followUp" ? "followUp" : "steer";
+}
+
+export function loadRailLocked(): boolean {
+  return readPref(STATION_KEYS.railLocked) === "1";
+}
+
+export function saveRailLocked(locked: boolean): void {
+  writePref(STATION_KEYS.railLocked, locked ? "1" : "0");
+}
+
+export function saveQueueMode(mode: QueueMode): void {
+  writePref(STATION_KEYS.queueMode, mode);
 }
 
 export function loadDefaultCwd(): string {

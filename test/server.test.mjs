@@ -122,6 +122,10 @@ test("server: 安全校验、ETag 与崩溃兜底", async (t) => {
     const detail = await res.json();
     assert.equal(detail.entries.length, 2);
     assert.equal(detail.entries[1].message.durationMs, 1200, "会话详情应透传模型请求耗时 durationMs");
+    assert.equal(detail.usageTotals.input, 10, "会话详情应聚合当前分支 token 输入");
+    assert.equal(detail.usageTotals.output, 5, "会话详情应聚合当前分支 token 输出");
+    assert.equal(detail.usageTotals.totalTokens, 15, "会话详情应聚合当前分支总 token");
+    assert.equal(detail.usageTotals.cost, 0.001, "会话详情应聚合当前分支费用");
     const cached = await fetch(`${BASE}/api/sessions/test-session-1`, { headers: { "if-none-match": etag } });
     assert.equal(cached.status, 304);
   });

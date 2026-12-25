@@ -17,6 +17,8 @@ import {
   FileIcon,
   FolderIcon,
   GitBranchIcon,
+  LockIcon,
+  LockOpenIcon,
   PencilIcon,
   SearchIcon,
   TerminalIcon,
@@ -25,6 +27,7 @@ import {
 import { FileTypeIcon } from "./FileTypeIcon";
 import { useLang, useT } from "../i18n";
 import { buildOutline, formatOutlineTime } from "../outline";
+import { loadRailLocked, saveRailLocked } from "../stationPrefs";
 
 const FILE_REF_RE = /<file name="([^"]*)">\n?([\s\S]*?)\n?<\/file>\s*/g;
 
@@ -335,10 +338,13 @@ function ToolRow({ tool }: { tool: ToolPart }) {
   );
 }
 
-/** pi 的 assistant thinking 块：默认折叠，避免长思考撑满消息流 */
-function ThinkingBlock({ text }: { text: string }) {
+/** pi 的 assistant thinking 块：思考流式输出中默认展开，思考结束后自动收起，也允许手动切换 */
+function ThinkingBlock({ text, streaming = false }: { text: string; streaming?: boolean }) {
   const tr = useT();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(streaming);
+  useEffect(() => {
+    setOpen(streaming);
+  }, [streaming]);
   return (
     <div className={`thinking ${open ? "open" : ""}`}>
       <button
@@ -952,6 +958,7 @@ export function ChatThread({
   const [hoverRailKey, setHoverRailKey] = useState<string | null>(null);
   const [railHover, setRailHover] = useState(false);
   const [railFocus, setRailFocus] = useState(false);
+  const [railLocked, setRailLocked] = useState<boolean>(loadRailLocked);
   const railListRef = useRef<HTMLDivElement>(null);
   const railRef = useRef<HTMLElement | null>(null);
   const railCloseTimer = useRef<number | null>(null);
@@ -982,10 +989,12 @@ export function ChatThread({
   }, [hasRail]);
   // 把屏幕上距离过近的节点合并成一个簇：长会话（AI 回复很多）时避免导航点糊成一片
   const railClusters = useMemo(() => {
+    // 底部为锁定按钮预留空间，避免最后一个节点被按钮遮挡
+    const maxPct = railHeight > 0 ? Math.min(98, Math.max(2, 100 - (36 / railHeight) * 100)) : 98;
     const placed = railItems
       .map((item) => ({
         item,
-        pct: Math.min(98, Math.max(2, railTops[item.entryId ?? ""] ?? 50)),
+        pct: Math.min(maxPct, Math.max(2, railTops[item.entryId ?? ""] ?? 50)),
       }))
       .sort((a, b) => a.pct - b.pct);
     const minGapPct = railHeight > 0 ? (12 / railHeight) * 100 : 0;
@@ -1011,7 +1020,17 @@ export function ChatThread({
       };
     });
   }, [railItems, railTops, railHeight, activeOutlineId]);
-  const railExpanded = railHover || railFocus;
+  const railExpanded = !railLocked && (railHover || railFocus);
+  const toggleRailLock = () => {
+    const next = !railLocked;
+    setRailLocked(next);
+    saveRailLocked(next);
+    // 解锁后释放按钮焦点，避免 railFocus 让导航继续保持展开
+    if (!next) {
+      const active = document.activeElement as HTMLElement | null;
+      if (active && active.closest(".msg-rail")) active.blur();
+    }
+  };
   const cancelRailClose = () => {
     if (railCloseTimer.current !== null) {
       window.clearTimeout(railCloseTimer.current);
@@ -1156,11 +1175,11 @@ export function ChatThread({
     if (!railExpanded) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
+      const active = document.activeElement as HTMLElement | null;
       cancelRailClose();
       setRailHover(false);
       setRailFocus(false);
       setHoverRailKey(null);
-      const active = document.activeElement as HTMLElement | null;
       if (active && active.closest(".msg-rail")) active.blur();
     };
     window.addEventListener("keydown", onKey);
@@ -1437,7 +1456,7 @@ export function ChatThread({
                       return <Markdown key={partIndex} text={part.text} />;
                     }
                     if (part.kind === "thinking") {
-                      return <ThinkingBlock key={partIndex} text={part.text} />;
+                      return <ThinkingBlock key={partIndex} text={part.text} streaming={part.streaming} />;
                     }
                     return <ToolRow key={part.id ?? partIndex} tool={part} />;
                   })}
@@ -1552,6 +1571,16 @@ export function ChatThread({
                 />
               );
             })}
+            <button
+              type="button"
+              className={`rail-lock${railLocked ? " on" : ""}`}
+              aria-label={railLocked ? tr("解锁会话导航") : tr("锁定会话导航")}
+              aria-pressed={railLocked}
+              title={railLocked ? tr("解锁会话导航") : tr("锁定会话导航")}
+              onClick={toggleRailLock}
+            >
+              {railLocked ? <LockIcon size={14} /> : <LockOpenIcon size={14} />}
+            </button>
             {railExpanded && (
               <div className="rail-menu" role="dialog" aria-label={tr("会话导航")} onMouseEnter={openRailHover}>
                 <div className="rail-menu-head">

@@ -117,6 +117,12 @@ function projectOf(cwd: string | null): string {
   return parts[parts.length - 1] ?? cwd;
 }
 
+function fmtTokenShort(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
+  return String(n);
+}
+
 export function Sidebar({
   sessions,
   sessionIdAliases,
@@ -461,6 +467,14 @@ export function Sidebar({
         stateTitle = tr("已完成");
       }
     }
+    // 会话行仅对免费模型显示累计 tokens，不显示费用
+    const usageTotals = s.usageTotals;
+    const usageText = usageTotals && usageTotals.cost === 0 && usageTotals.totalTokens > 0
+      ? `${fmtTokenShort(usageTotals.totalTokens)} tok`
+      : "";
+    const usageTitle = usageText && usageTotals
+      ? tr("累计 {tokens} tokens", { tokens: usageTotals.totalTokens })
+      : "";
     return (
       <div
         key={s.id}
@@ -478,6 +492,11 @@ export function Sidebar({
           title={stateTitle}
         >
           <span className="session-name">{tr(s.name)}</span>
+          {usageText && (
+            <span className="session-cost" title={usageTitle}>
+              {usageText}
+            </span>
+          )}
           {state === "running" && <SideLoading />}
           <span className="mark" />
         </button>
