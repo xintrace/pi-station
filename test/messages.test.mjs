@@ -120,6 +120,41 @@ test("图片消息保留 src 并带数量标记", () => {
   }
 });
 
+test("图片消息去掉 pi 追加的图片尺寸提示", () => {
+  const hint =
+    "[Image: original 2708x1594, displayed at 2000x1177. Multiply coordinates by 1.35 to map to original image.]";
+  const msgs = entriesToMessages([
+    {
+      id: "u1",
+      type: "message",
+      message: {
+        role: "user",
+        content: [
+          { type: "text", text: `看看这张图\n\n${hint}` },
+          { type: "image", src: "/api/sessions/image?x=1" },
+        ],
+      },
+    },
+  ]);
+  const msg = msgs[0];
+  assert.equal(msg.kind, "user");
+  if (msg.kind === "user") {
+    assert.equal(msg.text, "看看这张图\n[图片×1]");
+    assert.deepEqual(msg.images, ["/api/sessions/image?x=1"]);
+  }
+});
+
+test("没有图片时保留图片提示文本（不误删用户内容）", () => {
+  const hint =
+    "[Image: original 2708x1594, displayed at 2000x1177. Multiply coordinates by 1.35 to map to original image.]";
+  const msgs = entriesToMessages([
+    { id: "u1", type: "message", message: { role: "user", content: [{ type: "text", text: hint }] } },
+  ]);
+  const msg = msgs[0];
+  assert.equal(msg.kind, "user");
+  if (msg.kind === "user") assert.equal(msg.text, hint);
+});
+
 test("出错的 assistant 空消息仍保留并携带错误信息", () => {
   const msgs = entriesToMessages([
     { id: "a1", type: "message", message: { role: "assistant", content: [], stopReason: "error", errorMessage: "rate limited" } },

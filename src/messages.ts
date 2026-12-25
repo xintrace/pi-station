@@ -20,6 +20,19 @@ function contentImages(content: string | RawBlock[] | undefined): string[] {
     .map((b) => b.src);
 }
 
+// pi 会把图片缩放/转换的内部提示追加到用户消息正文（给模型看的坐标换算说明）；
+// 界面已渲染图片缩略图，这里去掉这些提示行，避免在气泡里显示英文说明
+const IMAGE_HINT_LINE = /^\[Image(?:: original \d+x\d+, displayed at \d+x\d+[^\]]*| converted from [^\]]*)\]$/;
+
+function stripImageHints(text: string): string {
+  return text
+    .split("\n")
+    .filter((line) => !IMAGE_HINT_LINE.test(line.trim()))
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
 function firstLine(text: string): string {
   const line = text.split("\n").find((l) => l.trim());
   return (line ?? "完成").slice(0, 40);
@@ -127,8 +140,11 @@ export function entriesToMessages(entries: RawEntry[]): Message[] {
     const role = msg.role;
 
     if (role === "user") {
-      const text = blockText(msg).trim();
       const images = contentImages(msg.content);
+      const rawText = blockText(msg, false).trim();
+      const bodyText = images.length > 0 ? stripImageHints(rawText) : rawText;
+      const imgLabel = images.length > 0 ? `[图片×${images.length}]` : "";
+      const text = [bodyText, imgLabel].filter(Boolean).join("\n");
       if (text || images.length > 0) {
         out.push({
           kind: "user",
