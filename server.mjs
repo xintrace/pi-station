@@ -3,15 +3,17 @@ import { createServer } from "node:http";
 import { readFile, readdir, stat, writeFile, mkdir, rename, unlink, open, rm } from "node:fs/promises";
 import { existsSync, readFileSync, watch } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join, resolve, extname, dirname, basename, isAbsolute, sep } from "node:path";
+import { join, resolve, extname, dirname, basename, isAbsolute, sep, relative } from "node:path";
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { pathToFileURL } from "node:url";
+import { pathToFileURL, fileURLToPath } from "node:url";
 import { attachTerminal } from "./server/terminal.mjs";
 import { isWithin, normalizeCwd, realpathSafe, writeTextAtomic } from "./server/paths.mjs";
 import { runGit } from "./server/git.mjs";
 import { getVersions } from "./server/versions.mjs";
 import { listProjectFiles, rankProjectFiles } from "./server/project-files.mjs";
+import { createProviderService } from "./server/providers.mjs";
+import { createSseChannel, createDeltaCoalescer, diffSessionList } from "./server/sse-stream.mjs";
 import {
   json,
   jsonWithEtag,
@@ -23,14 +25,15 @@ import {
   requestOriginAllowed,
   sanitizeUploadName,
 } from "./server/http.mjs";
+import { slimEntry, userMessagePreview } from "./server/session-shapes.mjs";
+import { createSessionParser } from "./server/session-reader.mjs";
 import {
-  buildSessionBranches,
-  collectEditedFiles,
-  computeContextTokens,
-  computeUsageTotals,
-  slimEntry,
-  userMessagePreview,
-} from "./server/session-shapes.mjs";
+  buildSessionTranscript,
+  expandSessionReferencesText,
+  extractSessionRefIds,
+} from "./server/session-references.mjs";
+
+const SIDECHAT_READONLY_EXT = fileURLToPath(new URL("./server/sidechat-readonly-ext.mjs", import.meta.url));
 
 const PORT = Number(process.env.PI_STATION_PORT ?? 30142);
 const HOST = process.env.PI_STATION_HOST ?? "127.0.0.1";
@@ -95,25 +98,11 @@ const MIME = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css
 
 
 
-// 内存缓存：文件 mtime/size -> 解析结果（按字节容量裁剪，避免长驻进程无限增长）
-const cache = new Map();
-const CACHE_MAX_BYTES = 200 * 1024 * 1024;
-let cacheBytes = 0;
-
-function pruneCache() {
-  while (cacheBytes > CACHE_MAX_BYTES && cache.size > 1) {
-    const oldestKey = cache.keys().next().value;
-    const entry = cache.get(oldestKey);
-    cacheBytes -= entry?.bytes ?? 0;
-    cache.delete(oldestKey);
-  }
-}
+// 内存缓存：文件 mtime/size -> 解析结果；流式追加走增量续扫，按字节容量裁剪
+const sessionParser = createSessionParser();
 
 function dropCache(key) {
-  const entry = cache.get(key);
-  if (!entry) return;
-  cacheBytes -= entry.bytes ?? 0;
-  cache.delete(key);
+  sessionParser.drop(key);
 }
 
 let modelWindowsCache = { mtimeMs: -1, storeMtimeMs: -1, map: new Map() };
@@ -173,96 +162,7 @@ async function modelContextWindow(modelKey) {
 
 
 async function parseSessionFile(file) {
-  const st = await stat(file);
-  const key = file;
-  const cached = cache.get(key);
-  if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) return cached.value;
-
-  const raw = await readFile(file, "utf8");
-  const lines = raw.split("\n").filter(Boolean);
-  let header = null;
-  let name = null;
-  let model = null;
-  let thinkingLevel = null;
-  const entries = new Map();
-  const allEntries = [];
-  let lastId = null;
-  let messageCount = 0;
-
-  for (const line of lines) {
-    let e;
-    try { e = JSON.parse(line); } catch { continue; }
-    if (e.type === "session") { header = e; continue; }
-    // 先登记 id/parentId，再做类型分支（session_info 也有 id，跳过后会断链）
-    if (e.id) {
-      entries.set(e.id, e);
-      allEntries.push(e);
-      lastId = e.id;
-    }
-    if (e.type === "session_info") { name = e.name ?? name; continue; }
-    if (e.type === "model_change") { model = `${e.provider}/${e.modelId}`; continue; }
-    if (e.type === "message" && e.message?.role === "user") messageCount++;
-  }
-
-  // 沿 parentId 从 leaf 回溯，得到当前分支；再正序恢复
-  const chain = [];
-  let cur = lastId;
-  const seen = new Set();
-  while (cur && entries.has(cur) && !seen.has(cur)) {
-    seen.add(cur);
-    const e = entries.get(cur);
-    chain.push(e);
-    cur = e.parentId;
-  }
-  chain.reverse();
-
-  // 当前分支最后一个 model_change / thinking_level_change 决定展示的模型与思考强度
-  for (const e of chain) {
-    if (e.type === "model_change" && e.provider && e.modelId) model = `${e.provider}/${e.modelId}`;
-    else if (e.type === "thinking_level_change" && typeof e.thinkingLevel === "string") thinkingLevel = e.thinkingLevel;
-  }
-
-  // 取第一条 user 消息作为标题；纯 bash 会话退回用第一条 bash 命令作为标题
-  let firstUser = null;
-  for (const e of chain) {
-    if (!firstUser && e.type === "message" && e.message?.role === "bashExecution" && e.message?.command) {
-      firstUser = "$ " + String(e.message.command).slice(0, 38);
-    }
-    if (e.type === "message" && e.message?.role === "user") {
-      const text = userMessagePreview(e.message);
-      if (text) { firstUser = text.slice(0, 60); break; }
-    }
-  }
-
-  // 当前分支的实际末端（跳过尾部可能存在的 label 条目）
-  const activeNonLabel = [...chain].reverse().find((e) => e.type !== "label");
-  const { branches, labels } = buildSessionBranches(allEntries, activeNonLabel?.id ?? null);
-
-  const value = {
-    id: header?.id ?? file,
-    file,
-    cwd: header?.cwd ?? null,
-    name: name ?? firstUser ?? "(未命名会话)",
-    title: name ?? firstUser ?? "(未命名会话)",
-    model,
-    thinkingLevel,
-    messageCount,
-    mtime: st.mtimeMs,
-    contextTokens: computeContextTokens(chain),
-    usageTotals: computeUsageTotals(chain),
-    entries: chain,
-    allEntries,
-    branches,
-    labels,
-    editedFiles: collectEditedFiles(chain, header?.cwd ?? null),
-  };
-  const entry = { mtimeMs: st.mtimeMs, size: st.size, bytes: raw.length, value };
-  const old = cache.get(key);
-  if (old) cacheBytes -= old.bytes ?? 0;
-  cache.set(key, entry);
-  cacheBytes += entry.bytes;
-  pruneCache();
-  return value;
+  return sessionParser.parseSessionFile(file);
 }
 
 // 归档状态存 pi-station 自己的 JSON 文件，不改 pi 的 session 文件
@@ -283,6 +183,11 @@ async function saveArchivedIds() {
 
 // 被 Pi Station 关闭的模型：存 pi-station 自己的 JSON，不改 pi 的 models.json（内置模型也无法在其中关闭）
 const DISABLED_MODELS_FILE = join(AGENT_DIR, "pi-station-disabled-models.json");
+// 供应商配置（models.json）与首次引导状态
+const providerService = createProviderService({
+  agentDir: AGENT_DIR,
+  piBin: process.env.PI_STATION_PI_BIN ?? "pi",
+});
 let disabledModelKeys = new Set();
 
 function modelKey(provider, id) {
@@ -493,14 +398,34 @@ async function listSessions() {
 
 // SSE 订阅：文件变化时推送 session_list 更新
 const sseClients = new Set();
+const sessionListChannel = createSseChannel({ clients: sseClients });
+// 每个 SSE 连接各自维护已发送的会话摘要指纹，只给该连接推送它未收到的 upsert/removed
+const clientListFingerprints = new WeakMap();
+let lastSessionListSnapshot = null;
 let listTimer = null;
+function pushSessionListToClients(list) {
+  lastSessionListSnapshot = list;
+  for (const res of [...sseClients]) {
+    let prevMap = clientListFingerprints.get(res);
+    if (!prevMap) {
+      prevMap = new Map();
+      clientListFingerprints.set(res, prevMap);
+      sessionListChannel.send(res, `event: sessions\ndata: ${JSON.stringify(list)}\n\n`);
+      for (const item of list) prevMap.set(item.id, JSON.stringify(item));
+      continue;
+    }
+    const delta = diffSessionList(prevMap, list);
+    if (delta.upsert.length > 0 || delta.removed.length > 0) {
+      sessionListChannel.send(res, `event: sessions_delta\ndata: ${JSON.stringify(delta)}\n\n`);
+    }
+  }
+}
 function broadcastSessionList() {
   if (listTimer) return;
   listTimer = setTimeout(async () => {
     listTimer = null;
     const list = await listSessions();
-    const payload = `event: sessions\ndata: ${JSON.stringify(list)}\n\n`;
-    for (const res of sseClients) res.write(payload);
+    pushSessionListToClients(list);
   }, 400);
 }
 try {
@@ -648,6 +573,37 @@ const server = createServer(async (req, res) => {
   }
 
   // 写入/清除 Pi 原生标签（label entry 追加到 session 文件末尾，按 targetId 全局生效，CLI /tree 同样可见）
+  // 展开正文中的 `#` 会话引用 [title](#session:id)：注入只读对话摘要（跳过代码块，限制总长度）
+  if (path === "/api/sessions/expand-references" && req.method === "POST") {
+    try {
+      const body = await readJsonBody(req);
+      const text = String(body.text ?? "");
+      if (text.length > 300000) return json(res, 413, { error: "text too large" });
+      const ids = extractSessionRefIds(text, 8);
+      if (ids.length === 0) return json(res, 200, { prompt: text });
+      const all = await listSessions();
+      const byId = new Map(all.map((s) => [s.id, s]));
+      const resolved = new Map();
+      let totalBudget = 60000;
+      for (const id of ids) {
+        const summary = byId.get(id);
+        if (!summary || totalBudget <= 400) continue;
+        try {
+          const cap = Math.min(30000, totalBudget);
+          const info = buildSessionTranscript(await parseSessionFile(summary.file), cap);
+          totalBudget -= Math.min(totalBudget, cap);
+          resolved.set(id, { title: summary.title || summary.name || id, ...info });
+        } catch {
+          // 读取失败的会话保留原始引用文本
+        }
+      }
+      const prompt = expandSessionReferencesText(text, (id) => resolved.get(id) ?? null);
+      return json(res, 200, { prompt });
+    } catch (e) {
+      return json(res, 500, { error: String(e?.message ?? e) });
+    }
+  }
+
   if (path === "/api/sessions/label" && req.method === "POST") {
     try {
       const body = await readJsonBody(req);
@@ -756,10 +712,17 @@ const server = createServer(async (req, res) => {
       "content-type": "text/event-stream; charset=utf-8",
       "cache-control": "no-store",
       connection: "keep-alive",
+      "x-accel-buffering": "no",
     });
-    res.write(": connected\n\n");
-    sseClients.add(res);
-    req.on("close", () => sseClients.delete(res));
+    sessionListChannel.register(res, req);
+    sessionListChannel.send(res, ": connected\n\n");
+    // 新连接先给一次完整快照（若已有缓存），后续推送该连接的增量
+    if (lastSessionListSnapshot) {
+      const prevMap = new Map();
+      for (const item of lastSessionListSnapshot) prevMap.set(item.id, JSON.stringify(item));
+      clientListFingerprints.set(res, prevMap);
+      sessionListChannel.send(res, `event: sessions\ndata: ${JSON.stringify(lastSessionListSnapshot)}\n\n`);
+    }
     return;
   }
 
@@ -816,11 +779,45 @@ server.listen(PORT, HOST, () => {
 // ===== RPC bridge =====
 // 一个 sessionFile 对应一个常驻 pi --mode rpc 进程；stdin 写命令，stdout JSONL 事件转 SSE。
 
-const rpcClients = new Set();          // SSE 订阅者
+const rpcChannel = createSseChannel({});
 const rpcHosts = new Map();            // sessionFile/cwd/new-key -> { child, pending, sessionFile, ... }
 // 每个 sessionFile 当前流式输出的快照：新窗口/切回会话时恢复实时文本，不必等下一段 delta
 const liveTurns = new Map();           // sessionFile -> { running, text, thinking, thinkingActive, startedAt }
 const PI_BIN = process.env.PI_STATION_PI_BIN ?? "pi";
+
+/** 运行 pi 子命令（如 pi install），收集输出；超时后强制结束 */
+function runPiCommand(args, cwd, timeoutMs = 180000) {
+  return new Promise((resolvePromise) => {
+    let child;
+    try {
+      child = spawn(PI_BIN, args, { cwd, env: process.env, stdio: ["ignore", "pipe", "pipe"] });
+    } catch (e) {
+      resolvePromise({ code: -1, stdout: "", stderr: String(e?.message ?? e) });
+      return;
+    }
+    let stdout = "";
+    let stderr = "";
+    let finished = false;
+    let timer = null;
+    const finish = (code, signal) => {
+      if (finished) return;
+      finished = true;
+      if (timer) clearTimeout(timer);
+      resolvePromise({ code: typeof code === "number" ? code : -1, signal: signal ?? null, stdout, stderr });
+    };
+    timer = setTimeout(() => {
+      try { child.kill("SIGKILL"); } catch {}
+      finish(-1, "timeout");
+    }, timeoutMs);
+    timer.unref?.();
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (d) => { stdout += d; });
+    child.stderr.on("data", (d) => { stderr += d; });
+    child.on("error", (e) => { stderr += String(e?.message ?? e); finish(-1, null); });
+    child.on("close", (code, signal) => finish(code, signal));
+  });
+}
 
 // 动态定位并加载 Pi 自带的 SessionManager（用于官方 createBranchedSession，保证 entry/label/compaction 处理一致）
 let sessionManagerClassPromise = null;
@@ -868,7 +865,7 @@ function resetLiveTurn(sessionFile, startedAt = Date.now()) {
 
 function emitRpc(event, payload) {
   const frame = `event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`;
-  for (const res of rpcClients) res.write(frame);
+  rpcChannel.broadcast(frame);
 }
 
 /** 回放所有存活 host 的扩展状态，避免刷新页面或重连后提示条消失 */
@@ -886,7 +883,7 @@ function replayUiState(res) {
         _key: host.key,
         _sessionFile: host.sessionFile,
       };
-      res.write(`event: ui_event\ndata: ${JSON.stringify(payload)}\n\n`);
+      rpcChannel.send(res, `event: ui_event\ndata: ${JSON.stringify(payload)}\n\n`);
     }
     for (const [widgetKey, w] of host.uiWidgets) {
       const payload = {
@@ -898,11 +895,11 @@ function replayUiState(res) {
         _key: host.key,
         _sessionFile: host.sessionFile,
       };
-      res.write(`event: ui_event\ndata: ${JSON.stringify(payload)}\n\n`);
+      rpcChannel.send(res, `event: ui_event\ndata: ${JSON.stringify(payload)}\n\n`);
     }
     // 重放尚未回答的扩展对话框请求（刷新页面或重连后不丢审批/输入弹窗）
     if (host.pendingUi) {
-      res.write(`event: ui_request\ndata: ${JSON.stringify(host.pendingUi)}\n\n`);
+      rpcChannel.send(res, `event: ui_request\ndata: ${JSON.stringify(host.pendingUi)}\n\n`);
     }
   }
 }
@@ -945,9 +942,16 @@ function startHost(cwd, sessionFile) {
   const args = ["--mode", "rpc"];
   if (isSessionFile) args.push("--session", sessionFile);
   else if (isSideKey) args.push("--no-session");
+  const env = { ...process.env };
+  if (isSideChat) {
+    args.push("-e", SIDECHAT_READONLY_EXT);
+    env.PI_STATION_SIDECHAT = "1";
+  } else {
+    delete env.PI_STATION_SIDECHAT;
+  }
   const child = spawn(PI_BIN, args, {
     cwd,
-    env: process.env,
+    env,
     stdio: ["pipe", "pipe", "pipe"],
   });
   const host = {
@@ -974,6 +978,7 @@ function startHost(cwd, sessionFile) {
   rpcHosts.set(key, host);
 
   let buf = "";
+  const deltaCoalescer = createDeltaCoalescer({ windowMs: 32, emit: (out) => emitRpc("rpc", out) });
   child.stdout.setEncoding("utf8");
   child.stdout.on("data", (chunk) => {
     buf += chunk;
@@ -1097,12 +1102,14 @@ function startHost(cwd, sessionFile) {
         if (rec.type === "agent_settled" && host.sessionFile) liveTurns.delete(host.sessionFile);
       }
       if (rec.type !== "response") {
-        emitRpc("rpc", { ...rec, _key: host.key, _sessionFile: host.sideChat ? null : host.sessionFile });
+        deltaCoalescer.push({ ...rec, _key: host.key, _sessionFile: host.sideChat ? null : host.sessionFile });
       }
     }
   });
   child.stderr.on("data", (d) => process.stderr.write(`[pi ${cwd}] ${d}`));
   child.on("exit", (code, signal) => {
+    deltaCoalescer.flush();
+    deltaCoalescer.dispose();
     for (const [k, v] of rpcHosts) if (v === host) rpcHosts.delete(k);
     // 侧边聊天是临时分支：等 pi 进程真正退出后再删会话文件（退出前进程还可能回写 pending 条目）
     if (host.sideChat && host.sessionFile) void rm(host.sessionFile, { force: true }).catch(() => {});
@@ -1116,6 +1123,8 @@ function startHost(cwd, sessionFile) {
     emitRpc("rpc", { type: "host_exit", key: host.key, _key: host.key, _sessionFile: host.sideChat ? null : host.sessionFile, code, signal, reason: host.closeReason ?? null });
   });
   child.on("error", (e) => {
+    deltaCoalescer.flush();
+    deltaCoalescer.dispose();
     for (const [k, v] of rpcHosts) if (v === host) rpcHosts.delete(k);
     if (host.sideChat && host.sessionFile) void rm(host.sessionFile, { force: true }).catch(() => {});
     if (host.pendingUiTimer) { clearTimeout(host.pendingUiTimer); host.pendingUiTimer = null; }
@@ -1662,6 +1671,145 @@ async function collectSkillDirs(dir, source, packageName, out, depth = 0) {
   }
 }
 
+const EXTENSION_FILE_RE = /\.(ts|js|mjs|cjs)$/;
+
+function escapeRegExp(s) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+// 展开扩展清单里的简单 glob（如 ./extensions/*.ts），不支持跨目录 ** 与否定模式
+async function expandExtensionPatterns(root, patterns) {
+  const out = [];
+  for (const raw of patterns) {
+    const pattern = typeof raw === "string" ? raw.trim() : "";
+    if (!pattern || pattern.startsWith("!")) continue;
+    const resolved = resolve(root, pattern);
+    const st = await stat(resolved).catch(() => null);
+    if (st?.isFile()) {
+      out.push(resolved);
+      continue;
+    }
+    if (!pattern.includes("*")) continue;
+    const dir = dirname(resolved);
+    const base = basename(resolved);
+    const re = new RegExp(`^${base.split("*").map(escapeRegExp).join(".*")}$`);
+    const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+    for (const e of entries) {
+      if (e.isFile() && re.test(e.name) && EXTENSION_FILE_RE.test(e.name)) out.push(join(dir, e.name));
+    }
+  }
+  return out;
+}
+
+// 按 Pi 的自动发现规则收集一个 extensions 目录下的扩展入口
+async function collectExtensionDir(dir, meta, out) {
+  const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+  for (const e of entries) {
+    if (e.name.startsWith(".")) continue;
+    const full = join(dir, e.name);
+    if (e.isFile() && EXTENSION_FILE_RE.test(e.name)) {
+      out.push({ ...meta, name: e.name, path: full });
+      continue;
+    }
+    if (!e.isDirectory()) continue;
+    let added = false;
+    const pkgRaw = await readFile(join(full, "package.json"), "utf8").catch(() => null);
+    if (pkgRaw) {
+      try {
+        const pkg = JSON.parse(pkgRaw);
+        const manifest = isPlainObject(pkg?.pi) ? pkg.pi : null;
+        if (manifest && Array.isArray(manifest.extensions)) {
+          const files = await expandExtensionPatterns(full, manifest.extensions);
+          for (const file of files) {
+            out.push({ ...meta, name: `${e.name}/${relative(full, file)}`, path: file });
+            added = true;
+          }
+        }
+      } catch {}
+    }
+    if (!added) {
+      for (const idx of ["index.ts", "index.js", "index.mjs", "index.cjs"]) {
+        const file = join(full, idx);
+        const st = await stat(file).catch(() => null);
+        if (st?.isFile()) {
+          out.push({ ...meta, name: e.name, path: file });
+          break;
+        }
+      }
+    }
+  }
+}
+
+async function collectPackageExtensions(pkg, scope, out) {
+  if (!pkg?.installPath || !pkg.exists) return;
+  const pkgName = pkg.pkgName || pkg.name || basename(pkg.installPath);
+  const pkgRaw = await readFile(join(pkg.installPath, "package.json"), "utf8").catch(() => null);
+  let manifest = null;
+  if (pkgRaw) {
+    try {
+      const parsed = JSON.parse(pkgRaw);
+      manifest = isPlainObject(parsed?.pi) ? parsed.pi : null;
+    } catch {}
+  }
+  if (manifest && Array.isArray(manifest.extensions)) {
+    const files = await expandExtensionPatterns(pkg.installPath, manifest.extensions);
+    for (const file of files) {
+      out.push({
+        name: `${pkgName}/${relative(pkg.installPath, file)}`,
+        path: file,
+        source: "package",
+        scope,
+        package: pkgName,
+      });
+    }
+    return;
+  }
+  await collectExtensionDir(
+    join(pkg.installPath, "extensions"),
+    { source: "package", scope, package: pkgName },
+    out,
+  );
+}
+
+// 已知扩展提供的工具，用于子代理面板提示或一键加入 tools 白名单
+function subagentExtensionTools(item) {
+  const pkg = String(item?.package ?? "").toLowerCase();
+  const name = String(item?.name ?? "").toLowerCase();
+  if (pkg === "billion-context" || name.includes("billion-context")) {
+    return ["compress", "decompress", "search_context", "acp_status"];
+  }
+  return [];
+}
+
+// 汇总可供子代理 subagentOnlyExtensions 使用的扩展入口：本地扩展 + 已安装包内扩展
+async function describeSubagentExtensions(cwd, userPlugins, projectPlugins) {
+  const out = [];
+  await collectExtensionDir(
+    join(AGENT_DIR, "extensions"),
+    { source: "local", scope: "user", package: null },
+    out,
+  );
+  if (cwd) {
+    await collectExtensionDir(
+      join(cwd, ".pi", "extensions"),
+      { source: "local", scope: "project", package: null },
+      out,
+    );
+  }
+  for (const pkg of userPlugins?.packages ?? []) await collectPackageExtensions(pkg, "user", out);
+  for (const pkg of projectPlugins?.packages ?? []) await collectPackageExtensions(pkg, "project", out);
+  const seen = new Set();
+  return out
+    .filter((item) => {
+      const key = resolve(item.path);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .map((item) => ({ ...item, tools: subagentExtensionTools(item) }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
 async function describeModels() {
   const file = join(AGENT_DIR, "models.json");
   const f = await readRawJsonFile(file);
@@ -1813,11 +1961,11 @@ async function handleRequest(req, res, url, path) {
       "content-type": "text/event-stream; charset=utf-8",
       "cache-control": "no-store",
       connection: "keep-alive",
+      "x-accel-buffering": "no",
     });
-    res.write(": connected\n\n");
-    rpcClients.add(res);
+    rpcChannel.register(res, req);
+    rpcChannel.send(res, ": connected\n\n");
     replayUiState(res);
-    req.on("close", () => rpcClients.delete(res));
     return;
   }
 
@@ -2041,6 +2189,69 @@ async function handleRequest(req, res, url, path) {
 
   if (path === "/api/models/disabled" && req.method === "GET") {
     return json(res, 200, { disabled: [...disabledModelKeys].sort() });
+  }
+
+  // ---- 供应商配置（内置 / 自定义 / 自动拉取模型）与首次引导 ----
+  if (path === "/api/providers" && req.method === "GET") {
+    try {
+      return json(res, 200, await providerService.listProviders());
+    } catch (e) {
+      return json(res, 500, { error: String(e?.message ?? e) });
+    }
+  }
+
+  if (path === "/api/providers/models" && req.method === "GET") {
+    const id = String(url.searchParams.get("id") ?? "").trim();
+    if (!id) return json(res, 400, { error: "缺少供应商 id" });
+    try {
+      return json(res, 200, await providerService.getProviderModels(id));
+    } catch (e) {
+      return json(res, 500, { error: String(e?.message ?? e) });
+    }
+  }
+
+  if (path === "/api/providers/fetch-models" && req.method === "POST") {
+    try {
+      const body = await readJsonBody(req);
+      return json(res, 200, await providerService.fetchModels(body));
+    } catch (e) {
+      return json(res, Number(e?.statusCode) >= 400 ? Number(e.statusCode) : 502, { error: String(e?.message ?? e) });
+    }
+  }
+
+  if (path === "/api/providers" && req.method === "PUT") {
+    try {
+      const body = await readJsonBody(req);
+      return json(res, 200, await providerService.saveProvider(body));
+    } catch (e) {
+      return json(res, Number(e?.statusCode) >= 400 ? Number(e.statusCode) : 500, { error: String(e?.message ?? e) });
+    }
+  }
+
+  if (path === "/api/providers" && req.method === "DELETE") {
+    try {
+      const id = String(url.searchParams.get("id") ?? "").trim();
+      return json(res, 200, await providerService.deleteProvider(id));
+    } catch (e) {
+      return json(res, Number(e?.statusCode) >= 400 ? Number(e.statusCode) : 500, { error: String(e?.message ?? e) });
+    }
+  }
+
+  if (path === "/api/onboarding" && req.method === "GET") {
+    try {
+      return json(res, 200, await providerService.getOnboarding());
+    } catch (e) {
+      return json(res, 500, { error: String(e?.message ?? e) });
+    }
+  }
+
+  if (path === "/api/onboarding" && req.method === "POST") {
+    try {
+      const body = await readJsonBody(req);
+      return json(res, 200, await providerService.saveOnboarding(body));
+    } catch (e) {
+      return json(res, Number(e?.statusCode) >= 400 ? Number(e.statusCode) : 500, { error: String(e?.message ?? e) });
+    }
   }
 
   // ---- pi 配置（settings.json）与 RPC host 重启 ----
@@ -2343,6 +2554,47 @@ async function handleRequest(req, res, url, path) {
   }
 
   // ---- 资源管理（模型 / 子代理 / MCP / 技能 / 插件） ----
+  // 调用 pi install 立即安装已声明的包（失败时保留 settings.json 声明，pi 下次启动会重试）
+  if (path === "/api/manage/package/install" && req.method === "POST") {
+    try {
+      const body = await readJsonBody(req, 64 * 1024);
+      const source = typeof body.source === "string" ? body.source.trim() : "";
+      if (!source) return json(res, 400, { error: "缺少包来源 source" });
+      if (source.startsWith("-")) return json(res, 400, { error: "包来源格式不正确" });
+      if (source.length > 512) return json(res, 400, { error: "包来源过长" });
+      const scope = body.scope === "project" ? "project" : "user";
+      let cwd = AGENT_DIR;
+      if (scope === "project") {
+        if (!body.cwd) return json(res, 400, { error: "缺少当前项目目录 cwd" });
+        try { cwd = await normalizeCwd(body.cwd); } catch { return json(res, 400, { error: "项目目录不存在" }); }
+        const dirStat = await stat(cwd).catch(() => null);
+        if (!dirStat?.isDirectory()) return json(res, 400, { error: "项目目录不存在" });
+      }
+      // 形如本地路径的来源先检查是否存在，避免 pi install 只抛出英文 Path does not exist 并留下无效配置
+      const looksLocal = /^(?:\.{1,2}[\\/]|\/|~[\\/]|[A-Za-z]:[\\/])/.test(source);
+      if (looksLocal) {
+        const baseDir = scope === "project" ? join(cwd, ".pi") : AGENT_DIR;
+        const expanded = expandHomePath(source);
+        const localPath = isAbsolute(expanded) ? expanded : resolve(baseDir, expanded);
+        const localStat = await stat(localPath).catch(() => null);
+        if (!localStat) {
+          return json(res, 400, {
+            error: `本地路径不存在：${source}。如果这是远程包，请输入 npm:包名（例如 npm:pi-mcp-adapter）或 git:仓库地址`,
+          });
+        }
+      }
+      const args = scope === "project" ? ["install", "--local", source] : ["install", source];
+      const result = await runPiCommand(args, cwd);
+      if (result.code !== 0) {
+        const detail = (result.stderr || result.stdout || "").trim().slice(-2000) || `退出码 ${result.code}`;
+        return json(res, 502, { error: `pi install 失败：${detail}`, code: result.code });
+      }
+      return json(res, 200, { ok: true, output: (result.stdout + result.stderr).trim().slice(-2000) });
+    } catch (e) {
+      return json(res, 500, { error: String(e?.message ?? e) });
+    }
+  }
+
   if (path === "/api/manage/overview" && req.method === "GET") {
     try {
       let cwd = null;
@@ -2358,6 +2610,7 @@ async function handleRequest(req, res, url, path) {
         describePackagesScope(userSettingsPath()),
         cwd ? describePackagesScope(projectSettingsPath(cwd)) : Promise.resolve(null),
       ]);
+      const subagentExtensions = await describeSubagentExtensions(cwd, userPlugins, projectPlugins);
       const packageRoots = await packageRootsFor(cwd);
       const agents = [];
       const skills = [];
@@ -2382,6 +2635,7 @@ async function handleRequest(req, res, url, path) {
         mcp: { user: userMcp, project: projectMcp },
         agents,
         skills,
+        subagentExtensions,
         plugins: { user: userPlugins, project: projectPlugins, extensions },
       });
     } catch (e) {

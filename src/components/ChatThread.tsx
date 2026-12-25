@@ -1,5 +1,6 @@
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Message, ToolPart } from "../types";
+import { useStreamTurn } from "../streamStore";
 import { copyToClipboard } from "../clipboard";
 import { Markdown } from "../markdown";
 import { setSessionLabel } from "../api";
@@ -28,8 +29,11 @@ import { FileTypeIcon } from "./FileTypeIcon";
 import { useLang, useT } from "../i18n";
 import { buildOutline, formatOutlineTime } from "../outline";
 import { loadRailLocked, saveRailLocked } from "../stationPrefs";
+import { replaceSessionRefsWithTokens, splitSessionRefs } from "../sessionRefs";
 
 const FILE_REF_RE = /<file name="([^"]*)">\n?([\s\S]*?)\n?<\/file>\s*/g;
+const INITIAL_WINDOW = 80;
+const WINDOW_CHUNK = 80;
 
 /** 拆分用户消息中由 @path 引用展开的 <file> 块，用于折叠展示文件内容 */
 function splitFileRefs(text: string): { refs: { name: string; content: string }[]; rest: string } {
@@ -72,7 +76,7 @@ function splitQuoteSegments(text: string): UserSegment[] {
   return segments;
 }
 
-function UserMessage({
+const UserMessage = memo(function UserMessage({
   text,
   images,
   entryId,
@@ -86,7 +90,8 @@ function UserMessage({
   onFork?: (entryId: string) => void;
 }) {
   const tr = useT();
-  const { refs, rest } = useMemo(() => splitFileRefs(text), [text]);
+  const { refs: sessionRefs, rest: afterSessionRefs } = useMemo(() => splitSessionRefs(text), [text]);
+  const { refs, rest } = useMemo(() => splitFileRefs(afterSessionRefs), [afterSessionRefs]);
   // 图片已渲染为缩略图，气泡里不再显示 [图片×n] 标记
   const restDisplay = rest.replace(/\[图片×\d+\]/g, "").trim();
   // 引用到输入框时写入的 ">" 前缀在气泡里渲染为引用块，而不是原样显示符号
@@ -94,6 +99,24 @@ function UserMessage({
   return (
     <div className={`user-row ${pending === "sending" ? "sending" : ""}`}>
       <div className="user-msg">
+        {sessionRefs.length > 0 && (
+          <div className="file-refs">
+            {sessionRefs.map((r, i) => (
+              <details key={`${r.id}-${i}`} className="file-ref session-ref">
+                <summary title={tr("点击展开/收起引用的会话历史")}>
+                  <span className="file-ref-caret"><ChevronRightIcon size={11} /></span>
+                  <ChatIcon size={12} className="file-ref-icon" />
+                  <span className="file-ref-name">#{r.title}</span>
+                  <span className="file-ref-meta">
+                    {tr("{n} 条消息", { n: r.count })}
+                    {r.omitted > 0 ? ` · ${tr("已省略 {n} 条", { n: r.omitted })}` : ""}
+                  </span>
+                </summary>
+                <pre>{r.body}</pre>
+              </details>
+            ))}
+          </div>
+        )}
         {refs.length > 0 && (
           <div className="file-refs">
             {refs.map((r, i) => (
@@ -146,7 +169,7 @@ function UserMessage({
       )}
     </div>
   );
-}
+});
 
 function toolBodyText(tool: ToolPart, tr: (s: string) => string): string {
   if (tool.body) return tr(tool.body);
@@ -269,7 +292,7 @@ function toolSummary(tool: ToolPart): string | null {
   return null;
 }
 
-function ToolRow({ tool }: { tool: ToolPart }) {
+const ToolRow = memo(function ToolRow({ tool }: { tool: ToolPart }) {
   const tr = useT();
   const [open, setOpen] = useState(Boolean(tool.open));
   // 工具身份变了（切会话/重新加载出不同命令）时跟随默认展开状态；同一工具的内容更新保持用户当前的展开状态
@@ -336,10 +359,10 @@ function ToolRow({ tool }: { tool: ToolPart }) {
       )}
     </div>
   );
-}
+});
 
 /** pi 的 assistant thinking 块：思考流式输出中默认展开，思考结束后自动收起，也允许手动切换 */
-function ThinkingBlock({ text, streaming = false }: { text: string; streaming?: boolean }) {
+const ThinkingBlock = memo(function ThinkingBlock({ text, streaming = false }: { text: string; streaming?: boolean }) {
   const tr = useT();
   const [open, setOpen] = useState(streaming);
   useEffect(() => {
@@ -361,7 +384,7 @@ function ThinkingBlock({ text, streaming = false }: { text: string; streaming?: 
       {open && <div className="thinking-body">{text}</div>}
     </div>
   );
-}
+});
 
 /** 压缩点 / 分支摘要等分隔事件 */
 function EntryDivider({ label, detail, tone }: { label: string; detail?: string; tone?: "info" | "warn" }) {
@@ -838,8 +861,219 @@ function RoundFooter({
   );
 }
 
+interface PendingUserItem {
+  id: string;
+  text: string;
+  status: "sending" | "sent";
+  createdAt: number;
+}
+
+interface MessageRowProps {
+  m: Message;
+  meta?: RoundMeta;
+  sessionRunning: boolean;
+  sessionFile: string | null;
+  labels?: Record<string, string>;
+  bookmarked: boolean;
+  onFork?: (entryId: string) => void;
+  onBranchAt?: (entryId: string) => void;
+  onLabelsChanged?: () => void;
+  onOpenFile?: (path: string) => void;
+  onQuote?: (text: string) => void;
+  onToggleBookmark: (entryId: string, name: string) => void;
+}
+
+const MessageRow = memo(function MessageRow({
+  m,
+  meta,
+  sessionRunning,
+  sessionFile,
+  labels,
+  bookmarked,
+  onFork,
+  onBranchAt,
+  onLabelsChanged,
+  onOpenFile,
+  onQuote,
+  onToggleBookmark,
+  msgIndex,
+}: MessageRowProps & { msgIndex?: number }) {
+  const tr = useT();
+  const [copied, setCopied] = useState(false);
+  const entryId = m.entryId;
+  const actionable = m.kind === "user" || m.kind === "assistant";
+  const copyText = actionable ? messageCopyText(m) : "";
+  let body: React.ReactNode;
+  if (m.kind === "user") {
+    body = <UserMessage text={m.text} images={m.images} entryId={m.entryId} pending={m.pending} onFork={onFork} />;
+  } else if (m.kind === "divider") {
+    body = <EntryDivider label={m.label} detail={m.detail} tone={m.tone} />;
+  } else {
+    body = (
+      <div className="assistant">
+        {m.parts.map((part, partIndex) => {
+          if (part.kind === "text") return <Markdown key={partIndex} text={part.text} />;
+          if (part.kind === "thinking") return <ThinkingBlock key={partIndex} text={part.text} streaming={part.streaming} />;
+          return <ToolRow key={part.id ?? partIndex} tool={part} />;
+        })}
+      </div>
+    );
+  }
+  const isEmptyAssistant = m.kind === "assistant" && m.parts.length === 0;
+  return (
+    <>
+      {!isEmptyAssistant && (
+        <div className="msg-wrap" data-entry-id={entryId} data-msg-idx={msgIndex}>
+          {body}
+          {actionable && (entryId || copyText) && (
+            <div className="msg-actions">
+              {copyText && (
+                <button
+                  type="button"
+                  className={`msg-action ${copied ? "copied" : ""}`}
+                  title={tr("复制消息")}
+                  aria-label={tr("复制消息")}
+                  onClick={() => {
+                    void copyToClipboard(copyText).then((ok) => {
+                      if (!ok) return;
+                      setCopied(true);
+                      window.setTimeout(() => setCopied(false), 1500);
+                    });
+                  }}
+                >
+                  {copied ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
+                </button>
+              )}
+              {copyText && onQuote && (
+                <button type="button" className="msg-action" title={tr("引用到输入框")} aria-label={tr("引用到输入框")} onClick={() => onQuote(copyText)}>
+                  <ChatIcon size={12} />
+                </button>
+              )}
+              {entryId && (
+                <button
+                  type="button"
+                  className={`msg-action msg-bookmark ${bookmarked ? "on" : ""}`}
+                  title={bookmarked ? tr("移除书签") : tr("添加书签")}
+                  aria-label={bookmarked ? tr("移除书签") : tr("添加书签")}
+                  aria-pressed={bookmarked}
+                  onClick={() => onToggleBookmark(entryId, messagePreview(m))}
+                >
+                  <BookmarkIcon size={12} filled={bookmarked} />
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+      {meta && meta.files.length > 0 && !sessionRunning && <EditedFilesSection files={meta.files} onOpenFile={onOpenFile} />}
+      {meta && (meta.files.length > 0 || meta.branchEntryId || meta.stats.hasUsage || meta.stats.toolCalls > 0 || meta.stats.errorMessage) && (
+        <RoundFooter meta={meta} sessionFile={sessionFile && !sessionFile.startsWith("local-draft:") ? sessionFile : null} labels={labels} onBranchAt={onBranchAt} onLabelsChanged={onLabelsChanged} />
+      )}
+    </>
+  );
+});
+
+interface LiveStreamTailProps {
+  streamKey: string | null;
+  pendingOutgoing: PendingUserItem[];
+  lastPersisted?: Message;
+  viewingHistory: boolean;
+  persistedToolIds: Set<string>;
+  sessionRunning: boolean;
+  sessionFile: string | null;
+  labels?: Record<string, string>;
+  onFork?: (entryId: string) => void;
+  onBranchAt?: (entryId: string) => void;
+  onLabelsChanged?: () => void;
+  onOpenFile?: (path: string) => void;
+  onQuote?: (text: string) => void;
+  onToggleBookmark: (entryId: string, name: string) => void;
+  onContentGrow: () => void;
+}
+
+/** 唯一订阅流式 store 的组件：token 与工具输出到达时只重渲染消息流末尾，不触碰 App 与历史消息 */
+const LiveStreamTail = memo(function LiveStreamTail({
+  streamKey,
+  pendingOutgoing,
+  lastPersisted,
+  viewingHistory,
+  persistedToolIds,
+  sessionRunning,
+  sessionFile,
+  labels,
+  onFork,
+  onBranchAt,
+  onLabelsChanged,
+  onOpenFile,
+  onQuote,
+  onToggleBookmark,
+  onContentGrow,
+}: LiveStreamTailProps) {
+  const live = useStreamTurn(viewingHistory ? null : streamKey);
+
+  useEffect(() => {
+    onContentGrow();
+  }, [live.text, live.thinking, live.tools, onContentGrow]);
+
+  const lastPersistedText = lastPersisted?.kind === "assistant" ? lastPersisted.parts.map((p) => (p.kind === "text" ? p.text : "")).join("") : "";
+  const lastPersistedThinking = lastPersisted?.kind === "assistant" ? lastPersisted.parts.map((p) => (p.kind === "thinking" ? p.text : "")).join("") : "";
+  const liveDuplicate = Boolean(live.text || live.thinking) && lastPersisted?.kind === "assistant" && lastPersistedText.trim() === live.text.trim() && lastPersistedThinking.trim() === live.thinking.trim();
+  const liveParts: Extract<Message, { kind: "assistant" }>["parts"] = [];
+  if (live.thinking) liveParts.push({ kind: "thinking", text: live.thinking, streaming: live.thinkingActive });
+  if (live.text) liveParts.push({ kind: "text", text: live.text });
+  const liveMessage: Message | null = !viewingHistory && liveParts.length > 0 && !liveDuplicate ? { kind: "assistant", key: "live-assistant", parts: liveParts } : null;
+
+  const visibleLiveTools = viewingHistory ? [] : live.tools.filter((t) => !t.id || !persistedToolIds.has(t.id));
+  const liveToolsMessage: Message | null = visibleLiveTools.length > 0 ? { kind: "assistant", key: "live-tools", parts: visibleLiveTools } : null;
+  const before = liveMessage ? pendingOutgoing.filter((o) => o.createdAt <= live.startedAt) : pendingOutgoing;
+  const after = liveMessage ? pendingOutgoing.filter((o) => o.createdAt > live.startedAt) : [];
+
+  const renderUser = (o: PendingUserItem) => (
+    <MessageRow
+      key={`out:${o.id}`}
+      m={{ kind: "user", key: `out:${o.id}`, text: o.text, pending: o.status }}
+      sessionRunning={sessionRunning}
+      sessionFile={sessionFile}
+      labels={labels}
+      bookmarked={false}
+      onFork={onFork}
+      onBranchAt={onBranchAt}
+      onLabelsChanged={onLabelsChanged}
+      onOpenFile={onOpenFile}
+      onQuote={onQuote}
+      onToggleBookmark={onToggleBookmark}
+    />
+  );
+
+  const sharedRowProps = {
+    sessionRunning,
+    sessionFile,
+    labels,
+    bookmarked: false,
+    onFork,
+    onBranchAt,
+    onLabelsChanged,
+    onOpenFile,
+    onQuote,
+    onToggleBookmark,
+  };
+
+  return (
+    <>
+      {before.map(renderUser)}
+      {liveMessage && <MessageRow key="live-assistant" m={liveMessage} {...sharedRowProps} />}
+      {liveToolsMessage && <MessageRow key="live-tools" m={liveToolsMessage} {...sharedRowProps} />}
+      {after.map(renderUser)}
+    </>
+  );
+});
+
 interface ChatThreadProps {
   messages: Message[];
+  liveStreamKey?: string | null;
+  pendingOutgoing?: PendingUserItem[];
+  lastPersisted?: Message;
+  persistedToolIds?: Set<string>;
   onFork?: (entryId: string) => void;
   /** 在某轮对话末尾点击「分支」：从该 entry 之后创建新分支会话 */
   onBranchAt?: (entryId: string) => void;
@@ -888,7 +1122,7 @@ function loadBookmarks(sessionId: string | null | undefined): Record<string, str
 
 function messageCopyText(m: Message): string {
   if (m.kind === "user") {
-    const rest = m.text
+    const rest = replaceSessionRefsWithTokens(m.text)
       .replace(/<file name="[^"]*">\n?[\s\S]*?\n?<\/file>\s*/g, "")
       .replace(/\[图片×\d+\]/g, "")
       .trim();
@@ -906,7 +1140,7 @@ function messageCopyText(m: Message): string {
 
 function messagePreview(m: Message): string {
   if (m.kind === "user") {
-    const rest = m.text
+    const rest = replaceSessionRefsWithTokens(m.text)
       .replace(/<file name="[^"]*">\n?[\s\S]*?\n?<\/file>\s*/g, "")
       .replace(/\[图片×\d+\]/g, "")
       .trim();
@@ -923,8 +1157,15 @@ function messagePreview(m: Message): string {
   return "书签";
 }
 
+const EMPTY_ID_SET = new Set<string>();
+const EMPTY_OUTGOING: PendingUserItem[] = [];
+
 export function ChatThread({
   messages,
+  liveStreamKey = null,
+  pendingOutgoing = EMPTY_OUTGOING,
+  lastPersisted,
+  persistedToolIds = EMPTY_ID_SET,
   onFork,
   onBranchAt,
   sessionFile = null,
@@ -951,7 +1192,6 @@ export function ChatThread({
   const [branchMenuOpen, setBranchMenuOpen] = useState(false);
   const branchPickerRef = useRef<HTMLDivElement>(null);
   const [scrollTarget, setScrollTarget] = useState<string | null>(null);
-  const [copiedKey, setCopiedKey] = useState<string | null>(null);
   /** 划选引用浮层：选中文本与其在 chat-wrap 内的定位 */
   const [selectionPopup, setSelectionPopup] = useState<{ text: string; top: number; left: number } | null>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -1226,7 +1466,60 @@ export function ChatThread({
     return () => cancelAnimationFrame(raf);
   }, [pinSignal]);
 
-  // 书签/搜索跳转：滚动到对应消息并短暂高亮；消息尚未加载时保留目标等下一次渲染再试
+  // 长会话窗口化：默认只渲染末尾 INITIAL_WINDOW 条；展开更早消息时按首条可见消息恢复滚动锚点，避免跳动
+  const windowKey = `${sessionId ?? ""}:${viewLeaf ?? ""}`;
+  const [winState, setWinState] = useState<{ key: string; start: number; auto: boolean }>(() => ({
+    key: windowKey,
+    start: Math.max(0, messages.length - INITIAL_WINDOW),
+    auto: true,
+  }));
+  const windowStart = Math.min(
+    Math.max(0, winState.key === windowKey ? winState.start : Math.max(0, messages.length - INITIAL_WINDOW)),
+    messages.length,
+  );
+  const windowAnchorRef = useRef<{ idx: number; top: number } | null>(null);
+
+  useEffect(() => {
+    setWinState((prev) => {
+      const desired = Math.max(0, messages.length - INITIAL_WINDOW);
+      if (prev.key !== windowKey) return { key: windowKey, start: desired, auto: true };
+      // 仍处于贴底自动跟随状态时，窗口始终对齐最新消息尾部（异步加载历史时不闪全量）
+      if (prev.auto && pinnedRef.current) {
+        return prev.start === desired ? prev : { ...prev, start: desired };
+      }
+      const clamped = Math.min(prev.start, messages.length);
+      return clamped === prev.start ? prev : { ...prev, start: clamped };
+    });
+  }, [windowKey, messages]);
+
+  useLayoutEffect(() => {
+    const anchor = windowAnchorRef.current;
+    if (!anchor) return;
+    windowAnchorRef.current = null;
+    const root = scrollRef.current;
+    if (!root) return;
+    const node = root.querySelector<HTMLElement>(`[data-msg-idx="${anchor.idx}"]`);
+    if (!node) return;
+    const delta = node.getBoundingClientRect().top - anchor.top;
+    if (delta !== 0) root.scrollTop += delta;
+  }, [windowStart]);
+
+  function loadEarlierMessages() {
+    const root = scrollRef.current;
+    const first = root?.querySelector<HTMLElement>("[data-msg-idx]");
+    pinnedRef.current = false;
+    setAtBottom(false);
+    if (first && Number(first.getAttribute("data-msg-idx")) === windowStart) {
+      windowAnchorRef.current = { idx: windowStart, top: first.getBoundingClientRect().top };
+    }
+    setWinState({
+      key: windowKey,
+      start: Math.max(0, windowStart - WINDOW_CHUNK),
+      auto: false,
+    });
+  }
+
+  // 书签/搜索跳转：滚动到对应消息并短暂高亮；若目标在折叠窗口之外，先扩窗把它渲染出来
   useEffect(() => {
     if (!scrollTarget) return;
     const root = scrollRef.current;
@@ -1236,7 +1529,15 @@ export function ChatThread({
       if (n.getAttribute("data-entry-id") === scrollTarget) target = n;
     }
     if (!target) {
-      if (messages.length > 0) setScrollTarget(null);
+      if (messages.length > 0) {
+        const idx = messages.findIndex((m) => m.entryId === scrollTarget);
+        if (idx >= 0 && idx < windowStart) {
+          pinnedRef.current = false;
+          setWinState({ key: windowKey, start: Math.max(0, idx - 4), auto: false });
+          return;
+        }
+        setScrollTarget(null);
+      }
       return;
     }
     const node = target as HTMLElement;
@@ -1246,7 +1547,7 @@ export function ChatThread({
     node.classList.add("flash");
     window.setTimeout(() => node.classList.remove("flash"), 1800);
     setScrollTarget(null);
-  }, [scrollTarget, messages]);
+  }, [scrollTarget, messages, windowStart, windowKey]);
 
   function jumpToBottom() {
     const el = scrollRef.current;
@@ -1309,14 +1610,19 @@ export function ChatThread({
   // 会话运行中不展示更改的文件，等会话结束（空闲）后再显示
   const sessionRunning = streaming || runStatus !== null;
 
-  function toggleBookmark(entryId: string, name: string) {
+  const toggleBookmark = useCallback((entryId: string, name: string) => {
     setLocalBookmarks((prev) => {
       const next = { ...prev };
       if (next[entryId]) delete next[entryId];
       else next[entryId] = name;
       return next;
     });
-  }
+  }, []);
+
+  const handleContentGrow = useCallback(() => {
+    const el = scrollRef.current;
+    if (el && pinnedRef.current) el.scrollTop = el.scrollHeight;
+  }, []);
 
   const presentEntryIds = useMemo(() => {
     const ids = new Set<string>();
@@ -1431,110 +1737,52 @@ export function ChatThread({
         }}
       >
         <div className="stream">
-          {messages.map((m, index) => {
-            const entryId = m.entryId;
-            const actionable = m.kind === "user" || m.kind === "assistant";
-            const bookmarked = actionable && entryId ? Boolean(localBookmarks[entryId]) : false;
-            const copyText = actionable ? messageCopyText(m) : "";
-            const key = m.key ?? `${m.kind}-${index}`;
-            let body: React.ReactNode;
-            if (m.kind === "user") {
-              body = (
-                <UserMessage
-                  text={m.text}
-                  images={m.images}
-                  entryId={m.entryId}
-                  pending={m.pending}
-                  onFork={onFork}
-                />
-              );
-            } else if (m.kind === "divider") {
-              body = <EntryDivider label={m.label} detail={m.detail} tone={m.tone} />;
-            } else {
-              body = (
-                <div className="assistant">
-                  {m.parts.map((part, partIndex) => {
-                    if (part.kind === "text") {
-                      return <Markdown key={partIndex} text={part.text} />;
-                    }
-                    if (part.kind === "thinking") {
-                      return <ThinkingBlock key={partIndex} text={part.text} streaming={part.streaming} />;
-                    }
-                    return <ToolRow key={part.id ?? partIndex} tool={part} />;
-                  })}
-                </div>
-              );
-            }
-            const meta = roundMeta.get(index);
-            const isEmptyAssistant = m.kind === "assistant" && m.parts.length === 0;
+          {windowStart > 0 && (
+            <div className="load-earlier-wrap">
+              <button type="button" className="load-earlier-btn" onClick={loadEarlierMessages}>
+                {tr("加载更早的消息（还有 {n} 条）", { n: windowStart })}
+              </button>
+            </div>
+          )}
+          {messages.slice(windowStart).map((m, offset) => {
+            const index = windowStart + offset;
             return (
-              <Fragment key={key}>
-              {!isEmptyAssistant && (
-              <div className="msg-wrap" data-entry-id={entryId}>
-                {body}
-                {actionable && (entryId || copyText) && (
-                  <div className="msg-actions">
-                    {copyText && (
-                      <button
-                        type="button"
-                        className={`msg-action ${copiedKey === key ? "copied" : ""}`}
-                        title={tr("复制消息")}
-                        aria-label={tr("复制消息")}
-                        onClick={() => {
-                          void copyToClipboard(copyText).then((ok) => {
-                            if (!ok) return;
-                            setCopiedKey(key);
-                            window.setTimeout(() => setCopiedKey((v) => (v === key ? null : v)), 1500);
-                          });
-                        }}
-                      >
-                        {copiedKey === key ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
-                      </button>
-                    )}
-                    {copyText && onQuote && (
-                      <button
-                        type="button"
-                        className="msg-action"
-                        title={tr("引用到输入框")}
-                        aria-label={tr("引用到输入框")}
-                        onClick={() => onQuote(copyText)}
-                      >
-                        <ChatIcon size={12} />
-                      </button>
-                    )}
-                    {actionable && entryId && (
-                      <button
-                        type="button"
-                        className={`msg-action msg-bookmark ${bookmarked ? "on" : ""}`}
-                        title={bookmarked ? tr("移除书签") : tr("添加书签")}
-                        aria-label={bookmarked ? tr("移除书签") : tr("添加书签")}
-                        aria-pressed={bookmarked}
-                        onClick={() => toggleBookmark(entryId, messagePreview(m))}
-                      >
-                        <BookmarkIcon size={12} filled={bookmarked} />
-                      </button>
-                    )}
-                  </div>
-                )}
-              </div>
-              )}
-              {index === messages.length - 1 && runStatus && <RunStatusLine kind={runStatus} />}
-              {meta && meta.files.length > 0 && !sessionRunning && (
-                <EditedFilesSection files={meta.files} onOpenFile={onOpenFile} />
-              )}
-              {meta && (meta.files.length > 0 || meta.branchEntryId || meta.stats.hasUsage || meta.stats.toolCalls > 0 || meta.stats.errorMessage) && (
-                <RoundFooter
-                  meta={meta}
-                  sessionFile={sessionFile && !sessionFile.startsWith("local-draft:") ? sessionFile : null}
-                  labels={labels}
-                  onBranchAt={onBranchAt}
-                  onLabelsChanged={onLabelsChanged}
-                />
-              )}
-              </Fragment>
+            <MessageRow
+              key={m.key ?? `${m.kind}-${index}`}
+              msgIndex={index}
+              m={m}
+              meta={roundMeta.get(index)}
+              sessionRunning={sessionRunning}
+              sessionFile={sessionFile}
+              labels={labels}
+              bookmarked={(m.kind === "user" || m.kind === "assistant") && m.entryId ? Boolean(localBookmarks[m.entryId]) : false}
+              onFork={onFork}
+              onBranchAt={onBranchAt}
+              onLabelsChanged={onLabelsChanged}
+              onOpenFile={onOpenFile}
+              onQuote={onQuote}
+              onToggleBookmark={toggleBookmark}
+            />
             );
           })}
-          {messages.length === 0 && runStatus && <RunStatusLine kind={runStatus} />}
+          <LiveStreamTail
+            streamKey={liveStreamKey}
+            pendingOutgoing={pendingOutgoing}
+            lastPersisted={lastPersisted}
+            viewingHistory={viewingHistory}
+            persistedToolIds={persistedToolIds}
+            sessionRunning={sessionRunning}
+            sessionFile={sessionFile}
+            labels={labels}
+            onFork={onFork}
+            onBranchAt={onBranchAt}
+            onLabelsChanged={onLabelsChanged}
+            onOpenFile={onOpenFile}
+            onQuote={onQuote}
+            onToggleBookmark={toggleBookmark}
+            onContentGrow={handleContentGrow}
+          />
+          {runStatus && <RunStatusLine kind={runStatus} />}
         </div>
       </div>
         {hasRail && (

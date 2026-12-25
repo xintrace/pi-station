@@ -282,6 +282,12 @@ export function SideChat({ cwd, sessionFile = null, active, onTitle }: SideChatP
           <ChatIcon size={12} />
           {tr("基于当前会话的临时分支")}
         </span>
+        <span
+          className="side-chat-readonly-badge"
+          title={tr("侧边聊天为只读模式：可读文件与执行只读命令，修改文件或写操作会被拦截")}
+        >
+          {tr("只读")}
+        </span>
       </div>
 
       <div className="side-chat-list" ref={listRef}>
@@ -344,7 +350,7 @@ export function SideChat({ cwd, sessionFile = null, active, onTitle }: SideChatP
           className="side-chat-input"
           rows={1}
           value={input}
-          placeholder={cwd ? tr("向侧边聊天提问…") : tr("未选择会话")}
+          placeholder={cwd ? tr("向侧边聊天提问（只读模式）…") : tr("未选择会话")}
           disabled={!cwd}
           onChange={(e) => {
             setInput(e.target.value);

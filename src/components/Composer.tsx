@@ -12,6 +12,7 @@ import {
 } from "./Icons";
 import { FileTypeIcon } from "./FileTypeIcon";
 import { useT } from "../i18n";
+import { sessionRefToken } from "../sessionRefs";
 
 export interface AttachedImage {
   id: string;
@@ -80,6 +81,25 @@ function findAtMention(text: string, caret: number): Mention | null {
   return { start, end, query: head.slice(1) };
 }
 
+/** 与 findAtMention 类似，识别 `#query`（排除 Markdown `##` 标题） */
+function findHashMention(text: string, caret: number): Mention | null {
+  let start = caret;
+  while (start > 0 && !/\s/.test(text[start - 1]!)) start -= 1;
+  const head = text.slice(start, caret);
+  if (!head.startsWith("#") || head.startsWith("##") || head.indexOf("#", 1) >= 0) return null;
+  let end = caret;
+  while (end < text.length && !/\s/.test(text[end]!)) end += 1;
+  if (text.slice(caret, end).includes("#")) return null;
+  return { start, end, query: head.slice(1) };
+}
+
+export interface SessionRefCandidate {
+  id: string;
+  title?: string;
+  name?: string;
+  mtime?: number;
+}
+
 interface ComposerProps {
   /** 受控输入（App 需要把排队文本回填到输入框） */
   value: string;
@@ -119,6 +139,10 @@ interface ComposerProps {
   disabledPlaceholder?: string;
   /** 项目目录：提供时启用输入框 @ 引用项目文件补全 */
   cwd?: string | null;
+  /** 可引用的历史会话列表：提供时输入 # 弹出会话引用补全 */
+  sessionCandidates?: SessionRefCandidate[];
+  /** 当前会话 id（不作为可引用候选，避免自引用） */
+  excludeSessionId?: string | null;
   /** 输入历史（按时间正序），按上下方向键类似终端翻阅 */
   history?: string[];
   /** 历史所属会话标识：变化时重置翻阅状态 */
@@ -153,6 +177,8 @@ export function Composer({
   isNew = false,
   disabledPlaceholder,
   cwd = null,
+  sessionCandidates,
+  excludeSessionId = null,
   history = [],
   historyKey = "",
 }: ComposerProps) {
@@ -172,6 +198,9 @@ export function Composer({
   const [fileSugs, setFileSugs] = useState<string[]>([]);
   const [fileIndex, setFileIndex] = useState(0);
   const [fileDismissed, setFileDismissed] = useState(false);
+  const [hashMention, setHashMention] = useState<Mention | null>(null);
+  const [hashIndex, setHashIndex] = useState(0);
+  const [hashDismissed, setHashDismissed] = useState(false);
   const pendingCaretRef = useRef<number | null>(null);
   const sourceKey = commandsSource ? `${commandsSource.cwd}\n${commandsSource.sessionFile}` : "";
 
@@ -275,6 +304,28 @@ export function Composer({
     return [...builtins, ...ext].slice(0, 10);
   }, [slashQuery, commands]);
   const menuOpen = suggestions.length > 0 && !cmdDismissed;
+  const hashQuery = hashMention?.query ?? null;
+  const hashSugs = useMemo(() => {
+    if (hashQuery === null || !sessionCandidates) return [];
+    const q = hashQuery.toLowerCase();
+    return sessionCandidates
+      .filter((s) => s.id && !s.id.startsWith("draft:") && s.id !== excludeSessionId)
+      .map((s) => ({ ...s, label: (s.title || s.name || s.id).replace(/\s+/g, " ").trim() || s.id }))
+      .filter((s) => !q || s.label.toLowerCase().includes(q))
+      .sort((a, b) => (b.mtime ?? 0) - (a.mtime ?? 0))
+      .slice(0, 15);
+  }, [hashQuery, sessionCandidates, excludeSessionId]);
+  const hashMenuOpen =
+    Boolean(sessionCandidates?.length) &&
+    hashMention !== null &&
+    !hashDismissed &&
+    hashSugs.length > 0 &&
+    slashQuery === null &&
+    !isBash;
+
+  useEffect(() => {
+    setHashIndex(0);
+  }, [hashQuery]);
 
   useEffect(() => {
     setCmdIndex(0);
@@ -299,7 +350,9 @@ export function Composer({
     // 翻阅历史时关闭补全弹层，避免上/下键被菜单拦截
     setCmdDismissed(true);
     setFileDismissed(true);
+    setHashDismissed(true);
     setMention(null);
+    setHashMention(null);
     onChange(nextValue);
     const len = nextValue.length;
     requestAnimationFrame(() => {
@@ -312,11 +365,25 @@ export function Composer({
   }
 
   function updateMention(nextValue: string, caret: number) {
-    if (!cwd || nextValue.startsWith("!") || /^\/[^\s]*$/.test(nextValue)) {
+    if (nextValue.startsWith("!") || /^\/[^\s]*$/.test(nextValue)) {
       setMention(null);
+      setHashMention(null);
       return;
     }
-    setMention(findAtMention(nextValue, caret));
+    setMention(cwd ? findAtMention(nextValue, caret) : null);
+    setHashMention(findHashMention(nextValue, caret));
+  }
+
+  function applyHashSuggestion(s: SessionRefCandidate) {
+    if (!hashMention) return;
+    const before = value.slice(0, hashMention.start);
+    const after = value.slice(hashMention.end);
+    const insert = `${sessionRefToken(s.title || s.name || "会话", s.id)} `;
+    pendingCaretRef.current = before.length + insert.length;
+    onChange(before + insert + after);
+    setHashMention(null);
+    setHashIndex(0);
+    setHashDismissed(false);
   }
 
   function applyFileSuggestion(path: string) {
@@ -355,8 +422,8 @@ export function Composer({
   if (disabled && disabledPlaceholder) placeholder = disabledPlaceholder;
   else if (running) placeholder = tr("正在运行，Enter 排队发送…");
   else if (value.startsWith("!")) placeholder = tr("输入要执行的 shell 命令（Enter 执行，Shift+Enter 换行，结果写入会话）");
-  else if (isNew) placeholder = tr("输入消息或任务；可粘贴图片、上传文件、@ 引用文件、/ 命令、! 执行 shell");
-  else placeholder = tr("继续追问；可粘贴图片、上传文件、@ 引用文件、/ 命令、! 执行 shell");
+  else if (isNew) placeholder = tr("输入消息或任务；可粘贴图片、上传文件、@ 引用文件、# 引用会话、/ 命令、! 执行 shell");
+  else placeholder = tr("继续追问；可粘贴图片、上传文件、@ 引用文件、# 引用会话、/ 命令、! 执行 shell");
 
   return (
     <div className="composer-wrap">
@@ -457,6 +524,25 @@ export function Composer({
             })}
           </div>
         )}
+        {hashMenuOpen && (
+          <div className="slash-pop file-pop" role="listbox" aria-label={tr("会话引用补全")}>
+            {hashSugs.map((s, i) => (
+              <button
+                type="button"
+                key={s.id}
+                className={`slash-item ${i === hashIndex ? "on" : ""}`}
+                role="option"
+                aria-selected={i === hashIndex}
+                onMouseEnter={() => setHashIndex(i)}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => applyHashSuggestion(s)}
+              >
+                <span className="slash-name"><ChatIcon size={12} />{s.label}</span>
+                <span className="slash-desc">#{s.id.slice(0, 8)}</span>
+              </button>
+            ))}
+          </div>
+        )}
         <div className="composer-input-col">
           {quotes.length > 0 && (
             <div className="quote-strip" aria-label={tr("待发送引用")}>
@@ -541,6 +627,7 @@ export function Composer({
               onChange(next);
               if (cmdDismissed) setCmdDismissed(false);
               if (fileDismissed) setFileDismissed(false);
+              if (hashDismissed) setHashDismissed(false);
               updateMention(next, e.target.selectionStart ?? next.length);
             }}
             onSelect={(e) => {
@@ -595,6 +682,30 @@ export function Composer({
                   e.preventDefault();
                   setFileDismissed(true);
                   setMention(null);
+                  return;
+                }
+              }
+              if (hashMenuOpen) {
+                if (e.key === "ArrowDown") {
+                  e.preventDefault();
+                  setHashIndex((i) => (i + 1) % hashSugs.length);
+                  return;
+                }
+                if (e.key === "ArrowUp") {
+                  e.preventDefault();
+                  setHashIndex((i) => (i - 1 + hashSugs.length) % hashSugs.length);
+                  return;
+                }
+                if (e.key === "Tab" || (e.key === "Enter" && !e.metaKey && !e.ctrlKey && !e.shiftKey)) {
+                  e.preventDefault();
+                  const pick = hashSugs[hashIndex] ?? hashSugs[0];
+                  if (pick) applyHashSuggestion(pick);
+                  return;
+                }
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  setHashDismissed(true);
+                  setHashMention(null);
                   return;
                 }
               }

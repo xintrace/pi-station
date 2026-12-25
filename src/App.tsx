@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   expandFileRefs,
+  expandSessionReferences,
   gitCheckout,
   deleteSessions,
   setSessionArchived,
@@ -16,6 +17,7 @@ import {
   rpcSetThinking,
   rpcState,
   rpcUiResponse,
+  fetchOnboarding,
   branchSessionAt,
   uploadFile,
   useRpcEvents,
@@ -36,38 +38,22 @@ import { VersionStatus } from "./components/VersionStatus";
 import { BranchPicker, DirPicker } from "./components/DirBranchPicker";
 import { CommandPalette, type PaletteAction } from "./components/CommandPalette";
 import { ErrorBoundary } from "./components/ErrorBoundary";
+import { ConfirmHost } from "./components/ConfirmHost";
 import { Sidebar } from "./components/Sidebar";
 import { ThinkingMenu } from "./components/ThinkingMenu";
 import { entriesToMessages, summarizeArgs, toolDetails } from "./messages";
 import { downloadBlob, downloadTextFile, safeExportName, sessionJson, sessionMarkdown } from "./export";
 import { useT } from "./i18n";
 import { DRAFT_PREFIX, cleanStatusText, desktopNotify, emptyStateText, ensureNotificationPermission, isDraftId, migrateAttachmentMap, partialResultText, splitLeadingQuotes } from "./appHelpers";
+import { replaceSessionRefsWithTokens } from "./sessionRefs";
+import { streamTurnStore } from "./streamStore";
 import { useStationPrefs } from "./hooks/useStationPrefs";
-import { SB_DEFAULT_WIDTH, loadQueueMode, saveQueueMode, type QueueMode } from "./stationPrefs";
+import { SB_DEFAULT_WIDTH, loadInputDrafts, loadQueueMode, readParkedDraft, saveInputDrafts, saveQueueMode, writeParkedDraft, type QueueMode } from "./stationPrefs";
 import type { Message, RawBlock, SessionDetail, SessionSummary, ToolPart } from "./types";
 
 // 设置弹窗（含 ManagePanels）按需加载，避免进入首屏主包
 const SettingsDialog = lazy(() => import("./components/SettingsDialog").then((m) => ({ default: m.SettingsDialog })));
-
-interface LiveTurn {
-  sessionFile: string;
-  text: string;
-  thinking: string;
-  /** 思考是否仍在流式输出：进行中自动展开思考块，结束后收起 */
-  thinkingActive: boolean;
-  running: boolean;
-  /** 本轮助手回复开始的时间，用于把期间的乐观用户消息排在它之后 */
-  startedAt: number;
-}
-
-const EMPTY_TURN: LiveTurn = {
-  sessionFile: "",
-  text: "",
-  thinking: "",
-  thinkingActive: false,
-  running: false,
-  startedAt: 0,
-};
+const Onboarding = lazy(() => import("./components/Onboarding").then((m) => ({ default: m.Onboarding })));
 
 interface Toast {
   id: number;
@@ -114,6 +100,8 @@ export function App() {
   const [activeId, setActiveId] = useState<string | null>(null);
   const [panelOpen, setPanelOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<"models" | null>(null);
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [fileOpenRequest, setFileOpenRequest] = useState<{
     path: string;
@@ -123,9 +111,9 @@ export function App() {
   const [archivedOverrides, setArchivedOverrides] = useState<Record<string, boolean>>({});
   // 已发起删除的会话 id：服务端 SSE 刷新前先在界面上隐藏
   const [deletedIds, setDeletedIds] = useState<Set<string>>(() => new Set());
-  const [live, setLive] = useState<LiveTurn>(EMPTY_TURN);
+
   /** 实时工具卡（tool_execution_start → update → end），用于展示运行中工具的输出/diff */
-  const [liveTools, setLiveTools] = useState<ToolPart[]>([]);
+
   /** 查看历史分支：保存选中的分支 leafId；null 表示跟随当前分支 */
   const [viewBranchLeaf, setViewBranchLeaf] = useState<string | null>(null);
   /** 全文搜索命中后的跳转目标：打开会话后滚动到对应条目 */
@@ -228,7 +216,7 @@ export function App() {
   const [uiInput, setUiInput] = useState("");
   const [queue, setQueue] = useState<QueueItem[]>([]);
   // 输入框草稿按会话 id 隔离存储，切换会话时各自保留未发送内容
-  const [inputBySession, setInputBySession] = useState<Record<string, string>>({});
+  const [inputBySession, setInputBySession] = useState<Record<string, string>>(() => loadInputDrafts());
   const activeIdRef = useRef<string | null>(activeId);
   activeIdRef.current = activeId;
   const input = inputBySession[activeId ?? ""] ?? "";
@@ -273,6 +261,24 @@ export function App() {
   } | null>(null);
   const [queueMode, setQueueMode] = useState<QueueMode>(loadQueueMode);
   const [drafts, setDrafts] = useState<SessionSummary[]>([]);
+  // 输入草稿写穿 localStorage（300ms 防抖 + pagehide 立即落盘），刷新/重开浏览器后恢复
+  const inputBySessionRef = useRef(inputBySession);
+  inputBySessionRef.current = inputBySession;
+  useEffect(() => {
+    const timer = setTimeout(() => saveInputDrafts(inputBySession), 300);
+    return () => clearTimeout(timer);
+  }, [inputBySession]);
+  useEffect(() => {
+    const flush = () => saveInputDrafts(inputBySessionRef.current);
+    window.addEventListener("pagehide", flush);
+    return () => window.removeEventListener("pagehide", flush);
+  }, []);
+  // 新建会话草稿按 cwd「停放」：输入内容持续写入 cwd 对应的停放草稿，清空时同步删除
+  useEffect(() => {
+    if (!activeId || !isDraftId(activeId)) return;
+    const targetDraft = drafts.find((d) => d.id === activeId);
+    if (targetDraft?.cwd) writeParkedDraft(targetDraft.cwd, input);
+  }, [input, activeId, drafts]);
   // 草稿落盘瞬间真实会话已知道但 SSE 会话列表还没更新，先拿它做过渡避免界面闪空
   const [optimisticSessions, setOptimisticSessions] = useState<SessionSummary[]>([]);
   // 草稿 id -> 落盘后的真实会话 id：供侧栏继承原位置，避免首次对话后跳到列表最前
@@ -325,6 +331,29 @@ export function App() {
   const current = activeDraft ?? sessions.find((s) => s.id === activeId) ?? optimisticSessions.find((s) => s.id === activeId) ?? null;
   activeRef.current = current;
   const { detail, loading: detailLoading } = useSessionDetail(activeDraft ? null : (current?.id ?? null), reloadTick);
+
+  // 首次打开服务：仅在未完成/未跳过引导且尚未配置任何供应商时展示向导；
+  // 同时等待引导模块加载完成，避免弹窗在用户操作中途突然出现遮挡页面
+  useEffect(() => {
+    let alive = true;
+    Promise.all([
+      fetchOnboarding().catch(() => null),
+      import("./components/Onboarding").catch(() => null),
+    ]).then(([state]) => {
+      if (!alive) return;
+      const needsOnboarding = Boolean(
+        state &&
+          !state.completed &&
+          !state.skipped &&
+          state.configuredProviders === 0 &&
+          state.credentialProviders === 0,
+      );
+      setOnboardingOpen(needsOnboarding);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   // 首次拿到会话列表后默认选中最近的一条，避免进来是空屏
   useEffect(() => {
@@ -599,25 +628,30 @@ export function App() {
     // 事件可能来自真实 sessionFile，也可能来自新建会话的 host key
     const curHostKey = hostKeyByDraftIdRef.current.get(cur.id);
     if (rec._key && rec._key !== cur.file && rec._sessionFile !== cur.file && (!curHostKey || rec._key !== curHostKey)) return;
+    if (rec.type === "sse_reconnect") {
+      // SSE 断线重连：用服务端 liveTurns 快照校准断连期间漏掉的 delta，并刷新持久化快照
+      restoreLive(cur);
+      scheduleReload(0);
+      return;
+    }
     if (rec.type === "host_exit" && String(rec.reason ?? "") === "restart") {
       // 用户主动重启 host（配置更新）：不是错误，按当前状态收束即可
       setStreaming(false);
       setPendingSend(false);
       setQueue([]);
-      setLive(EMPTY_TURN);
-      setLiveTools([]);
+      streamTurnStore.reset(cur.file);
       return;
     }
     if (rec.type === "host_exit" || rec.type === "host_error") {
       setRpcError(String(rec.message ?? tr("退出 {code}", { code: String(rec.code ?? "") })));
       setStreaming(false);
-      setLiveTools([]);
+      streamTurnStore.clearTools(cur.file);
       return;
     }
     if (rec.type === "session" || rec.type === "agent_start") {
       if (rec.type === "agent_start") {
         setStreaming(true);
-        setLiveTools([]);
+        streamTurnStore.clearTools(cur.file);
         scheduleReload();
       }
       return;
@@ -646,21 +680,23 @@ export function App() {
         body: "",
         ...toolDetails(block),
       };
-      setLiveTools((prev) => (prev.some((t) => t.id === id) ? prev : [...prev, part]));
-      setLive((prev) => (prev.thinkingActive ? { ...prev, thinkingActive: false } : prev));
+      streamTurnStore.upsertTool(cur.file, part);
+      if (streamTurnStore.getDraft(cur.file).thinkingActive) {
+        streamTurnStore.patch(cur.file, { thinkingActive: false });
+      }
       return;
     }
     if (rec.type === "tool_execution_update") {
       const id = String(rec.toolCallId ?? "");
       const text = partialResultText(rec.partialResult).slice(-200_000);
       if (id) {
-        setLiveTools((prev) => prev.map((t) => (t.id === id ? { ...t, body: text || t.body } : t)));
+        streamTurnStore.updateToolBody(cur.file, id, text);
       }
       return;
     }
     if (rec.type === "tool_execution_end") {
       const id = String(rec.toolCallId ?? "");
-      if (id) setLiveTools((prev) => prev.filter((t) => t.id !== id));
+      if (id) streamTurnStore.removeTools(cur.file, (t) => t.id !== id);
       scheduleReload(40);
       return;
     }
@@ -673,8 +709,7 @@ export function App() {
           .filter((b): b is { type?: string; text?: string } => Boolean(b) && typeof b === "object" && (b as { type?: string }).type === "text")
           .map((b) => b.text ?? "")
           .join("");
-        setLive({
-          sessionFile: cur.file,
+        streamTurnStore.patchImmediate(cur.file, {
           text: initialText,
           thinking: "",
           thinkingActive: false,
@@ -690,7 +725,9 @@ export function App() {
       if (msg?.role === "assistant" && msg.stopReason === "error") {
         notify(tr("模型调用出错：{error}", { error: String(msg.errorMessage ?? tr("未知错误")) }), "error");
       }
-      setLive((prev) => (prev.thinkingActive ? { ...prev, thinkingActive: false } : prev));
+      if (streamTurnStore.getDraft(cur.file).thinkingActive) {
+        streamTurnStore.patch(cur.file, { thinkingActive: false });
+      }
       scheduleReload(msg?.role === "user" ? 0 : 40);
       return;
     }
@@ -764,34 +801,32 @@ export function App() {
     if (rec.type === "message_update") {
       const ev = rec.assistantMessageEvent as { type?: string; delta?: string } | undefined;
       if (ev?.type === "text_delta" && ev.delta) {
-        setLive((prev) => ({
-          ...prev,
-          sessionFile: cur.file,
-          text: prev.text + ev.delta,
+        const s = streamTurnStore.getDraft(cur.file);
+        streamTurnStore.patch(cur.file, {
+          text: s.text + ev.delta,
           thinkingActive: false,
           running: true,
-          startedAt: prev.startedAt || Date.now(),
-        }));
+          startedAt: s.startedAt || Date.now(),
+        });
       } else if (ev?.type === "thinking_delta" && ev.delta) {
-        setLive((prev) => ({
-          ...prev,
-          sessionFile: cur.file,
-          thinking: prev.thinking + ev.delta,
+        const s = streamTurnStore.getDraft(cur.file);
+        streamTurnStore.patch(cur.file, {
+          thinking: s.thinking + ev.delta,
           thinkingActive: true,
           running: true,
-          startedAt: prev.startedAt || Date.now(),
-        }));
-      } else if (ev?.type === "thinking_end" || ev?.type === "text_start" || ev?.type === "toolcall_start") {
-        setLive((prev) => (prev.thinkingActive ? { ...prev, thinkingActive: false } : prev));
+          startedAt: s.startedAt || Date.now(),
+        });
+      } else if ((ev?.type === "thinking_end" || ev?.type === "text_start" || ev?.type === "toolcall_start") && streamTurnStore.getDraft(cur.file).thinkingActive) {
+        streamTurnStore.patch(cur.file, { thinkingActive: false });
       }
       return;
     }
     if (rec.type === "agent_settled") {
       setStreaming(false);
       setQueue([]);
-      setLiveTools([]);
+      streamTurnStore.clearTools(cur.file);
       setTimeout(() => {
-        setLive(EMPTY_TURN);
+        streamTurnStore.reset(cur.file);
         scheduleReload(0);
       }, 200);
     }
@@ -852,8 +887,7 @@ export function App() {
 
   // 切换/离开会话时清掉上一个会话的运行态
   function resetLiveState() {
-    setLive(EMPTY_TURN);
-    setLiveTools([]);
+    if (activeRef.current?.file) streamTurnStore.reset(activeRef.current.file);
     setStreaming(false);
     setPendingSend(false);
     setOutgoing([]);
@@ -884,14 +918,15 @@ export function App() {
         if (lv.thinkingLevel) setThinkingLevel(lv.thinkingLevel);
         // 恢复其它窗口/切回会话时正在进行的流式文本（来自服务端 liveTurns 快照）
         if (lv.live && (lv.live.text || lv.live.thinking)) {
-          setLive({
-            sessionFile: s.file,
+          streamTurnStore.reset(s.file, {
             text: lv.live.text ?? "",
             thinking: lv.live.thinking ?? "",
             thinkingActive: Boolean(lv.live.thinkingActive),
-            running: lv.running || lv.live.running,
+            running: Boolean(lv.running || lv.live.running),
             startedAt: lv.live.startedAt || Date.now(),
           });
+        } else {
+          streamTurnStore.reset(s.file, { running: Boolean(lv.running) });
         }
       })
       .catch(() => {});
@@ -1116,6 +1151,9 @@ export function App() {
     setDrafts((prev) => [summary, ...prev]);
     setActiveId(localId);
     resetLiveState();
+    // 恢复同目录上次未发送的新会话草稿
+    const parkedDraft = readParkedDraft(target);
+    if (parkedDraft) setInput(parkedDraft, localId);
     if (inheritedModel) setStateModel(inheritedModel);
     if (inheritedThinking) setThinkingLevel(inheritedThinking);
 
@@ -1502,7 +1540,7 @@ export function App() {
     pendingEditRef.current = edit;
     setPendingEdit(edit);
     // 原文开头可能是引用块：还原成输入框上方的引用卡片，而不是留在正文里
-    const { quotes: editQuotes, rest: editRest } = splitLeadingQuotes(srcText);
+    const { quotes: editQuotes, rest: editRest } = splitLeadingQuotes(replaceSessionRefsWithTokens(srcText));
     setInput(editRest, cur.id);
     setQuotesFor(cur.id, editQuotes.map((text, i) => ({ id: `q-edit-${Date.now()}-${i}`, text })));
     setFocusTick((v) => v + 1);
@@ -1796,7 +1834,8 @@ export function App() {
       })
       .join("\n");
     // @path 文件引用：命中时把文件内容附在消息前发给 agent；否则保留原文
-    const expandedPrompt = t ? (await expandFileRefs(cur.cwd, t)).prompt : t;
+    const filePrompt = t ? (await expandFileRefs(cur.cwd, t)).prompt : t;
+    const expandedPrompt = await expandSessionReferences(filePrompt);
     // 输入框上方的引用卡片转成 ">" 引用块，放在正文之前
     const quoteBlock = curQuotes
       .map((q) =>
@@ -1869,11 +1908,7 @@ export function App() {
       }
 
       promptedDraftIdsRef.current.add(cur.id);
-      setLive({
-        sessionFile: targetFile,
-        text: "",
-        thinking: "",
-        thinkingActive: false,
+      streamTurnStore.reset(cur.file, {
         running: true,
         startedAt: Date.now(),
       });
@@ -1933,7 +1968,7 @@ export function App() {
     } catch (e) {
       removeOutgoing(outgoingId);
       setRpcError(String(e));
-      setLive(EMPTY_TURN);
+      streamTurnStore.reset(cur.file);
       setStreaming(false);
       setPendingSend(false);
       setInput((prev) => (prev.trim() ? prev : t), cur.id);
@@ -2031,77 +2066,66 @@ export function App() {
     }
   }
 
-  // 持久化快照已包含该助手文本/思考时隐藏流式层，避免重复显示（刷新完成后无缝接管）
   const lastPersisted = persisted[persisted.length - 1];
-  const lastPersistedText = lastPersisted?.kind === "assistant" ? lastPersisted.parts.map((p) => (p.kind === "text" ? p.text : "")).join("") : "";
-  const lastPersistedThinking = lastPersisted?.kind === "assistant" ? lastPersisted.parts.map((p) => (p.kind === "thinking" ? p.text : "")).join("") : "";
-  const liveDuplicate = Boolean(live.text || live.thinking) && lastPersisted?.kind === "assistant" && lastPersistedText.trim() === live.text.trim() && lastPersistedThinking.trim() === live.thinking.trim();
-  const liveParts: Extract<Message, { kind: "assistant" }>["parts"] = [];
-  if (live.thinking) liveParts.push({ kind: "thinking", text: live.thinking, streaming: live.thinkingActive });
-  if (live.text) liveParts.push({ kind: "text", text: live.text });
-  const liveMessage: Message | null = !viewingHistory && liveParts.length > 0 && !liveDuplicate ? { kind: "assistant", key: "live-assistant", parts: liveParts } : null;
 
   // 实时工具卡去重：持久化快照里已经出现过的工具卡交给持久化渲染
-  const persistedToolIds = new Set<string>();
-  for (const m of persisted) {
-    if (m.kind !== "assistant") continue;
-    for (const p of m.parts) if (p.kind === "tool" && p.id) persistedToolIds.add(p.id);
-  }
-  const visibleLiveTools = viewingHistory ? [] : liveTools.filter((t) => !t.id || !persistedToolIds.has(t.id));
-  const liveToolsMessage: Message | null = visibleLiveTools.length > 0 ? { kind: "assistant", key: "live-tools", parts: visibleLiveTools } : null;
+  const persistedToolIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const m of persisted) {
+      if (m.kind !== "assistant") continue;
+      for (const p of m.parts) if (p.kind === "tool" && p.id) ids.add(p.id);
+    }
+    return ids;
+  }, [persisted]);
 
-  const liveBashMsg: Message | null =
-    !viewingHistory && bashRun
-      ? {
-          kind: "assistant",
-          parts: [
-            {
-              kind: "tool",
-              name: "bash",
-              arg: bashRun.command,
-              status: "run",
-              statusText: tr("运行中"),
-              open: true,
-              body: bashRun.output || tr("运行中…"),
-            },
-          ],
-        }
-      : null;
-  const draftBashMsgs: Message[] = (!viewingHistory && current ? (draftBash[current.id] ?? []) : []).map((b) => ({
-    kind: "assistant",
-    key: `db:${b.id}`,
-    parts: [
-      {
-        kind: "tool",
-        name: "bash",
-        arg: b.command,
-        status: b.exitCode === 0 ? "ok" : "err",
-        statusText: b.exitCode === 0 ? tr("✓ 完成") : `exit ${b.exitCode}`,
-        open: false,
-        body: b.output.trim() || tr("(无输出)"),
-      },
-    ],
-  }));
-  // 乐观用户消息：位于本轮助手流式输出之前的排在前，steer 排队等在本轮输出之后
-  const visibleOutgoing = viewingHistory ? [] : outgoing.filter((o) => o.sessionId === current?.id && !resolvedOutgoingIds.has(o.id));
-  const toUserMessages = (list: OutgoingMessage[]): Message[] =>
-    list.map((o) => ({
-      kind: "user",
-      key: `out:${o.id}`,
-      text: o.text,
-      pending: o.status,
-    }));
-  const pendingBeforeLive = liveMessage ? visibleOutgoing.filter((o) => o.createdAt <= live.startedAt) : visibleOutgoing;
-  const pendingAfterLive = liveMessage ? visibleOutgoing.filter((o) => o.createdAt > live.startedAt) : [];
-  const messages = [
-    ...persisted,
-    ...draftBashMsgs,
-    ...toUserMessages(pendingBeforeLive),
-    ...(liveMessage ? [liveMessage] : []),
-    ...(liveToolsMessage ? [liveToolsMessage] : []),
-    ...toUserMessages(pendingAfterLive),
-    ...(liveBashMsg ? [liveBashMsg] : []),
-  ];
+  const liveBashMsg: Message | null = useMemo(
+    () =>
+      !viewingHistory && bashRun
+        ? {
+            kind: "assistant",
+            parts: [
+              {
+                kind: "tool",
+                name: "bash",
+                arg: bashRun.command,
+                status: "run",
+                statusText: tr("运行中"),
+                open: true,
+                body: bashRun.output || tr("运行中…"),
+              },
+            ],
+          }
+        : null,
+    [viewingHistory, bashRun, tr],
+  );
+  const draftBashMsgs: Message[] = useMemo(
+    () =>
+      (!viewingHistory && current ? (draftBash[current.id] ?? []) : []).map((b) => ({
+        kind: "assistant" as const,
+        key: `db:${b.id}`,
+        parts: [
+          {
+            kind: "tool" as const,
+            name: "bash",
+            arg: b.command,
+            status: b.exitCode === 0 ? ("ok" as const) : ("err" as const),
+            statusText: b.exitCode === 0 ? tr("✓ 完成") : `exit ${b.exitCode}`,
+            open: false,
+            body: b.output.trim() || tr("(无输出)"),
+          },
+        ],
+      })),
+    [viewingHistory, current, draftBash, tr],
+  );
+  // 乐观用户消息交给 LiveStreamTail 结合流式快照的 startedAt 排布
+  const visibleOutgoing = useMemo(
+    () => (viewingHistory ? [] : outgoing.filter((o) => o.sessionId === current?.id && !resolvedOutgoingIds.has(o.id))),
+    [viewingHistory, outgoing, current?.id, resolvedOutgoingIds],
+  );
+  const messages = useMemo(
+    () => [...persisted, ...draftBashMsgs, ...(liveBashMsg ? [liveBashMsg] : [])],
+    [persisted, draftBashMsgs, liveBashMsg],
+  );
   // 仅在目标条目已存在于当前显示的分支时传给 ChatThread，避免分支切换前无效滚动
   const displayedEntries = viewedBranch ? viewedBranch.entries : (detail?.entries ?? []);
   const activeJumpTarget = jumpTarget?.entryId && current && jumpTarget.file === current.file && displayedEntries.some((e) => e.id === jumpTarget.entryId) ? { entryId: jumpTarget.entryId, tick: jumpTarget.tick } : null;
@@ -2209,10 +2233,14 @@ export function App() {
             {onDraft && <VersionStatus />}
           </div>
         )}
-        {current && (messages.length > 0 || streaming || bashRun || compacting) && (
+        {current && (messages.length > 0 || visibleOutgoing.length > 0 || streaming || bashRun || compacting) && (
           <ErrorBoundary compact resetKey={current.id}>
             <ChatThread
             messages={messages}
+            liveStreamKey={current.file}
+            pendingOutgoing={visibleOutgoing}
+            lastPersisted={lastPersisted}
+            persistedToolIds={persistedToolIds}
             onFork={!onDraft && !streaming && !bashRun ? (id) => startEditResend(id) : undefined}
             onBranchAt={!onDraft && !streaming && !bashRun ? (id) => void branchAtEntry(id) : undefined}
             sessionFile={current?.file ?? null}
@@ -2256,7 +2284,9 @@ export function App() {
         )}
         <Composer
           value={input}
-          history={messages.flatMap((m) => (m.kind === "user" && m.text.trim() ? [m.text] : []))}
+          history={messages.flatMap((m) => (m.kind === "user" && m.text.trim() ? [replaceSessionRefsWithTokens(m.text)] : []))}
+          sessionCandidates={sessions}
+          excludeSessionId={activeId && !isDraftId(activeId) ? activeId : null}
           historyKey={current?.id ?? ""}
           onChange={(v) => {
             setInput(v);
@@ -2419,11 +2449,31 @@ export function App() {
             sessionRunning={streaming || pendingSend || Boolean(bashRun)}
             sidebarOffset={sbOpen ? sbWidth : 0}
             codeWrap={codeWrap}
+            initialTab={settingsTab ?? undefined}
             onApplyStation={applyStationPrefs}
-            onClose={() => setSettingsOpen(false)}
+            onClose={() => {
+              setSettingsOpen(false);
+              setSettingsTab(null);
+            }}
           />
         </Suspense>
       )}
+
+      {onboardingOpen && !settingsOpen && (
+        <Suspense fallback={null}>
+          <Onboarding
+            onFinish={(openSettings) => {
+              setOnboardingOpen(false);
+              if (openSettings) {
+                setSettingsTab("models");
+                setSettingsOpen(true);
+              }
+            }}
+          />
+        </Suspense>
+      )}
+
+      <ConfirmHost />
 
       <CommandPalette
         open={paletteOpen}

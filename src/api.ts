@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { SessionDetail, SessionSummary } from "./types";
 import { translateServerError } from "./i18n";
+import { applySessionDelta, type SessionDelta } from "./sessionListDelta";
 
 async function fetchJson<T>(url: string): Promise<T> {
   const res = await fetch(url, { cache: "no-store" });
@@ -30,6 +31,14 @@ export function useSessions() {
         if (alive) setSessions(list);
       } catch {
         // 忽略畸形事件，下一次快照会覆盖
+      }
+    });
+    es.addEventListener("sessions_delta", (ev) => {
+      try {
+        const delta = JSON.parse((ev as MessageEvent).data) as SessionDelta<SessionSummary>;
+        if (alive) setSessions((prev) => applySessionDelta(prev, delta));
+      } catch {
+        // 忽略畸形增量，下一次快照或重连会校准
       }
     });
     es.onerror = () => {
@@ -89,6 +98,7 @@ type RpcEventListener = (rec: RpcRecord, event: string) => void;
 // 整个页面共享一个 /api/rpc/events 连接（App 与所有侧边聊天共用），避免多个 EventSource 占满连接数
 const rpcEventListeners = new Set<RpcEventListener>();
 let rpcEventSource: EventSource | null = null;
+let rpcEventSourceHadError = false;
 
 function ensureRpcEventSource() {
   if (rpcEventSource) return;
@@ -104,7 +114,19 @@ function ensureRpcEventSource() {
   es.addEventListener("rpc", dispatch("rpc"));
   es.addEventListener("ui_request", dispatch("ui_request"));
   es.addEventListener("ui_event", dispatch("ui_event"));
-  es.onerror = () => {};
+  es.onerror = () => {
+    rpcEventSourceHadError = true;
+  };
+  es.onopen = () => {
+    // EventSource 自动重连成功后通知订阅者：可借助服务端快照补齐断连期间漏掉的流式 delta
+    if (!rpcEventSourceHadError) return;
+    rpcEventSourceHadError = false;
+    for (const listener of [...rpcEventListeners]) {
+      try {
+        listener({ type: "sse_reconnect" }, "reconnect");
+      } catch {}
+    }
+  };
   rpcEventSource = es;
 }
 
@@ -117,6 +139,7 @@ export function subscribeRpcEvents(onRecord: RpcEventListener): () => void {
     if (rpcEventListeners.size === 0 && rpcEventSource) {
       rpcEventSource.close();
       rpcEventSource = null;
+      rpcEventSourceHadError = false;
     }
   };
 }
@@ -227,6 +250,22 @@ export interface ExpandedFileRef {
  * 展开消息里的 @path 文件引用：把命中的文本文件内容以 pi 的 <file name="..."> 块附在原文之后。
  * 不存在的路径、目录、二进制或过大文件保持 @path 原文，由 agent 自行读取。
  */
+export async function expandSessionReferences(text: string): Promise<string> {
+  if (!text.includes("(#session:")) return text;
+  try {
+    const res = await fetch("/api/sessions/expand-references", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ text }),
+    });
+    if (!res.ok) return text;
+    const data = (await res.json()) as { prompt?: string };
+    return typeof data.prompt === "string" && data.prompt.trim() ? data.prompt : text;
+  } catch {
+    return text;
+  }
+}
+
 export async function expandFileRefs(
   cwd: string,
   text: string,
@@ -826,6 +865,16 @@ export interface ManageExtensionInfo {
   mtime: number;
 }
 
+export interface ManageSubagentExtensionInfo {
+  name: string;
+  path: string;
+  source: "local" | "package";
+  scope: "user" | "project";
+  package: string | null;
+  /** 已知的扩展注册工具；未知时为空数组 */
+  tools: string[];
+}
+
 export interface ManageOverview {
   agentDir: string;
   cwd: string | null;
@@ -834,6 +883,7 @@ export interface ManageOverview {
   mcp: { user: ManageMcpScopeState; project: ManageMcpScopeState | null };
   agents: ManageAgentInfo[];
   skills: ManageSkillInfo[];
+  subagentExtensions: ManageSubagentExtensionInfo[];
   plugins: {
     user: ManagePackagesScopeState;
     project: ManagePackagesScopeState | null;
@@ -951,6 +1001,22 @@ export async function saveManageExtension(params: {
   return manageWrite("/api/manage/extension", "PUT", params);
 }
 
+/** 调用 pi install 立即安装已写入 settings.json 的包 */
+export async function installManagePackage(params: {
+  scope: ConfigScope;
+  cwd: string | null;
+  source: string;
+}): Promise<{ ok: true; output: string }> {
+  const r = await fetch("/api/manage/package/install", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(params),
+  });
+  const body = (await r.json().catch(() => ({}))) as { ok?: boolean; output?: string; error?: string };
+  if (!r.ok || !body.ok) throw new Error(translateServerError(body.error ?? "") || `install ${r.status}`);
+  return { ok: true, output: body.output ?? "" };
+}
+
 export async function restartRpcHost(cwd: string | null): Promise<{ restarted: number; skipped: number }> {
   const r = await fetch("/api/rpc/restart", {
     method: "POST",
@@ -960,4 +1026,155 @@ export async function restartRpcHost(cwd: string | null): Promise<{ restarted: n
   const body = (await r.json().catch(() => ({}))) as { restarted?: number; skipped?: number; error?: string };
   if (!r.ok) throw new Error(translateServerError(body.error ?? "") || `restart ${r.status}`);
   return { restarted: body.restarted ?? 0, skipped: body.skipped ?? 0 };
+}
+
+// ===== 供应商配置（内置 / 自定义 / 自动拉取模型）与首次引导 =====
+
+export interface ProviderModelBrief {
+  id: string;
+  name: string;
+}
+
+export interface ProviderSummary {
+  id: string;
+  name: string;
+  builtin: boolean;
+  api: string;
+  defaultApi: string;
+  baseUrl: string;
+  defaultBaseUrl: string;
+  baseUrlOverridden: boolean;
+  envKeys: string[];
+  envConfigured: boolean;
+  envFound: string[];
+  apiKeySource: "models" | "env" | "none";
+  hasApiKey: boolean;
+  configured: boolean;
+  customModelCount: number;
+  modelCount: number;
+  catalogModelCount: number;
+  hasCatalog: boolean;
+  models: ProviderModelBrief[];
+}
+
+export interface ProvidersResponse {
+  path: string;
+  exists: boolean;
+  mtime: number | null;
+  error: string | null;
+  catalogAvailable: boolean;
+  catalogFile: string | null;
+  popular: string[];
+  apiProtocols: string[];
+  providers: ProviderSummary[];
+}
+
+export interface ProviderModelDetail {
+  id: string;
+  name?: string;
+  api?: string;
+  reasoning?: boolean;
+  input?: string[];
+  cost?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number };
+  contextWindow?: number;
+  maxTokens?: number;
+}
+
+export interface ProviderModelsResponse extends Omit<ProviderSummary, "models"> {
+  models: ProviderModelDetail[];
+  storedModels: unknown[];
+  modelsFileExists: boolean;
+  error: string | null;
+}
+
+export interface FetchModelsResponse {
+  ok: true;
+  models: ProviderModelDetail[];
+  source: "remote" | "catalog";
+  endpoint?: string;
+  providerId: string | null;
+  api: string;
+  baseUrl: string;
+  warning?: string;
+}
+
+export interface SaveProviderResponse {
+  ok: true;
+  id: string;
+  builtin: boolean;
+  path: string;
+  mtime: number;
+}
+
+export interface OnboardingState {
+  completed: boolean;
+  skipped: boolean;
+  completedAt: string | null;
+  configuredProviders: number;
+  credentialProviders: number;
+  hasConfig: boolean;
+  modelsPath: string;
+}
+
+async function providerRequest<T>(url: string, init?: RequestInit): Promise<T> {
+  const r = await fetch(url, { cache: "no-store", ...init });
+  const body = (await r.json().catch(() => ({}))) as T & { error?: string };
+  if (!r.ok) throw new Error(translateServerError(body.error ?? "") || `providers ${r.status}`);
+  return body;
+}
+
+export async function fetchProviders(): Promise<ProvidersResponse> {
+  return providerRequest<ProvidersResponse>("/api/providers");
+}
+
+export async function fetchProviderModels(id: string): Promise<ProviderModelsResponse> {
+  const qs = new URLSearchParams({ id });
+  return providerRequest<ProviderModelsResponse>(`/api/providers/models?${qs}`);
+}
+
+export async function fetchProviderRemoteModels(params: {
+  id?: string;
+  baseUrl?: string;
+  api?: string;
+  apiKey?: string;
+}): Promise<FetchModelsResponse> {
+  return providerRequest<FetchModelsResponse>("/api/providers/fetch-models", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(params),
+  });
+}
+
+export async function saveProviderConfig(params: {
+  id: string;
+  name?: string;
+  baseUrl?: string;
+  api?: string;
+  apiKey?: string;
+  keepApiKey?: boolean;
+  models?: Array<{ id: string; name?: string }>;
+  autoFetch?: boolean;
+}): Promise<SaveProviderResponse> {
+  return providerRequest<SaveProviderResponse>("/api/providers", {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(params),
+  });
+}
+
+export async function deleteProviderConfig(id: string): Promise<{ ok: true; id: string; removed: boolean }> {
+  const qs = new URLSearchParams({ id });
+  return providerRequest(`/api/providers?${qs}`, { method: "DELETE" });
+}
+
+export async function fetchOnboarding(): Promise<OnboardingState> {
+  return providerRequest<OnboardingState>("/api/onboarding");
+}
+
+export async function saveOnboarding(patch: { completed?: boolean; skipped?: boolean }): Promise<OnboardingState & { ok: true }> {
+  return providerRequest<OnboardingState & { ok: true }>("/api/onboarding", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(patch),
+  });
 }

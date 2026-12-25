@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useRef } from "react";
+import { memo, useEffect, useMemo, useRef } from "react";
 import { Marked, Tokenizer } from "marked";
 import DOMPurify from "dompurify";
 import { copyToClipboard } from "./clipboard";
 import { useT } from "./i18n";
+import { splitMarkdownBlocks } from "./markdownBlocks";
 
 // highlight.js 体积较大，按需加载（首次遇到代码块时才下载）
 let hljsPromise: Promise<typeof import("highlight.js/lib/common")> | null = null;
@@ -53,11 +54,14 @@ export function renderMarkdown(text: string): string {
   return DOMPurify.sanitize(raw, { ADD_ATTR: ["target"] });
 }
 
-/** 渲染 Markdown：代码块自动加语言标签与复制按钮，并对已知语言做语法高亮 */
-export function Markdown({ text }: { text: string }) {
+/**
+ * 单个顶层块：memo 后已完成块在后续 token 到达时不再重新 parse / DOM 替换 / 高亮。
+ * span.md-seg 使用 display: contents，不产生额外布局盒子，因此布局与整段渲染一致。
+ */
+const MarkdownSegment = memo(function MarkdownSegment({ text }: { text: string }) {
   const tr = useT();
   const html = useMemo(() => renderMarkdown(text), [text]);
-  const ref = useRef<HTMLDivElement>(null);
+  const ref = useRef<HTMLSpanElement>(null);
   // 用 DOMParser 解析已经 DOMPurify 清洗的 HTML 并挂载节点，避免直接写 innerHTML
   useEffect(() => {
     const el = ref.current;
@@ -114,6 +118,14 @@ export function Markdown({ text }: { text: string }) {
     };
   }, [html, tr]);
 
+  return <span className="md-seg" ref={ref} />;
+});
+
+/** 渲染 Markdown：按顶层块切分并 memo，流式更新只重算最后一个块 */
+export const Markdown = memo(function Markdown({ text }: { text: string }) {
+  const tr = useT();
+  const blocks = useMemo(() => splitMarkdownBlocks(text), [text]);
+
   function onCopyClick(e: React.MouseEvent<HTMLDivElement>) {
     const btn = (e.target as HTMLElement).closest?.(".code-copy") as HTMLButtonElement | null;
     if (!btn) return;
@@ -131,5 +143,11 @@ export function Markdown({ text }: { text: string }) {
     });
   }
 
-  return <div className="md" ref={ref} onClick={onCopyClick} />;
-}
+  return (
+    <div className="md" onClick={onCopyClick}>
+      {blocks.map((block, i) => (
+        <MarkdownSegment key={i} text={block} />
+      ))}
+    </div>
+  );
+});

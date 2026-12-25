@@ -4,6 +4,8 @@ import {
   deleteManageSkill,
   fetchConfigSettings,
   fetchManageFile,
+  fetchProviders,
+  installManagePackage,
   saveConfigSettings,
   saveManageAgent,
   saveManageExtension,
@@ -21,11 +23,16 @@ import {
   type ManageOverview,
   type ManagePackageInfo,
   type ManageSkillInfo,
+  type ManageSubagentExtensionInfo,
+  type ProvidersResponse,
+  type ProviderSummary,
 } from "../api";
 import { PlusIcon, TrashIcon } from "./Icons";
+import { ProviderEditorModal } from "./ProviderEditor";
 import { Markdown } from "../markdown";
 import { SettingSelect } from "./SettingSelect";
 import { useT } from "../i18n";
+import { askConfirm } from "./ConfirmHost";
 
 export type ManageTabKey = "models" | "agents" | "mcp" | "skills" | "plugins";
 
@@ -67,6 +74,17 @@ description: Describe what this skill does and when to use it
 Instructions for the model.
 `;
 
+// 规范化包来源：裸 npm 包名（含 @scope/name 与 @version）自动补 npm:，github.com/... 自动补 git:
+function normalizePackageSource(input: string): string {
+  const s = input.trim();
+  if (!s) return s;
+  if (/^(npm:|git:|file:|https?:\/\/)/i.test(s)) return s;
+  if (s.startsWith("/") || s.startsWith("~") || s.startsWith("./") || s.startsWith("../")) return s;
+  if (/^(github\.com|gitlab\.com|bitbucket\.org)\//i.test(s)) return `git:${s}`;
+  if (/^(@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*(@[^\s]+)?$/i.test(s)) return `npm:${s}`;
+  return s;
+}
+
 function errMsg(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
@@ -77,8 +95,7 @@ function isRecord(v: unknown): v is Record<string, unknown> {
 
 function cloneJson(obj: Record<string, unknown>): Record<string, unknown> {
   try {
-    return JSON.parse(JSON.stringify(obj)) as Record<string, unknown>;
-  } catch {
+    return JSON.parse(JSON.stringify(obj)) as Record<string, unknown>;  } catch {
     return { ...obj };
   }
 }
@@ -103,6 +120,72 @@ function frontmatterName(content: string): string {
   let v = nm[1]!.trim();
   if (v.startsWith('"') && v.endsWith('"')) v = v.slice(1, -1);
   return v;
+}
+
+function splitCsv(value: string): string[] {
+  return value
+    .split(",")
+    .map((x) => x.trim().replace(/^["']|["']$/g, ""))
+    .filter(Boolean);
+}
+
+function hasFrontmatterKey(content: string, key: string): boolean {
+  const m = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(content);
+  if (!m) return false;
+  return new RegExp(`^${key}:`, "m").test(m[1] ?? "");
+}
+
+function parseFrontmatterList(content: string, key: string): string[] {
+  const m = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(content);
+  if (!m) return [];
+  const lines = (m[1] ?? "").split(/\r?\n/);
+  const values: string[] = [];
+  const keyRe = new RegExp(`^${key}:\\s*(.*)$`);
+  for (let i = 0; i < lines.length; i++) {
+    const km = keyRe.exec(lines[i] ?? "");
+    if (!km) continue;
+    const inline = (km[1] ?? "").trim();
+    if (inline && inline !== "[]") {
+      values.push(...splitCsv(inline.replace(/^\[|\]$/g, "")));
+    }
+    for (let j = i + 1; j < lines.length; j++) {
+      const sub = lines[j] ?? "";
+      if (/^\s*-\s+/.test(sub)) {
+        const v = sub.replace(/^\s*-\s+/, "").trim().replace(/^["']|["']$/g, "");
+        if (v) values.push(v);
+      } else {
+        break;
+      }
+    }
+    break;
+  }
+  return [...new Set(values.filter(Boolean))];
+}
+
+function setFrontmatterList(content: string, key: string, values: string[] | null): string {
+  const m = /^(---\r?\n)([\s\S]*?)(\r?\n---(?:\r?\n|$))/.exec(content);
+  if (!m) return content;
+  const open = m[1] ?? "";
+  const close = m[3] ?? "";
+  const rest = content.slice(m[0].length);
+  const lines = (m[2] ?? "").split(/\r?\n/);
+  const nextLines: string[] = [];
+  let found = false;
+  const keyRe = new RegExp(`^${key}:`);
+  const serialize = () => (values && values.length > 0 ? `${key}: ${values.join(", ")}` : `${key}: []`);
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i] ?? "";
+    if (keyRe.test(line)) {
+      found = true;
+      while (i + 1 < lines.length && /^\s*-\s+/.test(lines[i + 1] ?? "")) i++;
+      if (values !== null) nextLines.push(serialize());
+      continue;
+    }
+    nextLines.push(line);
+  }
+  if (!found && values !== null) nextLines.push(serialize());
+  const fm = nextLines.join("\n").replace(/\n+$/, "");
+  return `${open}${fm}${close}${rest}`;
 }
 
 function sourceText(
@@ -132,6 +215,56 @@ function detailSourceText(
   return sourceText(source, tr);
 }
 
+function ExtensionPicker({
+  items,
+  selected,
+  disabled,
+  onToggle,
+}: {
+  items: ManageSubagentExtensionInfo[];
+  selected: string[];
+  disabled?: boolean;
+  onToggle: (path: string) => void;
+}) {
+  const tr = useT();
+  if (items.length === 0) {
+    return (
+      <div className="mg-muted">
+        {tr("未发现可用扩展；可从「插件」页安装包，或在 ~/.pi/agent/extensions、项目 .pi/extensions 放置扩展。")}
+      </div>
+    );
+  }
+  return (
+    <div className="mg-ext-list">
+      {items.map((ext) => {
+        const on = selected.includes(ext.path);
+        const badge =
+          ext.source === "package"
+            ? ext.package ?? tr("包")
+            : ext.scope === "project"
+              ? tr("项目本地")
+              : tr("用户本地");
+        return (
+          <label
+            key={ext.path}
+            className={`mg-ext-item ${on ? "on" : ""} ${disabled ? "disabled" : ""}`}
+            title={ext.path}
+          >
+            <input
+              type="checkbox"
+              checked={on}
+              disabled={disabled}
+              onChange={() => onToggle(ext.path)}
+            />
+            <span className="mg-ext-name">{ext.name}</span>
+            <span className="mg-tag">{badge}</span>
+          </label>
+        );
+      })}
+    </div>
+  );
+}
+
 function entrySource(entry: unknown): string {
   if (typeof entry === "string") return entry;
   return isRecord(entry) && typeof entry.source === "string" ? entry.source : "";
@@ -147,12 +280,17 @@ function ModelsPanel({ data, onNotify, onError, onReload }: PanelProps) {
   const tr = useT();
   const m = data.models;
   const providers = m.providers;
-  const [selectedId, setSelectedId] = useState<string | null>(providers[0]?.id ?? null);
+  const [selectedId, setSelectedId] = useState<string | null>(
+    providers.find((p) => p.builtin)?.id ?? providers[0]?.id ?? null,
+  );
   const [editing, setEditing] = useState(false);
   const [raw, setRaw] = useState("");
   const [saving, setSaving] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [bulkBusy, setBulkBusy] = useState(false);
+  const [providersData, setProvidersData] = useState<ProvidersResponse | null>(null);
+  const [editor, setEditor] = useState<{ initial: ProviderSummary | null; mode: "builtin" | "custom" } | null>(null);
+  const [editorLoading, setEditorLoading] = useState(false);
   const active = providers.find((p) => p.id === selectedId) ?? providers[0] ?? null;
   const customProviders = providers.filter((p) => !p.builtin);
   const builtinProviders = providers.filter((p) => p.builtin);
@@ -160,6 +298,29 @@ function ModelsPanel({ data, onNotify, onError, onReload }: PanelProps) {
   function startEdit() {
     setRaw(m.raw || JSON.stringify({ providers: {} }, null, 2) + "\n");
     setEditing(true);
+  }
+
+  async function openProviderEditor(id: string | null) {
+    if (editorLoading) return;
+    setEditorLoading(true);
+    try {
+      const data = providersData ?? (await fetchProviders());
+      setProvidersData(data);
+      if (id) {
+        const found = data.providers.find((p) => p.id === id) ?? null;
+        if (!found) {
+          onError(new Error(tr("未找到供应商 {id}", { id })));
+          return;
+        }
+        setEditor({ initial: found, mode: found.builtin ? "builtin" : "custom" });
+      } else {
+        setEditor({ initial: null, mode: "builtin" });
+      }
+    } catch (e) {
+      onError(e);
+    } finally {
+      setEditorLoading(false);
+    }
   }
 
   async function toggleModel(providerId: string, modelId: string, disabled: boolean) {
@@ -194,9 +355,9 @@ function ModelsPanel({ data, onNotify, onError, onReload }: PanelProps) {
 
   async function bulkToggleRaw(keys: string[], disable: boolean, scopeName: string) {
     if (keys.length === 0) return;
-    if (disable && keys.length > 3 && !window.confirm(
+    if (disable && keys.length > 3 && !(await askConfirm(
       tr("确认关闭「{name}」下的 {n} 个模型？关闭后模型选择器将不再显示它们。", { name: scopeName, n: keys.length }),
-    )) return;
+    ))) return;
     setBulkBusy(true);
     try {
       await setManyModelsDisabled(keys, disable);
@@ -267,9 +428,6 @@ function ModelsPanel({ data, onNotify, onError, onReload }: PanelProps) {
 
   return (
     <div className="mg-page">
-      <div className="set-page-intro">
-        {tr("自定义 provider 来自用户级 models.json；内置 provider 来自 pi 的模型目录缓存 models-store.json（只读，共 {n} 个模型）。关闭的模型不会出现在模型选择器和默认模型候选中。", { n: m.storeCount })}
-      </div>
       <div className="mg-toolbar">
         <span className="mg-path" title={m.path}>{m.path}</span>
         {!m.exists && <span className="set-file-tag new">{tr("未创建")}</span>}
@@ -295,25 +453,35 @@ function ModelsPanel({ data, onNotify, onError, onReload }: PanelProps) {
             <button type="button" className="set-mini-btn" onClick={startEdit}>
               {tr("编辑 JSON")}
             </button>
+            <button
+              type="button"
+              className="set-mini-btn"
+              disabled={editorLoading}
+              onClick={() => void openProviderEditor(null)}
+            >
+              {editorLoading ? tr("加载中…") : tr("添加供应商")}
+            </button>
           </>
         )}
       </div>
-      {m.error && (
-        <div className="set-banner warn">
-          {tr("models.json 解析失败：{error}。可以点「编辑 JSON」修复后保存。", { error: m.error })}
-        </div>
-      )}
+      <div className="mg-banners">
+        {m.error && (
+          <div className="set-banner warn">
+            {tr("models.json 解析失败：{error}。可以点「编辑 JSON」修复后保存。", { error: m.error })}
+          </div>
+        )}
+      </div>
       <div className="mg-split">
         <div className="mg-side">
           <div className="mg-side-list">
-            {customProviders.length > 0 && (
-              <div className="mg-list-group">{tr("自定义（models.json）")}</div>
-            )}
-            {customProviders.map(renderProviderItem)}
             {builtinProviders.length > 0 && (
               <div className="mg-list-group">{tr("内置（pi 模型目录）")}</div>
             )}
             {builtinProviders.map(renderProviderItem)}
+            {customProviders.length > 0 && (
+              <div className="mg-list-group">{tr("自定义（models.json）")}</div>
+            )}
+            {customProviders.map(renderProviderItem)}
             {providers.length === 0 && <div className="mg-empty">{tr("models.json 中没有配置 provider。")}</div>}
           </div>
         </div>
@@ -337,9 +505,6 @@ function ModelsPanel({ data, onNotify, onError, onReload }: PanelProps) {
                 <button type="button" className="btn" disabled={saving} onClick={() => setEditing(false)}>
                   {tr("取消")}
                 </button>
-                <span className="mg-muted">
-                  {tr("保存前会校验 providers 与每个模型的 id；原文件会备份为 models.json.bak。")}
-                </span>
               </div>
             </>
           ) : active ? (
@@ -363,6 +528,14 @@ function ModelsPanel({ data, onNotify, onError, onReload }: PanelProps) {
                 <button
                   type="button"
                   className="set-mini-btn"
+                  disabled={editorLoading}
+                  onClick={() => void openProviderEditor(active.id)}
+                >
+                  {tr("编辑供应商")}
+                </button>
+                <button
+                  type="button"
+                  className="set-mini-btn"
                   disabled={bulkBusy || active.models.every((m) => !m.disabled)}
                   onClick={() => void bulkToggleProvider(false)}
                 >
@@ -378,11 +551,6 @@ function ModelsPanel({ data, onNotify, onError, onReload }: PanelProps) {
                 </button>
               </div>
               {active.baseUrl && <div className="mg-detail-path">{active.baseUrl}</div>}
-              {active.builtin && (
-                <div className="mg-muted">
-                  {tr("内置模型来自 pi 的模型目录缓存（models-store.json），只读；可单独关闭不需要的模型。")}
-                </div>
-              )}
               <div className="mg-model-list">
                 {[...active.models]
                   .sort((a, b) => Number(a.disabled) - Number(b.disabled))
@@ -433,31 +601,129 @@ function ModelsPanel({ data, onNotify, onError, onReload }: PanelProps) {
                   );
                 })}
                 {active.models.length === 0 && <div className="mg-empty">{tr("该 provider 尚未配置模型")}</div>}
-                <div className="mg-model-hint">{tr("开关开启表示模型可用；关闭后仅从 Pi Station 的模型选择器与默认模型候选中隐藏，不修改 models.json。")}</div>
               </div>
+              <div className="mg-model-hint">{tr("开关仅影响 Pi Station 中的显示，不修改 models.json。")}</div>
             </>
           ) : (
-            <div className="mg-empty">{tr("从左侧选择一个 provider，或点击「编辑 JSON」添加。")}</div>
+            <div className="mg-empty">{tr("从左侧选择一个 provider，或点击「添加供应商」。")}</div>
           )}
         </div>
       </div>
+      {editor && providersData && (
+        <ProviderEditorModal
+          initial={editor.initial}
+          defaultMode={editor.mode}
+          providersData={providersData}
+          allowDelete
+          onSaved={async (id, result) => {
+            setEditor(null);
+            setProvidersData(null);
+            setSelectedId(id);
+            onNotify(
+              result.fetched > 0
+                ? tr("已保存供应商「{id}」并拉取 {n} 个模型，重启 RPC host 或新会话后加载", { id, n: result.fetched })
+                : tr("已保存供应商「{id}」，重启 RPC host 或新会话后加载", { id }),
+            );
+            if (result.warning) onNotify(result.warning);
+            await onReload();
+          }}
+          onDeleted={async () => {
+            setEditor(null);
+            setProvidersData(null);
+            setSelectedId(null);
+            onNotify(tr("已删除供应商配置，重启 RPC host 或新会话后生效"));
+            await onReload();
+          }}
+          onCancel={() => setEditor(null)}
+          onError={onError}
+        />
+      )}
     </div>
   );
 }
 
 // ===== 子代理 =====
 
+const AGENT_DEFAULTS_KEY = "__defaults__";
+
 function AgentsPanel({ cwd, data, onNotify, onError, onReload }: PanelProps) {
   const tr = useT();
   const agents = data.agents;
   const first = agents[0] ?? null;
   const [filter, setFilter] = useState("");
-  const [selectedKey, setSelectedKey] = useState<string | null>(first?.key ?? null);
+  const [selectedKey, setSelectedKey] = useState<string | null>(first?.key ?? AGENT_DEFAULTS_KEY);
   const [draft, setDraft] = useState(first?.content ?? "");
   const [dirty, setDirty] = useState(false);
   const [creating, setCreating] = useState<{ scope: ConfigScope } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [cfg, setCfg] = useState<ConfigSettingsResponse | null>(null);
+  const [defaultScope, setDefaultScope] = useState<ConfigScope>("user");
+  const [defaultExts, setDefaultExts] = useState<string[]>([]);
+  const [defaultDirty, setDefaultDirty] = useState(false);
+  const [defaultBusy, setDefaultBusy] = useState(false);
+  const [customEmpty, setCustomEmpty] = useState(false);
+  const availableExts = data.subagentExtensions ?? [];
+  const selectedExts = parseFrontmatterList(draft, "subagentOnlyExtensions");
+  const hasExtField = hasFrontmatterKey(draft, "subagentOnlyExtensions");
+  const extMode: "inherit" | "none" | "custom" = !hasExtField
+    ? "inherit"
+    : selectedExts.length > 0 || customEmpty
+      ? "custom"
+      : "none";
+  const toolsInDraft = parseFrontmatterList(draft, "tools");
+  const readScopeDefaults = (fs: ConfigFileState | null | undefined): string[] | undefined => {
+    if (!fs) return undefined;
+    const sub = isRecord(fs.settings.subagents) ? fs.settings.subagents : null;
+    const raw = sub?.defaultSubagentOnlyExtensions;
+    if (raw === undefined) return undefined;
+    return Array.isArray(raw)
+      ? raw.filter((x): x is string => typeof x === "string" && x.trim().length > 0)
+      : [];
+  };
+  const projectDefaults = readScopeDefaults(cfg?.project);
+  const inheritedDefaults = projectDefaults !== undefined ? projectDefaults : (readScopeDefaults(cfg?.user) ?? []);
+  const effectiveExts = extMode === "inherit" ? inheritedDefaults : selectedExts;
+  const requiredTools = [
+    ...new Set(
+      availableExts
+        .filter((e) => effectiveExts.includes(e.path))
+        .flatMap((e) => e.tools ?? []),
+    ),
+  ];
+  const missingTools = requiredTools.filter((t) => !toolsInDraft.includes(t));
+  const extLabel = (path: string) =>
+    availableExts.find((e) => e.path === path)?.name ?? path.split(/[\\/]/).pop() ?? path;
 
+  const loadCfg = useCallback(async () => {
+    try {
+      setCfg(await fetchConfigSettings(cwd));
+    } catch (e) {
+      onError(e);
+    }
+  }, [cwd, onError]);
+
+  useEffect(() => {
+    void loadCfg();
+  }, [loadCfg]);
+
+  useEffect(() => {
+    if (!cwd && defaultScope === "project") setDefaultScope("user");
+  }, [cwd, defaultScope]);
+
+  useEffect(() => {
+    if (!cfg) return;
+    const fs = defaultScope === "project" ? cfg.project : cfg.user;
+    const sub = fs && isRecord(fs.settings.subagents) ? fs.settings.subagents : null;
+    const raw = sub?.defaultSubagentOnlyExtensions;
+    setDefaultExts(
+      Array.isArray(raw)
+        ? raw.filter((x): x is string => typeof x === "string" && x.trim().length > 0)
+        : [],
+    );
+    setDefaultDirty(false);
+  }, [cfg, defaultScope]);
+
+  const isDefaults = !creating && selectedKey === AGENT_DEFAULTS_KEY;
   const selected = agents.find((a) => a.key === selectedKey) ?? null;
   const q = filter.trim().toLowerCase();
   const shown = q
@@ -468,6 +734,15 @@ function AgentsPanel({ cwd, data, onNotify, onError, onReload }: PanelProps) {
     setCreating(null);
     setSelectedKey(a.key);
     setDraft(a.content);
+    setCustomEmpty(false);
+    setDirty(false);
+  }
+
+  function pickDefaults() {
+    setCreating(null);
+    setSelectedKey(AGENT_DEFAULTS_KEY);
+    setDraft("");
+    setCustomEmpty(false);
     setDirty(false);
   }
 
@@ -475,13 +750,13 @@ function AgentsPanel({ cwd, data, onNotify, onError, onReload }: PanelProps) {
     setSelectedKey(null);
     setCreating({ scope: "user" });
     setDraft(AGENT_TEMPLATE);
+    setCustomEmpty(false);
     setDirty(true);
   }
 
   function cancelCreate() {
     setCreating(null);
-    if (selected) pick(selected);
-    else if (first) pick(first);
+    pickDefaults();
   }
 
   async function save() {
@@ -524,7 +799,7 @@ function AgentsPanel({ cwd, data, onNotify, onError, onReload }: PanelProps) {
   async function remove() {
     if (!selected || !selected.editable) return;
     const scope: ConfigScope = selected.source === "project" ? "project" : "user";
-    if (!window.confirm(tr("删除子代理「{name}」？原文件会备份为 {file}.bak。", { name: selected.name, file: selected.file }))) return;
+    if (!(await askConfirm(tr("删除子代理「{name}」？原文件会备份为 {file}.bak。", { name: selected.name, file: selected.file }), { danger: true }))) return;
     setBusy(true);
     try {
       await deleteManageAgent({ scope, cwd, file: selected.file });
@@ -532,11 +807,7 @@ function AgentsPanel({ cwd, data, onNotify, onError, onReload }: PanelProps) {
       const fresh = await onReload();
       const next = fresh?.agents[0] ?? null;
       if (next) pick(next);
-      else {
-        setSelectedKey(null);
-        setDraft("");
-        setDirty(false);
-      }
+      else pickDefaults();
     } catch (e) {
       onError(e);
     } finally {
@@ -544,21 +815,169 @@ function AgentsPanel({ cwd, data, onNotify, onError, onReload }: PanelProps) {
     }
   }
 
-  const readOnly = !creating && (!selected || !selected.editable);
+  function setExtMode(mode: "inherit" | "none" | "custom") {
+    if (readOnly) return;
+    if (mode === "inherit") {
+      setDraft(setFrontmatterList(draft, "subagentOnlyExtensions", null));
+      setCustomEmpty(false);
+    } else if (mode === "none") {
+      setDraft(setFrontmatterList(draft, "subagentOnlyExtensions", []));
+      setCustomEmpty(false);
+    } else if (!hasExtField) {
+      setDraft(setFrontmatterList(draft, "subagentOnlyExtensions", inheritedDefaults));
+      setCustomEmpty(inheritedDefaults.length === 0);
+    } else {
+      setCustomEmpty(selectedExts.length === 0);
+    }
+    setDirty(true);
+  }
+
+  const readOnly = !creating && !isDefaults && (!selected || !selected.editable);
+
+  const draftExtEditor = (
+    <div className="mg-field-block mg-ext-section">
+      <div className="mg-ext-head">
+        <span className="mg-block-label">{tr("子代理扩展")}</span>
+        <div className="set-seg" role="group" aria-label={tr("子代理扩展模式")}>
+          <button
+            type="button"
+            className={extMode === "inherit" ? "on" : ""}
+            disabled={busy || readOnly}
+            onClick={() => setExtMode("inherit")}
+          >
+            {tr("继承默认")}
+          </button>
+          <button
+            type="button"
+            className={extMode === "none" ? "on" : ""}
+            disabled={busy || readOnly}
+            onClick={() => setExtMode("none")}
+          >
+            {tr("不使用")}
+          </button>
+          <button
+            type="button"
+            className={extMode === "custom" ? "on" : ""}
+            disabled={busy || readOnly}
+            onClick={() => setExtMode("custom")}
+          >
+            {tr("自定义")}
+          </button>
+        </div>
+        <span className="mg-spacer" />
+        <span className="mg-muted">subagentOnlyExtensions</span>
+      </div>
+      {extMode === "inherit" ? (
+        <>
+          <span className="mg-muted">
+            {tr("继承全局默认（{n} 个）", { n: inheritedDefaults.length })}
+          </span>
+          {inheritedDefaults.length > 0 && (
+            <div className="mg-ext-list mg-ext-readonly">
+              {inheritedDefaults.map((path) => (
+                <label key={path} className="mg-ext-item on disabled" title={path}>
+                  <input type="checkbox" checked disabled readOnly />
+                  <span className="mg-ext-name">{extLabel(path)}</span>
+                </label>
+              ))}
+            </div>
+          )}
+        </>
+      ) : extMode === "custom" ? (
+        <ExtensionPicker
+          items={availableExts}
+          selected={selectedExts}
+          disabled={busy || readOnly}
+          onToggle={toggleDraftExt}
+        />
+      ) : (
+        <span className="mg-muted">
+          {tr("不使用子代理专用扩展。")}
+        </span>
+      )}
+      {requiredTools.length > 0 && (
+        <div className="mg-ext-tools">
+          <span className="mg-muted">
+            {tr("所选扩展需要 tools：{tools}", { tools: requiredTools.join(", ") })}
+          </span>
+          {missingTools.length > 0 ? (
+            readOnly ? (
+              <span className="mg-tag">{tr("缺少：{tools}", { tools: missingTools.join(", ") })}</span>
+            ) : (
+              <button
+                type="button"
+                className="set-mini-btn"
+                disabled={busy}
+                onClick={addRequiredTools}
+              >
+                {tr("添加缺失工具")}
+              </button>
+            )
+          ) : (
+            <span className="mg-tag">{tr("tools 已包含")}</span>
+          )}
+        </div>
+      )}
+    </div>
+  );
+
+  function toggleDraftExt(path: string) {
+    const next = selectedExts.includes(path)
+      ? selectedExts.filter((x) => x !== path)
+      : [...selectedExts, path];
+    setDraft(setFrontmatterList(draft, "subagentOnlyExtensions", next));
+    setCustomEmpty(false);
+    setDirty(true);
+  }
+
+  function addRequiredTools() {
+    if (readOnly || missingTools.length === 0) return;
+    setDraft(setFrontmatterList(draft, "tools", [...toolsInDraft, ...missingTools]));
+    setDirty(true);
+  }
+
+  function toggleDefaultExt(path: string) {
+    setDefaultExts((prev) =>
+      prev.includes(path) ? prev.filter((x) => x !== path) : [...prev, path],
+    );
+    setDefaultDirty(true);
+  }
+
+  async function saveDefaults() {
+    if (!cfg) return;
+    if (defaultScope === "project" && !cwd) {
+      onError(new Error(tr("当前没有项目目录，无法写入项目级配置")));
+      return;
+    }
+    const fs = defaultScope === "project" ? cfg.project : cfg.user;
+    if (!fs) return;
+    setDefaultBusy(true);
+    try {
+      const next = cloneJson(fs.settings);
+      const sub = isRecord(next.subagents) ? cloneJson(next.subagents) : {};
+      if (defaultExts.length > 0) sub.defaultSubagentOnlyExtensions = defaultExts;
+      else delete sub.defaultSubagentOnlyExtensions;
+      if (Object.keys(sub).length > 0) next.subagents = sub;
+      else delete next.subagents;
+      await saveConfigSettings({ scope: defaultScope, cwd, settings: next, baseMtime: fs.mtime });
+      await loadCfg();
+      setDefaultDirty(false);
+      onNotify(tr("已保存默认子代理扩展，重启 RPC host 或新会话后生效"));
+    } catch (e) {
+      onError(e);
+    } finally {
+      setDefaultBusy(false);
+    }
+  }
+
+  const groups: { key: string; label: string; items: ManageAgentInfo[] }[] = [
+    { key: "user", label: tr("用户级"), items: shown.filter((a) => a.source === "user") },
+    { key: "project", label: tr("项目级"), items: shown.filter((a) => a.source === "project") },
+    { key: "package", label: tr("包内置"), items: shown.filter((a) => a.source === "package") },
+  ];
 
   return (
-    <div className="mg-page">
-      <div className="set-page-intro">
-        {tr("子代理来自 ~/.pi/agent/agents、当前项目的 .pi/agents 以及已安装包内置的 agents/。用户级与项目级可直接编辑。")}
-      </div>
-      <div className="mg-toolbar">
-        <span className="mg-muted">{tr("共 {n} 个", { n: agents.length })}</span>
-        <span className="mg-spacer" />
-        <button type="button" className="set-mini-btn" onClick={startCreate}>
-          <PlusIcon size={13} />
-          {tr("新建子代理")}
-        </button>
-      </div>
+    <div className="mg-page mg-page-solo">
       <div className="mg-split">
         <div className="mg-side">
           <input
@@ -569,29 +988,51 @@ function AgentsPanel({ cwd, data, onNotify, onError, onReload }: PanelProps) {
             onChange={(e) => setFilter(e.target.value)}
           />
           <div className="mg-side-list">
-            {shown.length === 0 && <div className="mg-empty">{tr("没有匹配的子代理")}</div>}
-            {shown.map((a) => (
+            {!q && (
               <button
-                key={a.key}
                 type="button"
-                className={`mg-list-item ${!creating && a.key === selectedKey ? "on" : ""}`}
-                onClick={() => pick(a)}
+                className={`mg-list-item ${isDefaults ? "on" : ""}`}
+                title={tr("未单独声明 subagentOnlyExtensions 的子代理会继承这里的扩展")}
+                onClick={pickDefaults}
               >
                 <span className="mg-list-item-name">
-                  <span className="mg-item-title">{a.name}</span>
-                  <span className="mg-tag">{sourceText(a.source, tr)}</span>
+                  <span className="mg-item-title">{tr("全局默认")}</span>
                 </span>
-                <span className="mg-list-item-desc">{a.description || tr("（无描述）")}</span>
               </button>
-            ))}
+            )}
+            {groups.map((group) =>
+              group.items.length > 0 ? (
+                <div key={group.key}>
+                  <div className="mg-list-group">{group.label}</div>
+                  {group.items.map((a) => (
+                    <button
+                      key={a.key}
+                      type="button"
+                      className={`mg-list-item ${!creating && a.key === selectedKey ? "on" : ""}`}
+                      title={a.description || tr("（无描述）")}
+                      onClick={() => pick(a)}
+                    >
+                      <span className="mg-list-item-name">
+                        <span className="mg-item-title">{a.name}</span>
+                      </span>
+                      <span className="mg-list-item-desc">{a.description || tr("（无描述）")}</span>
+                    </button>
+                  ))}
+                </div>
+              ) : null,
+            )}
+            {shown.length === 0 && <div className="mg-empty">{tr("没有匹配的子代理")}</div>}
           </div>
+          <button type="button" className="mg-side-add" onClick={startCreate}>
+            <PlusIcon size={13} />
+            {tr("新建子代理")}
+          </button>
         </div>
         <div className="mg-detail">
           {creating ? (
             <>
               <div className="mg-detail-head">
                 <span className="mg-detail-title">{tr("新建子代理")}</span>
-                <span className="mg-spacer" />
                 <div className="set-seg" role="group" aria-label={tr("保存位置")}>
                   <button
                     type="button"
@@ -609,25 +1050,87 @@ function AgentsPanel({ cwd, data, onNotify, onError, onReload }: PanelProps) {
                     {tr("项目级")}
                   </button>
                 </div>
-              </div>
-              <textarea
-                className="mg-json"
-                value={draft}
-                spellCheck={false}
-                aria-label={tr("子代理 Markdown 内容")}
-                onChange={(e) => {
-                  setDraft(e.target.value);
-                  setDirty(true);
-                }}
-              />
-              <div className="mg-actions">
+                <span className="mg-spacer" />
+                <button type="button" className="set-mini-btn" disabled={busy} onClick={cancelCreate}>
+                  {tr("取消")}
+                </button>
                 <button type="button" className="btn primary" disabled={busy} onClick={() => void save()}>
                   {busy ? tr("保存中…") : tr("保存")}
                 </button>
-                <button type="button" className="btn" disabled={busy} onClick={cancelCreate}>
-                  {tr("取消")}
+              </div>
+              <div className="mg-detail-path">{tr("frontmatter 必填 name 与 description")}</div>
+              {draftExtEditor}
+              <div className="mg-field-block">
+                <div className="mg-block-head">
+                  <span className="mg-block-label">{tr("指令与配置")}</span>
+                  <span className="mg-muted">{tr("frontmatter + Markdown")}</span>
+                </div>
+                <textarea
+                  className="mg-json"
+                  value={draft}
+                  spellCheck={false}
+                  aria-label={tr("子代理 Markdown 内容")}
+                  onChange={(e) => {
+                    setDraft(e.target.value);
+                    setDirty(true);
+                  }}
+                />
+              </div>
+            </>
+          ) : isDefaults ? (
+            <>
+              <div className="mg-detail-head">
+                <span className="mg-detail-title">{tr("全局默认子代理扩展")}</span>
+                {defaultDirty && <span className="set-dirty">{tr("未保存")}</span>}
+                <span className="mg-spacer" />
+                <button
+                  type="button"
+                  className="btn primary"
+                  disabled={defaultBusy || !defaultDirty || (defaultScope === "project" && !cwd)}
+                  onClick={() => void saveDefaults()}
+                >
+                  {defaultBusy ? tr("保存中…") : tr("保存")}
                 </button>
-                <span className="mg-muted">{tr("frontmatter 必填 name 与 description；文件名默认取 name.md。")}</span>
+              </div>
+              <div className="mg-detail-path">subagents.defaultSubagentOnlyExtensions</div>
+              <div className="mg-field-block">
+                <div className="mg-block-head">
+                  <span className="mg-block-label">{tr("保存位置")}</span>
+                  <div className="set-seg" role="group" aria-label={tr("默认扩展作用域")}>
+                    <button
+                      type="button"
+                      className={defaultScope === "user" ? "on" : ""}
+                      onClick={() => setDefaultScope("user")}
+                    >
+                      {tr("用户级")}
+                    </button>
+                    <button
+                      type="button"
+                      className={defaultScope === "project" ? "on" : ""}
+                      disabled={!cwd}
+                      onClick={() => setDefaultScope("project")}
+                    >
+                      {tr("项目级")}
+                    </button>
+                  </div>
+                  <span className="mg-spacer" />
+                  <span className="mg-muted">
+                    {defaultScope === "project" ? tr("项目级") : tr("用户级")}
+                  </span>
+                </div>
+                <div className="mg-block-head">
+                  <span className="mg-block-label">{tr("默认扩展")}</span>
+                  <span className="mg-muted">{tr("{n} 个", { n: defaultExts.length })}</span>
+                </div>
+                <ExtensionPicker
+                  items={availableExts}
+                  selected={defaultExts}
+                  disabled={defaultBusy}
+                  onToggle={toggleDefaultExt}
+                />
+                <div className="mg-muted">
+                  {tr("后台子代理额外加载父会话的 ambient 扩展。")}
+                </div>
               </div>
             </>
           ) : selected ? (
@@ -636,39 +1139,67 @@ function AgentsPanel({ cwd, data, onNotify, onError, onReload }: PanelProps) {
                 <span className="mg-detail-title">{selected.name}</span>
                 <span className="mg-tag">{detailSourceText(selected.source, tr, selected.package)}</span>
                 {selected.model && <span className="mg-tag">model: {selected.model}</span>}
-                {selected.tools && <span className="mg-tag">tools: {selected.tools}</span>}
-              </div>
-              <div className="mg-detail-path">{selected.path}</div>
-              <textarea
-                className="mg-json"
-                value={draft}
-                spellCheck={false}
-                readOnly={readOnly}
-                aria-label={tr("子代理 Markdown 内容")}
-                onChange={(e) => {
-                  setDraft(e.target.value);
-                  setDirty(true);
-                }}
-              />
-              <div className="mg-actions">
-                {!readOnly ? (
+                <span className="mg-spacer" />
+                {!readOnly && dirty && <span className="set-dirty">{tr("未保存")}</span>}
+                {!readOnly && (
                   <>
-                    <button type="button" className="btn primary" disabled={busy || !dirty} onClick={() => void save()}>
-                      {busy ? tr("保存中…") : tr("保存")}
-                    </button>
-                    <button type="button" className="btn" disabled={busy} onClick={() => void remove()}>
+                    <button
+                      type="button"
+                      className="set-mini-btn danger"
+                      disabled={busy}
+                      onClick={() => void remove()}
+                    >
                       <TrashIcon size={13} />
                       {tr("删除")}
                     </button>
-                    {dirty && <span className="set-dirty">{tr("未保存")}</span>}
+                    <button
+                      type="button"
+                      className="btn primary"
+                      disabled={busy || !dirty}
+                      onClick={() => void save()}
+                    >
+                      {busy ? tr("保存中…") : tr("保存")}
+                    </button>
                   </>
-                ) : (
-                  <span className="mg-muted">{tr("包内置子代理为只读；请到对应包源码中修改。")}</span>
                 )}
               </div>
+              <div className="mg-detail-path">{selected.path}</div>
+              <div className="mg-field-block">
+                <div className="mg-block-head">
+                  <span className="mg-block-label">{tr("工具")}</span>
+                  <span className="mg-muted">tools</span>
+                </div>
+                <div className="mg-code-line">
+                  {toolsInDraft.length > 0 ? toolsInDraft.join(", ") : tr("（默认工具集）")}
+                </div>
+                <div className="mg-muted">
+                  {tr("tools 为严格白名单；扩展所需工具需同时列出。")}
+                </div>
+              </div>
+              {draftExtEditor}
+              <div className="mg-field-block">
+                <div className="mg-block-head">
+                  <span className="mg-block-label">{tr("指令与配置")}</span>
+                  <span className="mg-muted">{tr("frontmatter + Markdown")}</span>
+                </div>
+                <textarea
+                  className="mg-json"
+                  value={draft}
+                  spellCheck={false}
+                  readOnly={readOnly}
+                  aria-label={tr("子代理 Markdown 内容")}
+                  onChange={(e) => {
+                    setDraft(e.target.value);
+                    setDirty(true);
+                  }}
+                />
+              </div>
+              {readOnly && (
+                <div className="mg-muted">{tr("包内置，只读。")}</div>
+              )}
             </>
           ) : (
-            <div className="mg-empty">{tr("从左侧选择一个子代理查看或编辑，或点击 + 新建。")}</div>
+            <div className="mg-empty">{tr("从左侧选择一个子代理查看或编辑。")}</div>
           )}
         </div>
       </div>
@@ -754,11 +1285,11 @@ function McpPanel({ cwd, data, onNotify, onError, onReload }: PanelProps) {
     void persist(base, tr("已更新服务器「{name}」的工具暴露方式", { name }));
   }
 
-  function removeServer(name: string) {
-    if (!window.confirm(tr("从 {scope} mcp.json 中移除服务器「{name}」？", {
+  async function removeServer(name: string) {
+    if (!(await askConfirm(tr("从 {scope} mcp.json 中移除服务器「{name}」？", {
       scope: effectiveScope === "project" ? tr("项目级") : tr("用户级"),
       name,
-    }))) return;
+    }), { danger: true }))) return;
     const remaining = Object.keys(cur.mcpServers).filter((n) => n !== name);
     setSelectedName(remaining[0] ?? null);
     const base = cloneJson(cur.settings);
@@ -845,9 +1376,6 @@ function McpPanel({ cwd, data, onNotify, onError, onReload }: PanelProps) {
 
   return (
     <div className="mg-page">
-      <div className="set-page-intro">
-        {tr("MCP 服务器来自用户级 ~/.pi/agent/mcp.json 与当前项目的 .pi/mcp.json；项目条目可覆盖同名用户级条目。")}
-      </div>
       <div className="mg-toolbar">
         <div className="set-seg" role="group" aria-label={tr("配置作用域")}>
           <button type="button" className={effectiveScope === "user" ? "on" : ""} onClick={() => switchScope("user")}>
@@ -877,11 +1405,13 @@ function McpPanel({ cwd, data, onNotify, onError, onReload }: PanelProps) {
           </>
         )}
       </div>
-      {cur.error && (
-        <div className="set-banner warn">
-          {tr("mcp.json 解析失败：{error}。可以点「编辑 JSON」修复后保存。", { error: cur.error })}
-        </div>
-      )}
+      <div className="mg-banners">
+        {cur.error && (
+          <div className="set-banner warn">
+            {tr("mcp.json 解析失败：{error}。可以点「编辑 JSON」修复后保存。", { error: cur.error })}
+          </div>
+        )}
+      </div>
       <div className="mg-split">
         <div className="mg-side">
           <input
@@ -944,7 +1474,6 @@ function McpPanel({ cwd, data, onNotify, onError, onReload }: PanelProps) {
                 <button type="button" className="btn" disabled={busy} onClick={() => setMode("view")}>
                   {tr("取消")}
                 </button>
-                <span className="mg-muted">{tr("可编辑环境变量、headers、OAuth 等高级字段；原文件会备份为 mcp.json.bak。")}</span>
               </div>
             </>
           ) : mode === "add" ? (
@@ -1001,7 +1530,7 @@ function McpPanel({ cwd, data, onNotify, onError, onReload }: PanelProps) {
                 <input
                   id="mg-mcp-desc"
                   value={newDesc}
-                  placeholder={tr("可选，帮助模型了解该服务器提供什么")}
+                  placeholder={tr("可选描述")}
                   onChange={(e) => setNewDesc(e.target.value)}
                 />
               </div>
@@ -1012,7 +1541,6 @@ function McpPanel({ cwd, data, onNotify, onError, onReload }: PanelProps) {
                 <button type="button" className="btn" disabled={busy} onClick={() => setMode("view")}>
                   {tr("取消")}
                 </button>
-                <span className="mg-muted">{tr("环境变量、headers、OAuth 等高级字段可通过「编辑 JSON」配置。")}</span>
               </div>
             </>
           ) : selectedCfg ? (
@@ -1067,7 +1595,7 @@ function McpPanel({ cwd, data, onNotify, onError, onReload }: PanelProps) {
                     </div>
                   </div>
                   <div className="mg-actions">
-                    <button type="button" className="btn" disabled={busy} onClick={() => removeServer(name)}>
+                    <button type="button" className="btn" disabled={busy} onClick={() => void removeServer(name)}>
                       <TrashIcon size={13} />
                       {tr("移除")}
                     </button>
@@ -1205,7 +1733,7 @@ function SkillsPanel({ cwd, data, onNotify, onError, onReload }: PanelProps) {
   async function remove() {
     if (!selected || !selected.editable) return;
     const scope: ConfigScope = selected.source === "user" ? "user" : "project";
-    if (!window.confirm(tr("删除技能「{name}」？整个技能目录及附带文件都会删除（SKILL.md 会备份为 .bak）。", { name: selected.name }))) return;
+    if (!(await askConfirm(tr("删除技能「{name}」？整个技能目录及附带文件都会删除（SKILL.md 会备份为 .bak）。", { name: selected.name }), { danger: true }))) return;
     setBusy(true);
     try {
       await deleteManageSkill({ scope, cwd, name: selected.name });
@@ -1230,9 +1758,6 @@ function SkillsPanel({ cwd, data, onNotify, onError, onReload }: PanelProps) {
 
   return (
     <div className="mg-page">
-      <div className="set-page-intro">
-        {tr("技能来自用户/项目技能目录与已安装包内置的 skills/。可编辑用户级 ~/.pi/agent/skills 与项目级 <cwd>/.pi/skills 中的技能。")}
-      </div>
       <div className="mg-toolbar">
         <div className="set-seg" role="group" aria-label={tr("来源筛选")}>
           {(["all", "user", "agents", "project", "package"] as const).map((key) => (
@@ -1293,7 +1818,6 @@ function SkillsPanel({ cwd, data, onNotify, onError, onReload }: PanelProps) {
             <>
               <div className="mg-detail-head">
                 <span className="mg-detail-title">{tr("新建技能")}</span>
-                <span className="mg-spacer" />
                 <div className="set-seg" role="group" aria-label={tr("保存位置")}>
                   <button
                     type="button"
@@ -1311,6 +1835,16 @@ function SkillsPanel({ cwd, data, onNotify, onError, onReload }: PanelProps) {
                     {tr("项目级")}
                   </button>
                 </div>
+                <span className="mg-spacer" />
+                <button type="button" className="set-mini-btn" disabled={busy} onClick={cancelCreate}>
+                  {tr("取消")}
+                </button>
+                <button type="button" className="btn primary" disabled={busy} onClick={() => void save()}>
+                  {busy ? tr("保存中…") : tr("保存")}
+                </button>
+              </div>
+              <div className="mg-muted">
+                {tr("name 用小写字母、数字和连字符；description 用于模型路由。")}
               </div>
               <textarea
                 className="mg-json"
@@ -1322,17 +1856,6 @@ function SkillsPanel({ cwd, data, onNotify, onError, onReload }: PanelProps) {
                   setDirty(true);
                 }}
               />
-              <div className="mg-actions">
-                <button type="button" className="btn primary" disabled={busy} onClick={() => void save()}>
-                  {busy ? tr("保存中…") : tr("保存")}
-                </button>
-                <button type="button" className="btn" disabled={busy} onClick={cancelCreate}>
-                  {tr("取消")}
-                </button>
-                <span className="mg-muted">
-                  {tr("frontmatter 的 name 需为小写字母、数字和连字符，且作为技能目录名；description 用于模型路由。")}
-                </span>
-              </div>
             </>
           ) : selected ? (
             <>
@@ -1357,6 +1880,17 @@ function SkillsPanel({ cwd, data, onNotify, onError, onReload }: PanelProps) {
                     {canEdit ? tr("编辑") : tr("源码")}
                   </button>
                 </div>
+                {canEdit && (
+                  <>
+                    <button type="button" className="set-mini-btn danger" disabled={busy} onClick={() => void remove()}>
+                      <TrashIcon size={13} />
+                      {tr("删除")}
+                    </button>
+                    <button type="button" className="btn primary" disabled={busy || !dirty} onClick={() => void save()}>
+                      {busy ? tr("保存中…") : tr("保存")}
+                    </button>
+                  </>
+                )}
               </div>
               <div className="mg-detail-path">{selected.path}</div>
               {loadingContent ? (
@@ -1383,24 +1917,11 @@ function SkillsPanel({ cwd, data, onNotify, onError, onReload }: PanelProps) {
               ) : (
                 <pre className="mg-pre">{content || tr("（空文件）")}</pre>
               )}
-              <div className="mg-actions">
-                {canEdit ? (
-                  <>
-                    <button type="button" className="btn primary" disabled={busy || !dirty} onClick={() => void save()}>
-                      {busy ? tr("保存中…") : tr("保存")}
-                    </button>
-                    {!creating && (
-                      <button type="button" className="btn" disabled={busy} onClick={() => void remove()}>
-                        <TrashIcon size={13} />
-                        {tr("删除")}
-                      </button>
-                    )}
-                    {dirty && <span className="set-dirty">{tr("未保存")}</span>}
-                  </>
-                ) : (
-                  <span className="mg-muted">{tr("该技能为只读（来自标准目录或包内置）；可复制内容后在用户级新建。")}</span>
-                )}
-              </div>
+              {canEdit ? (
+                dirty ? <span className="set-dirty">{tr("未保存")}</span> : null
+              ) : (
+                <span className="mg-muted">{tr("只读技能；可复制到用户级再编辑。")}</span>
+              )}
             </>
           ) : (
             <div className="mg-empty">{tr("从左侧选择一个技能查看内容，或点击「新建技能」。")}</div>
@@ -1478,10 +1999,10 @@ function PluginsPanel({ cwd, data, onNotify, onError, onReload }: PanelProps) {
   async function removePackage(scope: ConfigScope, info: ManagePackageInfo) {
     const fs = fileFor(scope);
     if (!fs) return;
-    if (!window.confirm(tr("移除包「{name}」（{source}）？只会从 settings.json 的 packages 中移除，不会删除已安装文件。", {
+    if (!(await askConfirm(tr("移除包「{name}」（{source}）？只会从 settings.json 的 packages 中移除，不会删除已安装文件。", {
       name: info.name,
       source: info.source,
-    }))) return;
+    }), { danger: true }))) return;
     setBusy(`remove:${scope}:${info.source}`);
     try {
       const next = cloneJson(fs.settings);
@@ -1509,8 +2030,9 @@ function PluginsPanel({ cwd, data, onNotify, onError, onReload }: PanelProps) {
   }
 
   async function addPackage() {
-    const src = newSource.trim();
-    if (!src) return;
+    const rawSrc = newSource.trim();
+    if (!rawSrc) return;
+    const src = normalizePackageSource(rawSrc);
     if (addScope === "project" && !cwd) {
       onError(new Error(tr("当前没有项目目录，无法写入项目级配置")));
       return;
@@ -1526,12 +2048,44 @@ function PluginsPanel({ cwd, data, onNotify, onError, onReload }: PanelProps) {
     try {
       const next = cloneJson(fs.settings);
       next.packages = [...existing, src];
-      await saveConfigSettings({ scope: addScope, cwd, settings: next, baseMtime: fs.mtime });
+      const saved = await saveConfigSettings({ scope: addScope, cwd, settings: next, baseMtime: fs.mtime });
       setNewSource("");
-      onNotify(tr("已添加包「{source}」，重启 RPC host 或新会话后由 pi 安装并加载", { source: src }));
+      // 写入 settings.json 后立即调用 pi install 安装依赖；失败时配置保留，pi 下次启动会重试
+      let installError: unknown = null;
+      try {
+        await installManagePackage({ scope: addScope, cwd, source: src });
+      } catch (e) {
+        installError = e;
+      }
+      // 本地路径不存在时回滚刚写入的无效条目，避免 pi 启动时反复报错
+      let rolledBack = false;
+      if (installError && /本地路径不存在|Path does not exist/.test(errMsg(installError))) {
+        try {
+          await saveConfigSettings({ scope: addScope, cwd, settings: fs.settings, baseMtime: saved.file.mtime });
+          rolledBack = true;
+          setNewSource(rawSrc);
+        } catch (rollbackError) {
+          console.warn("回滚包配置失败", rollbackError);
+        }
+      }
       await onReload();
       await loadCfg();
-      setSelection({ kind: "package", scope: addScope, source: src });
+      if (rolledBack) {
+        setSelection(null);
+        onError(installError);
+      } else if (installError) {
+        setSelection({ kind: "package", scope: addScope, source: src });
+        onError(
+          new Error(
+            tr("包已写入 settings.json，但立即安装失败：{error}。重启 RPC host 或新会话时 pi 会重试安装。", {
+              error: errMsg(installError),
+            }),
+          ),
+        );
+      } else {
+        setSelection({ kind: "package", scope: addScope, source: src });
+        onNotify(tr("已安装包「{source}」，重启 RPC host 或新会话后加载", { source: src }));
+      }
     } catch (e) {
       onError(e);
     } finally {
@@ -1599,7 +2153,10 @@ function PluginsPanel({ cwd, data, onNotify, onError, onReload }: PanelProps) {
           <span className="mg-item-title">{p.pkgName || p.name}</span>
           {p.version && <span className="mg-tag">{p.version}</span>}
           <span className="mg-tag">{p.kind}</span>
-          {!p.exists && p.kind !== "git" && <span className="mg-pill bad">{tr("目录不存在")}</span>}
+          {!p.exists && p.kind === "npm" && <span className="mg-pill warn">{tr("待安装")}</span>}
+          {!p.exists && p.kind !== "git" && p.kind !== "npm" && (
+            <span className="mg-pill bad">{tr("目录不存在")}</span>
+          )}
         </span>
         <span className="mg-list-item-desc">{p.source}</span>
       </button>
@@ -1608,19 +2165,6 @@ function PluginsPanel({ cwd, data, onNotify, onError, onReload }: PanelProps) {
 
   return (
     <div className="mg-page">
-      <div className="set-page-intro">
-        {tr("插件由 settings.json 的 packages（npm / git / 本地包）与 ~/.pi/agent/extensions 下的本地扩展组成。修改后需重启 RPC host、/reload 或新会话生效。")}
-      </div>
-      {cwd && data.trust !== true && (
-        <div className="set-banner warn">
-          {tr("当前项目尚未在 pi 中信任：项目级 packages / mcp.json / 技能可能不会被 pi 加载（可在 pi 内信任该项目）。")}
-        </div>
-      )}
-      {(cfg?.user.error || settingsError) && (
-        <div className="set-banner warn">
-          {tr("settings.json 解析失败：{error}", { error: settingsError })}
-        </div>
-      )}
       <div className="mg-toolbar">
         <span className="mg-muted">
           {tr("{n} 个包", { n: totalPkgs })} · {tr("{n} 个扩展", { n: data.plugins.extensions.length })}
@@ -1630,6 +2174,18 @@ function PluginsPanel({ cwd, data, onNotify, onError, onReload }: PanelProps) {
           <PlusIcon size={13} />
           {tr("添加包")}
         </button>
+      </div>
+      <div className="mg-banners">
+        {cwd && data.trust !== true && (
+          <div className="set-banner warn">
+            {tr("项目尚未信任，项目级配置可能不会加载（可在 pi 内信任）。")}
+          </div>
+        )}
+        {(cfg?.user.error || settingsError) && (
+          <div className="set-banner warn">
+            {tr("settings.json 解析失败：{error}", { error: settingsError })}
+          </div>
+        )}
       </div>
       <div className="mg-split">
         <div className="mg-side">
@@ -1736,7 +2292,6 @@ function PluginsPanel({ cwd, data, onNotify, onError, onReload }: PanelProps) {
                 <button type="button" className="btn" disabled={busy === "add"} onClick={() => setSelection(null)}>
                   {tr("取消")}
                 </button>
-                <span className="mg-muted">{tr("添加后由 pi 负责安装依赖，重启后生效。")}</span>
               </div>
             </>
           ) : selection?.kind === "extension" ? (
@@ -1773,7 +2328,7 @@ function PluginsPanel({ cwd, data, onNotify, onError, onReload }: PanelProps) {
                       </button>
                       {extDirty && <span className="set-dirty">{tr("未保存")}</span>}
                       <span className="mg-muted">
-                        {tr("原文件会备份为 {name}.bak；不在此处新建或删除扩展。", { name: selectedExt.name })}
+                        {tr("原文件备份为 {name}.bak。", { name: selectedExt.name })}
                       </span>
                     </div>
                   </>
@@ -1789,12 +2344,22 @@ function PluginsPanel({ cwd, data, onNotify, onError, onReload }: PanelProps) {
                 {selectedPkg.version && <span className="mg-tag">{selectedPkg.version}</span>}
                 <span className="mg-tag">{selectedPkg.kind}</span>
                 <span className="mg-spacer" />
-                <span className={`mg-pill ${selectedPkg.exists ? "ok" : selectedPkg.kind === "git" ? "warn" : "bad"}`}>
+                <span
+                  className={`mg-pill ${
+                    selectedPkg.exists
+                      ? "ok"
+                      : selectedPkg.kind === "git" || selectedPkg.kind === "npm"
+                        ? "warn"
+                        : "bad"
+                  }`}
+                >
                   {selectedPkg.exists
                     ? tr("已安装")
                     : selectedPkg.kind === "git"
                       ? tr("由 pi 管理")
-                      : tr("目录不存在")}
+                      : selectedPkg.kind === "npm"
+                        ? tr("待安装")
+                        : tr("目录不存在")}
                 </span>
               </div>
               <div className="mg-detail-path">{selectedPkg.source}</div>
@@ -1835,7 +2400,7 @@ function PluginsPanel({ cwd, data, onNotify, onError, onReload }: PanelProps) {
                   {tr("移除")}
                 </button>
                 <span className="mg-muted">
-                  {tr("只会从 settings.json 的 packages 中移除，不会删除已安装文件；重启 RPC host 或新会话后生效。")}
+                  {tr("仅从 settings.json 移除，不删除已安装文件。")}
                 </span>
               </div>
             </>

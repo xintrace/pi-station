@@ -18,7 +18,55 @@ export const STATION_KEYS = {
   lang: "pi-station:lang",
   queueMode: "pi-station:queue-mode",
   railLocked: "pi-station:rail-locked",
+  inputDrafts: "pi-station:input-drafts",
+  parkedDraftPrefix: "pi-station:parked-draft:",
 } as const;
+
+const MAX_DRAFT_KEYS = 50;
+const MAX_DRAFT_CHARS = 20000;
+
+function isStringRecord(value: unknown): value is Record<string, string> {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    Object.values(value).every((v) => typeof v === "string")
+  );
+}
+
+/** 裁剪草稿映射：丢弃超长草稿，最多保留最后 maxKeys 个非空键（纯函数便于测试） */
+export function pruneDraftMap(
+  input: Record<string, string>,
+  maxKeys = MAX_DRAFT_KEYS,
+  maxChars = MAX_DRAFT_CHARS,
+): Record<string, string> {
+  const entries = Object.entries(input).filter(
+    ([k, v]) => k && typeof v === "string" && v.trim() && v.length <= maxChars,
+  );
+  return Object.fromEntries(entries.slice(-maxKeys));
+}
+
+export function loadInputDrafts(): Record<string, string> {
+  const raw = readJsonPref<Record<string, string>>(STATION_KEYS.inputDrafts, {}, isStringRecord);
+  return pruneDraftMap(raw);
+}
+
+export function saveInputDrafts(map: Record<string, string>): void {
+  const pruned = pruneDraftMap(map);
+  writePref(STATION_KEYS.inputDrafts, Object.keys(pruned).length > 0 ? JSON.stringify(pruned) : null);
+}
+
+export function readParkedDraft(cwd: string): string {
+  const raw = readPref(STATION_KEYS.parkedDraftPrefix + cwd);
+  return raw && raw.length <= MAX_DRAFT_CHARS ? raw : "";
+}
+
+export function writeParkedDraft(cwd: string, text: string): void {
+  writePref(
+    STATION_KEYS.parkedDraftPrefix + cwd,
+    text.trim() && text.length <= MAX_DRAFT_CHARS ? text : null,
+  );
+}
 
 /** 运行中发送消息的排队方式：steer=下一轮前插入；followUp=等本轮结束后执行 */
 export type QueueMode = "steer" | "followUp";

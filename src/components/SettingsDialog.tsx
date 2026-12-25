@@ -22,13 +22,13 @@ import {
   CheckIcon,
   CloseIcon,
   LayoutIcon,
-  SettingsIcon,
   SparkleIcon,
   TerminalIcon,
   WrenchIcon,
   type IconProps,
 } from "./Icons";
 import { ManagePanels, type ManageTabKey } from "./ManagePanels";
+import { askConfirm } from "./ConfirmHost";
 import { SettingSelect, type SettingOption } from "./SettingSelect";
 import { useLang, useT, setLang, translate, getLang, translateServerError } from "../i18n";
 import type { StationPrefsPatch } from "../stationPrefs";
@@ -56,6 +56,8 @@ interface SettingsDialogProps {
   /** 侧栏展开时的宽度，用于把弹窗对齐到会话内容列而非整个视口 */
   sidebarOffset?: number;
   codeWrap: boolean;
+  /** 打开时默认定位的页签（如引导页结束后的「模型」） */
+  initialTab?: Tab;
   onApplyStation: (patch: StationPrefsPatch) => void;
   onClose: () => void;
 }
@@ -107,26 +109,26 @@ const TOOL_NAME_SET = new Set(TOOL_DEFS.map((t) => t.name));
 const UNSET_OPTION: SettingOption = {
   value: "",
   label: "继承默认",
-  sub: "未设置时沿用上级配置或 pi 默认值",
+  sub: "沿用上级配置或默认值",
 };
 
 const THINKING_OPTIONS: SettingOption[] = [
   UNSET_OPTION,
-  { value: "off", label: "关闭（off）", sub: "不进行思考，响应最快" },
-  { value: "minimal", label: "最低（minimal）", sub: "最低限度思考预算" },
-  { value: "low", label: "低（low）", sub: "较低思考预算" },
-  { value: "medium", label: "中（medium）", sub: "均衡档位，pi 默认" },
-  { value: "high", label: "高（high）", sub: "更充分的思考" },
+  { value: "off", label: "关闭（off）" },
+  { value: "minimal", label: "最低（minimal）" },
+  { value: "low", label: "低（low）" },
+  { value: "medium", label: "中（medium）" },
+  { value: "high", label: "高（high）" },
   { value: "xhigh", label: "很高（xhigh）", sub: "部分模型支持" },
   { value: "max", label: "最高（max）", sub: "部分模型支持" },
 ];
 
 const TRANSPORT_OPTIONS: SettingOption[] = [
   UNSET_OPTION,
-  { value: "auto", label: "auto", sub: "自动选择传输协议（pi 默认）" },
-  { value: "sse", label: "sse", sub: "Server-Sent Events，兼容性最好，部分网关流式中断时可尝试" },
-  { value: "websocket", label: "websocket", sub: "WebSocket 长连接" },
-  { value: "websocket-cached", label: "websocket-cached", sub: "WebSocket 长连接（启用缓存优化）" },
+  { value: "auto", label: "auto", sub: "默认" },
+  { value: "sse", label: "sse", sub: "流式响应频繁中断时可尝试" },
+  { value: "websocket", label: "websocket" },
+  { value: "websocket-cached", label: "websocket-cached", sub: "带缓存优化" },
 ];
 
 const NETWORK_FIELDS: FieldDef[] = [
@@ -137,28 +139,28 @@ const NETWORK_FIELDS: FieldDef[] = [
     wide: true,
     userOnly: true,
     placeholder: "例如 http://127.0.0.1:7890",
-    hint: "模型请求使用的 HTTP 代理。安全策略限制只能写入用户级 settings.json，修改后需重启 RPC host 生效。",
+    hint: "仅可写入用户级 settings.json，重启 RPC host 生效。",
   },
   {
     path: "transport",
     label: "传输协议",
     kind: "select",
     options: TRANSPORT_OPTIONS,
-    hint: "模型 API 的传输协议，默认 auto。遇到流式响应频繁中断的中转网关时，可尝试切换为 sse。",
+    hint: "默认 auto；流式响应频繁中断时可尝试 sse。",
   },
   {
     path: "httpIdleTimeoutMs",
     label: "HTTP 空闲超时",
     kind: "text",
     placeholder: "毫秒数，或 disabled 表示不超时",
-    hint: "HTTP 请求空闲超时时间（毫秒），填 disabled 禁用超时。适合长思考或响应较慢的网关。",
+    hint: "毫秒；填 disabled 禁用超时。",
   },
 ];
 
 const CODEMODE_OPTIONS: SettingOption[] = [
   UNSET_OPTION,
-  { value: "on", label: "on", sub: "保留普通工具调用，codemode 工具可用" },
-  { value: "only", label: "only", sub: "工具只能通过 codemode 脚本调用" },
+  { value: "on", label: "on", sub: "保留普通工具调用" },
+  { value: "only", label: "only", sub: "仅能通过脚本调用工具" },
 ];
 
 // 默认模型字段合并进「模型」页面上方
@@ -168,14 +170,14 @@ const MODEL_DEFAULT_FIELDS: FieldDef[] = [
     label: "默认模型",
     kind: "model",
     wide: true,
-    hint: "新会话启动时使用的模型；选择后同时写入 defaultProvider 与 defaultModel，当前打开的会话不会改变。",
+    hint: "新会话默认模型；不改变当前会话。",
   },
   {
     path: "defaultThinkingLevel",
     label: "默认思考强度",
     kind: "select",
     options: THINKING_OPTIONS,
-    hint: "新会话默认的思考/推理强度；仅当所选模型支持对应档位时生效，否则由 pi 自动降级。",
+    hint: "新会话默认强度；模型不支持时自动降级。",
   },
 ];
 
@@ -187,38 +189,38 @@ const CONFIG_PAGES: Record<ConfigTab, ConfigPage> = {
         label: "自动压缩上下文",
         kind: "tri",
         defaultValue: true,
-        hint: "上下文接近模型窗口上限时，自动把较早对话总结成摘要，避免超出上下文。",
+        hint: "接近窗口上限时自动总结较早对话。",
       },
       {
         path: "retry.enabled",
         label: "临时失败自动重试",
         kind: "tri",
         defaultValue: true,
-        hint: "请求遇到限流、网络抖动等临时错误时自动重试。",
+        hint: "遇到限流或网络抖动时自动重试。",
       },
     ],
-    advancedIntro: "高级：压缩与重试阈值（一般保持默认）",
+    advancedIntro: "高级：压缩与重试阈值",
     advancedFields: [
       {
         path: "compaction.reserveTokens",
         label: "触发压缩预留 tokens",
         kind: "number",
         placeholder: "16384",
-        hint: "可用上下文低于该 token 数时开始自动压缩（pi 默认 16384）。",
+        hint: "可用上下文低于此值时触发压缩（默认 16384）。",
       },
       {
         path: "compaction.keepRecentTokens",
         label: "压缩后保留 tokens",
         kind: "number",
         placeholder: "20000",
-        hint: "压缩时保留最近多少 token 的对话不被总结（pi 默认 20000）。",
+        hint: "保留最近多少 token 不总结（默认 20000）。",
       },
       {
         path: "retry.maxRetries",
         label: "最大重试次数",
         kind: "number",
         placeholder: "3",
-        hint: "一次请求最多自动重试几次（pi 默认 3）。",
+        hint: "单次请求最大重试次数（默认 3）。",
       },
     ],
   },
@@ -229,21 +231,21 @@ const CONFIG_PAGES: Record<ConfigTab, ConfigPage> = {
         label: "默认启用的工具",
         kind: "tools",
         wide: true,
-        hint: "点击切换工具；按 pi 的 +name / -name 规则在继承集合上增删，未勾选的工具不会开放给模型。",
+        hint: "点击切换；未选中的工具不开放给模型。",
       },
       {
         path: "enableSkillCommands",
         label: "技能斜杠命令",
         kind: "tri",
         defaultValue: true,
-        hint: "开启后技能可以注册为 /skill:name 斜杠命令，在输入框直接调用。",
+        hint: "允许技能注册为 /skill:name 命令。",
       },
       {
         path: "codemode.mode",
         label: "代码模式",
         kind: "select",
         options: CODEMODE_OPTIONS,
-        hint: "允许模型写 JavaScript 批量调用工具。on：保留普通工具调用；only：普通工具调用隐藏，只能经脚本调用。",
+        hint: "允许模型用 JavaScript 批量调用工具；only 时仅能通过脚本调用。",
       },
     ],
     advancedIntro: "高级：图片发送处理",
@@ -253,14 +255,14 @@ const CONFIG_PAGES: Record<ConfigTab, ConfigPage> = {
         label: "发送前自动缩放图片",
         kind: "tri",
         defaultValue: true,
-        hint: "把图片缩放到最长边不超过 2000px 再发给模型，减少 token 消耗（默认开启）。",
+        hint: "最长边缩放到 2000px 以内再发送（默认开启）。",
       },
       {
         path: "images.blockImages",
         label: "禁止向模型发送图片",
         kind: "tri",
         defaultValue: false,
-        hint: "开启后图片不会发送给模型。",
+        hint: "不向模型发送图片。",
       },
     ],
   },
@@ -287,45 +289,15 @@ interface NavItem {
   icon: ComponentType<IconProps>;
 }
 
-const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
-  {
-    label: "模型与扩展",
-    items: [
-      { key: "models", label: "模型", icon: SparkleIcon },
-      { key: "agents", label: "子代理", icon: ActivityIcon },
-      { key: "mcp", label: "MCP", icon: TerminalIcon },
-      { key: "skills", label: "技能", icon: BulbIcon },
-      { key: "plugins", label: "插件", icon: WrenchIcon },
-    ],
-  },
-  {
-    label: "偏好设置",
-    items: [
-      { key: "station", label: "界面", icon: LayoutIcon },
-      { key: "session", label: "会话", icon: ChatIcon },
-      { key: "tools", label: "工具", icon: WrenchIcon },
-    ],
-  },
-];
-
-const NAV_ITEMS: NavItem[] = NAV_GROUPS.flatMap((g) => g.items);
-const TAB_BY_KEY = new Map<Tab, NavItem>(NAV_ITEMS.map((item) => [item.key, item]));
-
-// 搜索可索引的全部 settings 字段（含高级折叠与模型页网络设置）
-const SEARCHABLE_FIELDS: { tab: Tab; field: FieldDef; advancedKey?: string }[] = [];
-for (const [tab, page] of Object.entries(CONFIG_PAGES) as [ConfigTab, ConfigPage][]) {
-  for (const field of page.fields) SEARCHABLE_FIELDS.push({ tab, field });
-  for (const field of page.advancedFields ?? []) SEARCHABLE_FIELDS.push({ tab, field, advancedKey: tab });
-}
-for (const field of NETWORK_FIELDS) SEARCHABLE_FIELDS.push({ tab: "models", field, advancedKey: "network" });
-
-// 界面页非 settings.json 字段的搜索关键词映射
-const STATION_SEARCH_ITEMS: { label: string; keywords: string }[] = [
-  { label: "界面语言", keywords: "语言 language lang 英文 中文" },
-  { label: "代码块自动换行", keywords: "代码 换行 wrap code" },
-  { label: "默认新会话目录", keywords: "目录 默认 cwd default dir" },
-  { label: "常用目录", keywords: "常用 目录 saved dirs 收藏" },
-  { label: "键盘快捷键", keywords: "快捷键 shortcut key 热键" },
+const NAV_ITEMS: NavItem[] = [
+  { key: "models", label: "模型", icon: SparkleIcon },
+  { key: "agents", label: "子代理", icon: ActivityIcon },
+  { key: "mcp", label: "MCP", icon: TerminalIcon },
+  { key: "skills", label: "技能", icon: BulbIcon },
+  { key: "plugins", label: "插件", icon: WrenchIcon },
+  { key: "station", label: "界面", icon: LayoutIcon },
+  { key: "session", label: "会话", icon: ChatIcon },
+  { key: "tools", label: "工具", icon: WrenchIcon },
 ];
 
 function isObj(v: unknown): v is Record<string, unknown> {
@@ -454,7 +426,7 @@ function fieldInputValue(field: FieldDef, value: unknown): string {
 const MODEL_UNSET_OPTION: SettingOption = {
   value: "",
   label: "自动选择",
-  sub: "不写入 defaultProvider / defaultModel，由 pi 自动选择可用模型",
+  sub: "由 pi 自动选择可用模型",
 };
 
 interface ChangeRow {
@@ -576,13 +548,13 @@ export function SettingsDialog({
   sessionRunning,
   sidebarOffset = 0,
   codeWrap,
+  initialTab,
   onApplyStation,
   onClose,
 }: SettingsDialogProps) {
   const tr = useT();
   const lang = useLang();
-  const [tab, setTab] = useState<Tab>("models");
-  const [navQuery, setNavQuery] = useState("");
+  const [tab, setTab] = useState<Tab>(initialTab ?? "models");
   const [scope, setScope] = useState<ConfigScope>("user");
   const [data, setData] = useState<ConfigSettingsResponse | null>(null);
   const [draft, setDraft] = useState<Record<string, unknown>>({});
@@ -606,7 +578,6 @@ export function SettingsDialog({
   const [stationMsg, setStationMsg] = useState<string | null>(null);
   const [trustingProject, setTrustingProject] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState<Record<string, boolean>>({});
-  const [highlight, setHighlight] = useState<{ path: string; tick: number } | null>(null);
 
   const [manageData, setManageData] = useState<ManageOverview | null>(null);
   const [manageLoading, setManageLoading] = useState(false);
@@ -669,7 +640,7 @@ export function SettingsDialog({
   }, [tab, cwd, manageData]);
 
   async function restartAllHosts() {
-    if (!window.confirm(tr("重启全部 RPC host？正在运行的会话输出会被中断（草稿会话会被跳过）。"))) return;
+    if (!(await askConfirm(tr("重启全部 RPC host？正在运行的会话输出会被中断（草稿会话会被跳过）。"), { danger: true }))) return;
     setRestartAllBusy(true);
     setStatus(null);
     setError(null);
@@ -726,8 +697,8 @@ export function SettingsDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cwd]);
 
-  function requestClose() {
-    if (dirty && !window.confirm(tr("有未保存的修改，确定关闭设置？"))) return;
+  async function requestClose() {
+    if (dirty && !(await askConfirm(tr("有未保存的修改，确定关闭设置？"), { danger: true }))) return;
     onClose();
   }
 
@@ -742,10 +713,10 @@ export function SettingsDialog({
     return () => window.removeEventListener("keydown", onKey);
   });
 
-  function changeScope(next: ConfigScope) {
+  async function changeScope(next: ConfigScope) {
     if (next === scope) return;
     if (next === "project" && !data?.project) return;
-    if (dirty && !window.confirm(tr("当前作用域有未保存的修改，切换会丢弃这些修改，确定继续？"))) return;
+    if (dirty && !(await askConfirm(tr("当前作用域有未保存的修改，切换会丢弃这些修改，确定继续？"), { danger: true }))) return;
     const nextFile = next === "project" ? data?.project : data?.user;
     const base = nextFile?.settings ?? {};
     const cloned = cloneJsonObject(base);
@@ -812,22 +783,6 @@ export function SettingsDialog({
   function toggleAdvanced(key: string) {
     setAdvancedOpen((prev) => ({ ...prev, [key]: !prev[key] }));
   }
-
-  function jumpToField(targetTab: Tab, fieldPath: string, advKey?: string) {
-    setTab(targetTab);
-    setNavQuery("");
-    setError(null);
-    if (advKey) setAdvancedOpen((prev) => ({ ...prev, [advKey]: true }));
-    setHighlight({ path: fieldPath, tick: Date.now() });
-  }
-
-  useEffect(() => {
-    if (!highlight) return;
-    const selector = `.set-body [data-field-path="${CSS.escape(highlight.path)}"]`;
-    document.querySelector(selector)?.scrollIntoView({ block: "center", behavior: "smooth" });
-    const timer = window.setTimeout(() => setHighlight(null), 2400);
-    return () => window.clearTimeout(timer);
-  }, [highlight]);
 
   function updateModel(value: string) {
     let provider = "";
@@ -1135,9 +1090,9 @@ export function SettingsDialog({
       <div className="set-banner warn set-trust-banner">
         <span className="set-trust-text">
           {data.trust === false
-            ? tr("该项目在 trust.json 中被拒绝信任，pi 不会加载项目 .pi 配置。")
-            : tr("该项目尚未记录信任决定；RPC 模式的 pi 不会弹出信任提示，项目配置默认不会加载。")}
-          {tr("点击右侧按钮授权（保存到 trust.json），重启 RPC host 后项目配置生效。")}
+            ? tr("该项目已被拒绝信任，pi 不会加载项目配置。")
+            : tr("项目尚未信任；RPC 模式下不会自动加载项目配置。")}
+          {tr("授权后重启 RPC host 生效。")}
         </span>
         <button
           type="button"
@@ -1227,12 +1182,7 @@ export function SettingsDialog({
     const wide = Boolean(field.wide) || field.kind === "tools" || field.kind === "model";
     const modified = isFieldModified(field, draft, baseRef.current);
     const explicit = hasExplicitField(field, draft);
-    let hint = tr(field.hint);
-    if (field.kind === "model") {
-      hint += ` ${data?.modelsSource === "rpc"
-        ? tr("候选来自当前运行中的 pi 会话（get_available_models 已校准）。")
-        : tr("候选来自 models.json 与 pi 模型缓存；打开会话后会校准。")}`;
-    }
+    const hint = tr(field.hint);
     let leading: ReactNode;
     if (field.path === "defaultThinkingLevel") leading = <BulbIcon />;
     else if (field.path === "defaultModel") leading = <SparkleIcon />;
@@ -1287,7 +1237,7 @@ export function SettingsDialog({
       <div
         key={field.path}
         data-field-path={field.path}
-        className={`set-field ${wide ? "wide" : ""} ${field.kind === "tools" ? "free" : ""} ${highlight?.path === field.path ? "flash" : ""}`}
+        className={`set-field ${wide ? "wide" : ""} ${field.kind === "tools" ? "free" : ""}`}
       >
         <div className="set-field-head">
           <span className="set-field-label">
@@ -1367,7 +1317,7 @@ export function SettingsDialog({
           <div className="set-field">
             <div className="set-field-head">
               <span className="set-field-label">{tr("界面语言")}</span>
-              <HintDot text={tr("选择 Pi Station 界面的显示语言，保存在当前浏览器 localStorage。")} />
+              <HintDot text={tr("界面显示语言，保存在当前浏览器。")} />
             </div>
             <div className="set-field-control">
               <SettingSelect
@@ -1384,7 +1334,7 @@ export function SettingsDialog({
           <div className="set-field">
             <div className="set-field-head">
               <span className="set-field-label">{tr("代码块自动换行")}</span>
-              <HintDot text={tr("关闭时代码块保持单行并横向滚动；该偏好只保存在当前浏览器。")} />
+              <HintDot text={tr("仅保存在当前浏览器。")} />
             </div>
             <div className="set-field-control">
               <SettingSelect
@@ -1404,7 +1354,7 @@ export function SettingsDialog({
           <div className="set-field">
             <div className="set-field-head">
               <span className="set-field-label">{tr("默认新会话目录")}</span>
-              <HintDot text={`${tr("打开界面时没有选中任何会话，新建会话会优先使用这个目录。")} ${tr("侧栏宽度可拖拽边缘调整、双击分隔线复位。")}`} />
+              <HintDot text={tr("没有选中会话时，新建会话优先使用此目录。")} />
             </div>
             <div className="set-field-control">
               <input
@@ -1439,7 +1389,7 @@ export function SettingsDialog({
           <div className="set-field wide free">
             <div className="set-field-head">
               <span className="set-field-label">{tr("常用目录")}</span>
-              <HintDot text={tr("{n} 个，可在新建会话的目录选择器中使用", { n: savedDirs.length })} />
+              <HintDot text={tr("{n} 个，可在新建会话时选择", { n: savedDirs.length })} />
             </div>
             <div className="set-field-control">
               <input
@@ -1621,18 +1571,20 @@ export function SettingsDialog({
     } else {
       body = (
         <div className="mg-model-lib-page">
-          {renderScopeRow()}
-          {renderTrustBanner()}
-          {currentFile?.error && (
-            <div className="set-banner warn">
-              {tr("settings.json 解析失败：{error}", { error: currentFile.error })}
+          <div className="mg-model-top">
+            {renderScopeRow()}
+            {renderTrustBanner()}
+            {currentFile?.error && (
+              <div className="set-banner warn">
+                {tr("settings.json 解析失败：{error}", { error: currentFile.error })}
+              </div>
+            )}
+            <div className="set-fields mg-default-model-fields">
+              {MODEL_DEFAULT_FIELDS.map(renderField)}
             </div>
-          )}
-          <div className="set-fields mg-default-model-fields">
-            {MODEL_DEFAULT_FIELDS.map(renderField)}
+            {renderAdvancedSection("network", "高级：网络与连接", NETWORK_FIELDS)}
           </div>
           <div className="mg-lib-section">
-            <div className="set-group-title">{tr("供应商与模型")}</div>
             <ManagePanels
               tab="models"
               cwd={cwd}
@@ -1642,7 +1594,6 @@ export function SettingsDialog({
               onReload={reloadManage}
             />
           </div>
-          {renderAdvancedSection("network", "高级：网络与连接", NETWORK_FIELDS)}
         </div>
       );
     }
@@ -1680,15 +1631,28 @@ export function SettingsDialog({
       />
       <div className="set-dialog" role="dialog" aria-modal="true" aria-label={tr("设置")}>
         <div className="set-head">
-          <span className="set-title">
-            <SettingsIcon size={14} />
-            {tr("设置")}
-          </span>
-          {dirty && <span className="set-dirty">{tr("未保存")}</span>}
+          <span className="set-title">{tr("设置")}</span>
+          <nav className="set-tabs" aria-label={tr("设置导航")}>
+            {NAV_ITEMS.map((item) => {
+              const ItemIcon = item.icon;
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  className={`set-tab ${tab === item.key ? "on" : ""}`}
+                  aria-current={tab === item.key ? "page" : undefined}
+                  onClick={() => switchTab(item.key)}
+                >
+                  <ItemIcon size={16} />
+                  <span>{tr(item.label)}</span>
+                </button>
+              );
+            })}
+          </nav>
           <span className="set-head-spacer" />
           <button
             type="button"
-            className="icon-btn"
+            className="icon-btn set-close"
             onClick={requestClose}
             aria-label={tr("关闭设置")}
             title={tr("关闭 (Esc)")}
@@ -1697,94 +1661,8 @@ export function SettingsDialog({
           </button>
         </div>
 
-        <div className="set-layout">
-          <nav className="set-nav" aria-label={tr("设置导航")}>
-            <input
-              className="set-nav-search"
-              value={navQuery}
-              onChange={(e) => setNavQuery(e.target.value)}
-              placeholder={tr("搜索设置…")}
-              aria-label={tr("搜索设置")}
-            />
-            {(() => {
-              const q = navQuery.trim().toLowerCase();
-              const renderNavButton = (item: NavItem) => {
-                const ItemIcon = item.icon;
-                return (
-                  <button
-                    key={item.key}
-                    type="button"
-                    className={`set-nav-item ${tab === item.key ? "on" : ""}`}
-                    aria-current={tab === item.key ? "page" : undefined}
-                    onClick={() => switchTab(item.key)}
-                  >
-                    <ItemIcon size={14} />
-                    {tr(item.label)}
-                  </button>
-                );
-              };
-              if (!q) {
-                return NAV_GROUPS.map((group) => (
-                  <div className="set-nav-group" key={group.label}>
-                    <div className="set-nav-group-label">{tr(group.label)}</div>
-                    {group.items.map(renderNavButton)}
-                  </div>
-                ));
-              }
-
-              const hitTabs = NAV_ITEMS.filter((item) =>
-                `${tr(item.label)} ${item.label} ${item.key}`.toLowerCase().includes(q),
-              );
-              const hitFields = SEARCHABLE_FIELDS.filter(({ field }) =>
-                `${tr(field.label)} ${field.label} ${tr(field.hint)} ${field.hint} ${field.path}`
-                  .toLowerCase()
-                  .includes(q),
-              );
-              const hitStation = STATION_SEARCH_ITEMS.filter((it) =>
-                `${tr(it.label)} ${it.keywords}`.toLowerCase().includes(q),
-              );
-              const empty = hitTabs.length === 0 && hitFields.length === 0 && hitStation.length === 0;
-
-              return (
-                <>
-                  {hitTabs.map(renderNavButton)}
-                  {(hitFields.length > 0 || hitStation.length > 0) && (
-                    <div className="set-nav-group">
-                      <div className="set-nav-group-label">{tr("匹配字段")}</div>
-                      {hitFields.map(({ tab: fieldTab, field, advancedKey }) => (
-                        <button
-                          key={`${fieldTab}:${field.path}`}
-                          type="button"
-                          className="set-nav-item set-nav-field-item"
-                          onClick={() => jumpToField(fieldTab, field.path, advancedKey)}
-                        >
-                          <span className="set-nav-field-label">{tr(field.label)}</span>
-                          <span className="set-nav-field-tab">{tr(TAB_BY_KEY.get(fieldTab)?.label ?? fieldTab)}</span>
-                        </button>
-                      ))}
-                      {hitStation.map((it) => (
-                        <button
-                          key={it.label}
-                          type="button"
-                          className="set-nav-item set-nav-field-item"
-                          onClick={() => {
-                            setTab("station");
-                            setNavQuery("");
-                          }}
-                        >
-                          <span className="set-nav-field-label">{tr(it.label)}</span>
-                          <span className="set-nav-field-tab">{tr("界面")}</span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                  {empty && <div className="set-nav-empty">{tr("无匹配设置项")}</div>}
-                </>
-              );
-            })()}
-          </nav>
           <div className="set-main">
-            <div className="set-body">{body}</div>
+            <div className={`set-body ${isManageTab ? "set-body-plain" : "set-body-page"}`}>{body}</div>
 
             {(isConfigTab || isModelLibTab) && renderRestorePanel()}
             {(isConfigTab || isModelLibTab) && !restoreCandidate && renderRestart()}
@@ -1799,7 +1677,12 @@ export function SettingsDialog({
                   type="button"
                   className="set-mini-btn"
                   onClick={() => {
-                    if (dirty && !window.confirm(tr("重新加载会丢弃未保存的修改，继续？"))) return;
+                    if (dirty) {
+                      void askConfirm(tr("重新加载会丢弃未保存的修改，继续？"), { danger: true }).then((ok) => {
+                        if (ok) void loadConfig(scope);
+                      });
+                      return;
+                    }
                     void loadConfig(scope);
                   }}
                 >
@@ -1872,9 +1755,8 @@ export function SettingsDialog({
             </>
           )}
         </div>
-          </div>
-        </div>
       </div>
+    </div>
     </div>
   );
 }

@@ -9,3 +9,9 @@ pi-session-*.html
 
 # npm pack artifacts
 *.tgz
+
+# Local pi agent workspace settings
+.pi/
+
+# Local generated artifacts
+outputs/
