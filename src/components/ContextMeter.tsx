@@ -222,7 +222,7 @@ export function ContextMeter({
         onClick={() => setOpen((v) => !v)}
         title={tr("上下文窗口占用与会话统计")}
       >
-        <GaugeIcon size={13} />
+        <GaugeIcon size={14} />
         {label}
       </button>
       {open && (

@@ -446,7 +446,7 @@ export function Sidebar({
             onClick={() => toggleSelect(s.id)}
           >
             <span className={`checkbox${checked ? " checked" : ""}`}>
-              {checked && <CheckIcon size={11} />}
+              {checked && <CheckIcon size={12} />}
             </span>
             <span className="session-name">{tr(s.name)}</span>
           </button>
@@ -669,10 +669,10 @@ export function Sidebar({
                   onClick={() => toggleProject(cwd)}
                 >
                   <span className="repo-caret">
-                    {isCollapsed ? <ChevronRightIcon size={13} /> : <ChevronDownIcon size={13} />}
+                    {isCollapsed ? <ChevronRightIcon size={14} /> : <ChevronDownIcon size={14} />}
                   </span>
                   <span className={`repo-folder ${isCollapsed ? "collapsed" : ""}`}>
-                    {isCollapsed ? <FolderIcon size={15} /> : <FolderOpenIcon size={15} />}
+                    {isCollapsed ? <FolderIcon size={14} /> : <FolderOpenIcon size={14} />}
                   </span>
                   <span className="repo-name">{tr(project)}</span>
                 </button>
@@ -771,7 +771,7 @@ export function Sidebar({
               <span className="repo-caret">
                 {showArchived ? <ChevronDownIcon size={12} /> : <ChevronRightIcon size={12} />}
               </span>
-              <ArchiveIcon size={13} />
+              <ArchiveIcon size={14} />
               <span>{tr("已归档")}</span>
               <span className="sb-archived-count">{archivedSessions.length}</span>
             </button>
@@ -985,7 +985,7 @@ export function Sidebar({
             title={tr("设置 (⌘,)")}
             onClick={onOpenSettings}
           >
-            <SettingsIcon size={15} />
+            <SettingsIcon size={14} />
             <span>{tr("设置")}</span>
           </button>
         </div>

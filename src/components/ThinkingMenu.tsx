@@ -79,7 +79,7 @@ export function ThinkingMenu({ cwd, sessionFile, level, onPicked }: ThinkingMenu
               onClick={() => void pick(lv)}
             >
               <span className="model-name">{lv}</span>
-              {lv === level && <CheckIcon size={13} className="model-check" />}
+              {lv === level && <CheckIcon size={14} className="model-check" />}
             </button>
           ))}
         </div>

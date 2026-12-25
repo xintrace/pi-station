@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, rm, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -216,6 +216,51 @@ test("server: 安全校验、ETag 与崩溃兜底", async (t) => {
     assert.equal(res.status, 200);
     const text = await res.text();
     assert.ok(text.includes("<!doctype html>") || text.includes("<!DOCTYPE html>"));
+  });
+
+  await t.test("新建会话返回 pi 默认模型与思考强度，且已信任项目级配置可覆盖", async () => {
+    await writeFile(
+      join(agentDir, "settings.json"),
+      JSON.stringify({ defaultProvider: "kimi", defaultModel: "kimi-k2", defaultThinkingLevel: "low" }) + "\n",
+    );
+    const create = () =>
+      fetch(`${BASE}/api/sessions/new`, {
+        method: "POST",
+        headers: { "content-type": "application/json", Origin: BASE },
+        body: JSON.stringify({ cwd: projectDir }),
+      });
+    const res = await create();
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.model, "kimi/kimi-k2");
+    assert.equal(body.thinkingLevel, "low");
+    assert.ok(body.key, "应返回新会话 host key");
+
+    await writeFile(join(agentDir, "trust.json"), JSON.stringify({ [await realpath(projectDir)]: true }) + "\n");
+    await mkdir(join(projectDir, ".pi"), { recursive: true });
+    await writeFile(
+      join(projectDir, ".pi", "settings.json"),
+      JSON.stringify({
+        defaultProvider: "openai",
+        defaultModel: "gpt-5",
+        modelThinkingLevels: { "openai/gpt-5": "high" },
+      }) + "\n",
+    );
+    const res2 = await create();
+    assert.equal(res2.status, 200);
+    const body2 = await res2.json();
+    assert.equal(body2.model, "openai/gpt-5");
+    assert.equal(body2.thinkingLevel, "high");
+
+    // 未配置 defaultThinkingLevel 时回退 pi 默认档位 medium，避免新会话等待加载
+    await rm(join(projectDir, ".pi", "settings.json"), { force: true });
+    await rm(join(agentDir, "trust.json"), { force: true });
+    await writeFile(join(agentDir, "settings.json"), JSON.stringify({ defaultProvider: "kimi", defaultModel: "kimi-k2" }) + "\n");
+    const res3 = await create();
+    assert.equal(res3.status, 200);
+    const body3 = await res3.json();
+    assert.equal(body3.model, "kimi/kimi-k2");
+    assert.equal(body3.thinkingLevel, "medium");
   });
 });
 

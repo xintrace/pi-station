@@ -107,7 +107,7 @@ export function SideChatPanel({ cwd, sessionFile = null, active }: SideChatPanel
                 title={tr("关闭侧边聊天")}
                 onClick={() => closeChat(chat.id)}
               >
-                <CloseIcon size={10} />
+                <CloseIcon size={12} />
               </button>
             </div>
           );

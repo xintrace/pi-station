@@ -79,13 +79,14 @@ export function cleanStatusText(raw: string): string {
 }
 
 /** 浏览器桌面通知：未授权或环境不支持时静默跳过 */
-export function desktopNotify(title: string, body: string, tag?: string) {
+export function desktopNotify(title: string, body: string, tag?: string, onOpen?: () => void) {
   if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
   try {
     const n = new Notification(title, { body, tag });
     n.onclick = () => {
       window.focus();
       n.close();
+      onOpen?.();
     };
   } catch {
     // 部分环境（如无权限的 iframe）会抛错，忽略

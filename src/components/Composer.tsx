@@ -434,7 +434,7 @@ export function Composer({
             <span>{tr("排队 {n} 条", { n: queue.length })}</span>
             {onClearQueue && (
               <button type="button" className="queue-clear" onClick={() => void onClearQueue()}>
-                <TrashIcon size={11} />
+                <TrashIcon size={12} />
                 {tr("清空")}
               </button>
             )}
@@ -517,7 +517,7 @@ export function Composer({
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => applyFileSuggestion(p)}
                 >
-                  <span className="slash-name"><FileTypeIcon path={p} size={12} />{base}</span>
+                  <span className="slash-name"><FileTypeIcon path={p} size={14} />{base}</span>
                   {dir && <span className="slash-desc">{dir}</span>}
                 </button>
               );
@@ -548,7 +548,7 @@ export function Composer({
             <div className="quote-strip" aria-label={tr("待发送引用")}>
               {quotes.map((q) => (
                 <div key={q.id} className="quote-chip">
-                  <ChatIcon size={11} className="quote-chip-icon" />
+                  <ChatIcon size={12} className="quote-chip-icon" />
                   <span className="quote-chip-text">{q.text}</span>
                   <button
                     type="button"
@@ -557,7 +557,7 @@ export function Composer({
                     title={tr("移除")}
                     onClick={() => onRemoveQuote?.(q.id)}
                   >
-                    <CloseIcon size={10} />
+                    <CloseIcon size={12} />
                   </button>
                 </div>
               ))}
@@ -575,7 +575,7 @@ export function Composer({
                     title={tr("移除")}
                     onClick={() => onRemoveImage?.(img.id)}
                   >
-                    <CloseIcon size={10} />
+                    <CloseIcon size={12} />
                   </button>
                 </div>
               ))}
@@ -585,7 +585,7 @@ export function Composer({
             <div className="file-strip" aria-label={tr("待上传文件")}>
               {files.map((f) => (
                 <div key={f.id} className="file-chip" title={f.name}>
-                  <FileTypeIcon path={f.name} size={12} className="file-chip-icon" />
+                  <FileTypeIcon path={f.name} size={14} className="file-chip-icon" />
                   <span className="file-chip-name">{f.name}</span>
                   <span className="file-chip-size">{formatFileSize(f.size)}</span>
                   <button
@@ -595,7 +595,7 @@ export function Composer({
                     title={tr("移除")}
                     onClick={() => onRemoveFile?.(f.id)}
                   >
-                    <CloseIcon size={10} />
+                    <CloseIcon size={12} />
                   </button>
                 </div>
               ))}
@@ -780,11 +780,11 @@ export function Composer({
           disabled={disabled}
           onClick={() => fileInputRef.current?.click()}
         >
-          <PaperclipIcon size={15} />
+          <PaperclipIcon size={16} />
         </button>
         {running && onAbort ? (
           <button type="button" className="send-btn abort" aria-label={tr("中断")} title={tr("中断 (Esc)")} onClick={() => void onAbort()}>
-            <StopIcon size={13} />
+            <StopIcon size={14} />
           </button>
         ) : (
           <button
@@ -794,7 +794,7 @@ export function Composer({
             disabled={disabled || (!value.trim() && images.length === 0 && files.length === 0 && quotes.length === 0)}
             onClick={() => void submit()}
           >
-            <ArrowUpIcon size={15} />
+            <ArrowUpIcon size={16} />
           </button>
         )}
       </div>

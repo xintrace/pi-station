@@ -104,7 +104,7 @@ const UserMessage = memo(function UserMessage({
             {sessionRefs.map((r, i) => (
               <details key={`${r.id}-${i}`} className="file-ref session-ref">
                 <summary title={tr("点击展开/收起引用的会话历史")}>
-                  <span className="file-ref-caret"><ChevronRightIcon size={11} /></span>
+                  <span className="file-ref-caret"><ChevronRightIcon size={12} /></span>
                   <ChatIcon size={12} className="file-ref-icon" />
                   <span className="file-ref-name">#{r.title}</span>
                   <span className="file-ref-meta">
@@ -122,8 +122,8 @@ const UserMessage = memo(function UserMessage({
             {refs.map((r, i) => (
               <details key={`${r.name}-${i}`} className="file-ref">
                 <summary title={tr("点击展开/收起引用的文件内容")}>
-                  <span className="file-ref-caret"><ChevronRightIcon size={11} /></span>
-                  <FileTypeIcon path={r.name} size={12} className="file-ref-icon" />
+                  <span className="file-ref-caret"><ChevronRightIcon size={12} /></span>
+                  <FileTypeIcon path={r.name} size={14} className="file-ref-icon" />
                   <span className="file-ref-name">@{r.name}</span>
                   <span className="file-ref-meta">{tr("{n} 行", { n: r.content.split("\n").length })}</span>
                 </summary>
@@ -325,7 +325,7 @@ const ToolRow = memo(function ToolRow({ tool }: { tool: ToolPart }) {
         <span className="arrow"><ChevronRightIcon size={12} /></span>
         {(() => {
           const ToolIcon = toolKindIcon(tool.name);
-          return <ToolIcon size={13} className="tool-icon" />;
+          return <ToolIcon size={14} className="tool-icon" />;
         })()}
         <span className="name">{tool.name}</span>
         <span className="arg">{tool.arg}</span>
@@ -673,7 +673,7 @@ function EditedFilesSection({ files, onOpenFile }: { files: RoundFileChange[]; o
             setOpenMap(next);
           }}
         >
-          <DiffIcon size={11} />
+          <DiffIcon size={12} />
           <span>{allOpen ? tr("收起 diff") : tr("查看本轮 diff")}</span>
         </button>
       </div>
@@ -691,7 +691,7 @@ function EditedFilesSection({ files, onOpenFile }: { files: RoundFileChange[]; o
                   aria-expanded={isOpen}
                   onClick={() => setOpenMap((prev) => ({ ...prev, [f.path]: !prev[f.path] }))}
                 >
-                  {isOpen ? <ChevronDownIcon size={11} /> : <ChevronRightIcon size={11} />}
+                  {isOpen ? <ChevronDownIcon size={12} /> : <ChevronRightIcon size={12} />}
                 </button>
                 <button
                   type="button"
@@ -825,7 +825,7 @@ function RoundFooter({
             disabled={savingLabel}
             onClick={() => void toggleLabel()}
           >
-            <BookmarkIcon size={11} filled={Boolean(currentPiLabel)} />
+            <BookmarkIcon size={12} filled={Boolean(currentPiLabel)} />
             <span>{currentPiLabel || tr("标签")}</span>
           </button>
         )}
@@ -1694,7 +1694,7 @@ export function ChatThread({
                     <GitBranchIcon size={12} />
                     <span className="branch-btn-name">{viewedBranch?.name ?? tr("分支")}</span>
                     {viewingHistory && <span className="branch-ro">{tr("历史分支（只读）")}</span>}
-                    <ChevronDownIcon size={11} />
+                    <ChevronDownIcon size={12} />
                   </button>
                   {branchMenuOpen && (
                     <div className="branch-menu" role="menu">
@@ -1908,7 +1908,7 @@ export function ChatThread({
       )}
       {!atBottom && (
         <button type="button" className="scroll-jump" onClick={jumpToBottom} title={tr("回到底部")}>
-          <ArrowDownIcon size={13} />
+          <ArrowDownIcon size={14} />
           {streaming ? tr("有输出，回到底部") : tr("回到底部")}
         </button>
       )}

@@ -1450,6 +1450,30 @@ function writeConfigFile(file, settings) {
   return withFileLock(file, () => writeConfigFileUnlocked(file, settings));
 }
 
+// 新会话启动时的默认模型与思考强度：按 pi 的 settings 合并规则读取用户级与已信任项目级配置，
+// 让前端在 host ready 前就显示正确默认值，避免先闪当前会话模型再切默认模型
+async function resolveNewSessionDefaults(cwd) {
+  const merged = { ...(await readConfigFile(userSettingsPath())).settings };
+  if ((await readProjectTrustDecision(cwd)) === true) {
+    Object.assign(merged, (await readConfigFile(projectSettingsPath(cwd))).settings);
+  }
+  const provider = typeof merged.defaultProvider === "string" ? merged.defaultProvider.trim() : "";
+  const model = typeof merged.defaultModel === "string" ? merged.defaultModel.trim() : "";
+  const modelKey = model ? (provider ? `${provider}/${model}` : model) : "";
+  let thinkingLevel = "";
+  if (provider && model && isPlainObject(merged.modelThinkingLevels)) {
+    const perModel = merged.modelThinkingLevels[`${provider}/${model}`];
+    if (typeof perModel === "string") thinkingLevel = perModel;
+  }
+  if (!thinkingLevel && typeof merged.defaultThinkingLevel === "string") {
+    thinkingLevel = merged.defaultThinkingLevel;
+  }
+  // 未配置默认思考强度时回退到 pi 的默认档位（tui 同款 DEFAULT_THINKING_LEVEL），
+  // 这样新会话无需等待 host ready 的 rpcState 就能显示可用档位
+  if (!thinkingLevel) thinkingLevel = "medium";
+  return { model: modelKey, thinkingLevel };
+}
+
 // ===== 资源管理（模型 / 子代理 / MCP / 技能 / 插件） =====
 
 const MAX_MANAGE_TEXT = 1024 * 1024;
@@ -2057,7 +2081,8 @@ async function handleRequest(req, res, url, path) {
       // 不再额外发 new_session / get_state（省去等扩展初始化的 1~2 秒），立即把 key 交给前端。
       const key = `new:${cwd}:${Date.now()}`;
       startHost(cwd, key);
-      return json(res, 200, { key, cwd, cancelled: false });
+      const defaults = await resolveNewSessionDefaults(cwd).catch(() => ({ model: "", thinkingLevel: "" }));
+      return json(res, 200, { key, cwd, cancelled: false, ...defaults });
     } catch (e) {
       return json(res, 502, { error: String(e) });
     }

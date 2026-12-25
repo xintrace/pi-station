@@ -1165,7 +1165,7 @@ function AgentsPanel({ cwd, data, onNotify, onError, onReload, onDirtyChange }: 
             {shown.length === 0 && <div className="mg-empty">{tr("没有匹配的子代理")}</div>}
           </div>
           <button type="button" className="mg-side-add" onClick={startCreate}>
-            <PlusIcon size={13} />
+            <PlusIcon size={14} />
             {tr("新建子代理")}
           </button>
         </div>
@@ -1291,7 +1291,7 @@ function AgentsPanel({ cwd, data, onNotify, onError, onReload, onDirtyChange }: 
                       disabled={busy}
                       onClick={() => void remove()}
                     >
-                      <TrashIcon size={13} />
+                      <TrashIcon size={14} />
                       {tr("删除")}
                     </button>
                     <button
@@ -1622,7 +1622,7 @@ function McpPanel({ cwd, data, onNotify, onError, onReload, onDirtyChange }: Pan
         {mode === "view" && (
           <>
             <button type="button" className="set-mini-btn" onClick={() => setMode("add")} disabled={busy}>
-              <PlusIcon size={13} />
+              <PlusIcon size={14} />
               {tr("添加服务器")}
             </button>
             <button type="button" className="set-mini-btn" onClick={startEditJson} disabled={busy}>
@@ -1859,7 +1859,7 @@ function McpPanel({ cwd, data, onNotify, onError, onReload, onDirtyChange }: Pan
                       {tests[`${effectiveScope}:${name}`]?.loading ? tr("测试中…") : tr("测试连接")}
                     </button>
                     <button type="button" className="btn" disabled={busy} onClick={() => void removeServer(name)}>
-                      <TrashIcon size={13} />
+                      <TrashIcon size={14} />
                       {tr("移除")}
                     </button>
                     <span className="mg-muted">{tr("测试不修改文件；保存修改后需重启 RPC host 或 /reload 生效。")}</span>
@@ -2062,7 +2062,7 @@ function SkillsPanel({ cwd, data, onNotify, onError, onReload, onDirtyChange }: 
         <span className="mg-muted">{tr("共 {n} 个", { n: skills.length })}</span>
         <span className="mg-spacer" />
         <button type="button" className="set-mini-btn" onClick={startCreate}>
-          <PlusIcon size={13} />
+          <PlusIcon size={14} />
           {tr("新建技能")}
         </button>
       </div>
@@ -2163,7 +2163,7 @@ function SkillsPanel({ cwd, data, onNotify, onError, onReload, onDirtyChange }: 
                 {canEdit && (
                   <>
                     <button type="button" className="set-mini-btn danger" disabled={busy} onClick={() => void remove()}>
-                      <TrashIcon size={13} />
+                      <TrashIcon size={14} />
                       {tr("删除")}
                     </button>
                     <button type="button" className="btn primary" disabled={busy || !dirty} onClick={() => void save()}>
@@ -2452,7 +2452,7 @@ function PluginsPanel({ cwd, data, onNotify, onError, onReload, onDirtyChange }:
         </span>
         <span className="mg-spacer" />
         <button type="button" className="set-mini-btn" onClick={() => setSelection({ kind: "add" })}>
-          <PlusIcon size={13} />
+          <PlusIcon size={14} />
           {tr("添加包")}
         </button>
       </div>
@@ -2677,7 +2677,7 @@ function PluginsPanel({ cwd, data, onNotify, onError, onReload, onDirtyChange }:
                     if (selection?.kind === "package") void removePackage(selection.scope, selectedPkg);
                   }}
                 >
-                  <TrashIcon size={13} />
+                  <TrashIcon size={14} />
                   {tr("移除")}
                 </button>
                 <span className="mg-muted">

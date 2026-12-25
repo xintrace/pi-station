@@ -381,20 +381,12 @@ export function ProviderEditor({
               onChange={setBuiltinId}
             />
           </div>
-          {selectedBuiltin && (
+          {selectedBuiltin && (hasStoredKey || envFound.length > 0) && (
             <div className="pv-meta">
-              <span className="mg-tag">{selectedBuiltin.id}</span>
-              {selectedBuiltin.defaultApi && <span className="mg-tag">{selectedBuiltin.defaultApi}</span>}
-              <span className="mg-tag">{tr("{n} 个模型", { n: selectedBuiltin.modelCount })}</span>
               {hasStoredKey && <span className="mg-pill ok">{tr("API Key 已配置")}</span>}
               {envFound.length > 0 && (
                 <span className="mg-pill ok" title={envFound.join(", ")}>
                   {tr("环境变量 {name}", { name: envFound[0] ?? "" })}
-                </span>
-              )}
-              {envKeys.length > 0 && (
-                <span className="pv-hint" title={envKeys.join(", ")}>
-                  {envKeys.join(", ")}
                 </span>
               )}
             </div>

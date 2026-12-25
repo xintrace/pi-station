@@ -1,5 +1,5 @@
+import { FileArchive } from "lucide-react";
 import {
-  ArchiveIcon,
   AudioFileIcon,
   BracesFileIcon,
   CodeFileIcon,
@@ -85,10 +85,10 @@ export function fileTypeKind(path: string): FileTypeKind {
   return EXT_KIND[lower.slice(dot + 1)] ?? "other";
 }
 
-/** 按文件类型显示不同图标的文件图标 */
+/** 按文件类型显示不同图标的文件图标（统一最小 14px，保证内部符号清晰） */
 export function FileTypeIcon({
   path,
-  size = 12,
+  size = 14,
   className,
 }: {
   path: string;
@@ -115,7 +115,7 @@ export function FileTypeIcon({
     case "slide":
       return <SlideFileIcon size={size} className={cls} />;
     case "archive":
-      return <ArchiveIcon size={size} className={cls} />;
+      return <FileArchive size={size} strokeWidth={2} className={cls} />;
     case "audio":
       return <AudioFileIcon size={size} className={cls} />;
     case "video":

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { fetchProviders, saveOnboarding, type ProvidersResponse } from "../api";
+import { CheckIcon } from "./Icons";
 import { ProviderEditor } from "./ProviderEditor";
 import { useT } from "../i18n";
 
@@ -225,7 +226,7 @@ export function Onboarding({ onFinish }: OnboardingProps) {
           <>
             <div className="ob-done">
               <div className="ob-done-title">
-                <span className="ob-done-badge">✓</span>
+                <span className="ob-done-badge"><CheckIcon size={14} /></span>
                 {tr("供应商「{id}」已保存", { id: saved.id })}
               </div>
               <p className="ob-sub">

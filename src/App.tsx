@@ -128,6 +128,10 @@ export function App() {
   } | null>(null);
   /** 后台会话完成后标记（侧栏绿点），选中会话时清除 */
   const [doneFiles, setDoneFiles] = useState<Set<string>>(() => new Set());
+  /** 浏览器 tab 标题的基础文案（扩展 setTitle 可修改） */
+  const [baseTitle, setBaseTitle] = useState("Pi Station");
+  /** 用户不在页面时任务完成，在 tab 标题上显示「✓」提示；切回页面后清除 */
+  const [tabDone, setTabDone] = useState(false);
   const [streaming, setStreaming] = useState(false);
   const [pendingSend, setPendingSend] = useState(false);
   const [outgoing, setOutgoing] = useState<OutgoingMessage[]>([]);
@@ -558,7 +562,7 @@ export function App() {
           return next;
         });
       } else if (method === "setTitle") {
-        document.title = typeof rec.title === "string" && rec.title ? rec.title : "Pi Station";
+        setBaseTitle(typeof rec.title === "string" && rec.title ? rec.title : "Pi Station");
       } else if (method === "set_editor_text") {
         if (typeof rec.text === "string") {
           const keys = [String(rec._sessionFile ?? ""), String(rec._key ?? "")];
@@ -596,7 +600,13 @@ export function App() {
         const name = (curNow && isActive ? curNow.name : sessionsRef.current.find((s) => s.file === sf)?.name) ?? tr("后台会话");
         const title = String(rec.title ?? "");
         notify(tr("「{name}」{kind}", { name, kind }), "warning");
-        desktopNotify(tr("Pi Station · {kind}", { kind }), `${name}${title ? ` — ${title}` : ""}`, `ui-${String(rec.id ?? key)}`);
+        const hostKey = typeof rec._key === "string" ? rec._key : undefined;
+        desktopNotify(
+          tr("Pi Station · {kind}", { kind }),
+          `${name}${title ? ` — ${title}` : ""}`,
+          `ui-${String(rec.id ?? key)}`,
+          () => jumpToNotifiedSession(sf, hostKey),
+        );
       }
       return;
     }
@@ -606,13 +616,15 @@ export function App() {
       const curHostKey = curNow ? hostKeyByDraftIdRef.current.get(curNow.id) : undefined;
       const sf = typeof rec._sessionFile === "string" ? rec._sessionFile : "";
       const isActive = Boolean(curNow && (sf === curNow.file || rec._key === curNow.file || (curHostKey && rec._key === curHostKey)));
+      // 用户切到别的标签页或窗口失焦时，在浏览器 tab 标题上留完成提示
+      if (document.visibilityState === "hidden" || !document.hasFocus()) setTabDone(true);
       if (sf && !isActive) {
         setDoneFiles((prev) => (prev.has(sf) ? prev : new Set([...prev, sf])));
         const name = sessionsRef.current.find((s) => s.file === sf)?.name ?? tr("后台会话");
         notify(tr("「{name}」已完成", { name }));
-        desktopNotify(tr("会话完成"), name, `done-${sf}`);
+        desktopNotify(tr("会话完成"), name, `done-${sf}`, () => jumpToNotifiedSession(sf, rec._key ? String(rec._key) : undefined));
       } else if (isActive && document.visibilityState === "hidden") {
-        desktopNotify(tr("会话完成"), curNow?.name ?? "", `done-${sf}`);
+        desktopNotify(tr("会话完成"), curNow?.name ?? "", `done-${sf}`, () => jumpToNotifiedSession(sf, rec._key ? String(rec._key) : undefined));
       }
     }
     const cur = activeRef.current;
@@ -906,7 +918,8 @@ export function App() {
     setToasts([]);
     setExtWidgets({});
     setRetryInfo(null);
-    document.title = "Pi Station";
+    setBaseTitle("Pi Station");
+    setTabDone(false);
     setRenaming(false);
     setStateModel("");
     setThinkingLevel("");
@@ -937,12 +950,28 @@ export function App() {
       .catch(() => {});
   }
 
-  // 有未回答的扩展请求时在标题前加「●」提醒（切到别的标签页也能注意到）
+  // 有未回答的扩展请求时在标题前加「●」提醒；页面外任务完成时加「✓」提示（切回页面后清除）
   const pendingUiCount = Object.keys(uiRequests).length;
   useEffect(() => {
-    const base = document.title.replace(/^●\s*(?:\(\d+\)\s*)?/, "");
-    document.title = pendingUiCount > 0 ? `● ${pendingUiCount > 1 ? `(${pendingUiCount}) ` : ""}${base}` : base;
-  }, [pendingUiCount]);
+    let prefix = "";
+    if (pendingUiCount > 0) prefix += `● ${pendingUiCount > 1 ? `(${pendingUiCount}) ` : ""}`;
+    if (tabDone) prefix += `✓ ${tr("已完成")} · `;
+    document.title = `${prefix}${baseTitle}`;
+  }, [pendingUiCount, tabDone, baseTitle, tr]);
+
+  // 切回当前标签页或窗口重新聚焦后，清除 tab 完成提示
+  useEffect(() => {
+    const clearOnReturn = () => setTabDone(false);
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") setTabDone(false);
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("focus", clearOnReturn);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("focus", clearOnReturn);
+    };
+  }, []);
 
   // 中断键跟随 pi 的 keybindings.json（app.interrupt），读不到时默认 Esc
   useEffect(() => {
@@ -1135,6 +1164,25 @@ export function App() {
     setFileOpenRequest({ path, cwd, tick: Date.now() });
   }
 
+  // 点击浏览器桌面通知后跳回对应对话（正式会话或草稿会话均可）
+  function jumpToNotifiedSession(sessionFile?: string, hostKey?: string) {
+    const target =
+      sessionsRef.current.find((s) => (sessionFile && s.file === sessionFile) || (hostKey && s.file === hostKey)) ??
+      draftsRef.current.find(
+        (d) =>
+          (sessionFile && d.file === sessionFile) ||
+          (hostKey && (d.file === hostKey || hostKeyByDraftIdRef.current.get(d.id) === hostKey)),
+      );
+    if (!target) {
+      notify(tr("未找到该会话，可能已被删除"), "warning");
+      return;
+    }
+    if (activeRef.current?.id !== target.id) {
+      selectSession(target);
+    }
+    setFocusTick((v) => v + 1);
+  }
+
   function selectSession(s: SessionSummary) {
     pickedOnce.current = true;
     setActiveId(s.id);
@@ -1165,19 +1213,18 @@ export function App() {
       setDrafts((prev) => prev.filter((d) => !staleIds.has(d.id)));
     }
 
-    // 立即在前端切出新会话界面，不等后台进程；后台进程起来后回填 host key 与模型
+    // 立即在前端切出新会话界面，不等后台进程；后台进程起来后回填 host key 与默认模型。
+    // 新会话使用 pi 的默认模型，不继承当前会话的模型/思考强度，避免先显示旧值再切换
     const localId = `${DRAFT_PREFIX}local:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`;
     const placeholderFile = `local-draft:${localId}`;
-    const inheritedModel = stateModel || current?.model || null;
-    const inheritedThinking = thinkingLevel || current?.thinkingLevel || "";
     const summary: SessionSummary = {
       id: localId,
       file: placeholderFile,
       cwd: target,
       name: "新会话",
       title: "新会话",
-      model: inheritedModel,
-      thinkingLevel: inheritedThinking,
+      model: null,
+      thinkingLevel: "",
       messageCount: 0,
       mtime: Date.now(),
     };
@@ -1188,14 +1235,29 @@ export function App() {
     // 恢复同目录上次未发送的新会话草稿
     const parkedDraft = readParkedDraft(target);
     if (parkedDraft) setInput(parkedDraft, localId);
-    if (inheritedModel) setStateModel(inheritedModel);
-    if (inheritedThinking) setThinkingLevel(inheritedThinking);
 
     const p = rpcNewSession(target)
       .then((res) => {
         if (res.cancelled) return "";
         hostKeyByDraftIdRef.current.set(localId, res.key);
-        setDrafts((prev) => prev.map((d) => (d.id === localId ? { ...d, file: res.key } : d)));
+        const defaultModel = res.model || null;
+        const defaultThinking = res.thinkingLevel ? String(res.thinkingLevel) : "";
+        setDrafts((prev) =>
+          prev.map((d) =>
+            d.id === localId
+              ? {
+                  ...d,
+                  file: res.key,
+                  model: defaultModel ?? d.model,
+                  thinkingLevel: defaultThinking || d.thinkingLevel,
+                }
+              : d,
+          ),
+        );
+        if (activeRef.current?.id === localId) {
+          if (defaultModel) setStateModel(defaultModel);
+          if (defaultThinking) setThinkingLevel(defaultThinking);
+        }
         // 后台预取一次状态（pi ready 后返回），把准确的默认模型/思考强度填上
         void rpcState(res.cwd, res.key)
           .then((st) => {
@@ -1243,7 +1305,25 @@ export function App() {
           return "";
         }
         hostKeyByDraftIdRef.current.set(draftId, res.key);
-        setDrafts((prev) => prev.map((d) => (d.id === draftId ? { ...d, file: res.key, cwd: res.cwd } : d)));
+        const defaultModel = res.model || null;
+        const defaultThinking = res.thinkingLevel ? String(res.thinkingLevel) : "";
+        setDrafts((prev) =>
+          prev.map((d) =>
+            d.id === draftId
+              ? {
+                  ...d,
+                  file: res.key,
+                  cwd: res.cwd,
+                  model: defaultModel ?? d.model,
+                  thinkingLevel: defaultThinking || d.thinkingLevel,
+                }
+              : d,
+          ),
+        );
+        if (activeRef.current?.id === draftId) {
+          if (defaultModel) setStateModel(defaultModel);
+          if (defaultThinking) setThinkingLevel(defaultThinking);
+        }
         // 关掉旧目录的草稿 host（仅限非落盘的新 host）
         if (oldHostKey && !oldHostKey.endsWith(".jsonl") && oldHostKey !== res.key) {
           void rpcClose(oldHostKey).catch(() => {});
@@ -2278,7 +2358,7 @@ export function App() {
         {(error || rpcError) && <div className="placeholder">{error ?? tr("RPC 错误：{error}", { error: String(rpcError) })}</div>}
         {toasts.map((t) => (
           <div key={t.id} className={`notice ${t.type}`}>
-            {t.type === "error" || t.type === "warning" ? <AlertIcon size={13} /> : <InfoIcon size={13} />}
+            {t.type === "error" || t.type === "warning" ? <AlertIcon size={14} /> : <InfoIcon size={14} />}
             <span>{t.message}</span>
           </div>
         ))}
@@ -2325,7 +2405,7 @@ export function App() {
         {retryInfo && (
           <div className="ui-request retry-bar">
             <span className="ui-request-text">
-              <RefreshIcon size={13} />
+              <RefreshIcon size={14} />
               {tr("自动重试中")}
               {retryInfo.attempt
                 ? tr("（第 {a}/{m} 次）", {
@@ -2504,7 +2584,6 @@ export function App() {
             activeSession={activeSavedSession}
             knownCwds={knownCwds}
             defaultCwd={defaultCwd}
-            savedDirs={savedDirs}
             sessionRunning={streaming || pendingSend || Boolean(bashRun)}
             sidebarOffset={sbOpen ? sbWidth : 0}
             codeWrap={codeWrap}

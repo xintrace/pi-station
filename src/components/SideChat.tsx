@@ -294,7 +294,7 @@ export function SideChat({ cwd, sessionFile = null, active, onTitle }: SideChatP
         {!cwd && <div className="empty">{tr("未选择会话")}</div>}
         {cwd && empty && (
           <div className="side-chat-empty">
-            <ChatIcon size={22} />
+            <ChatIcon size={20} />
             <p>{tr("侧边聊天")}</p>
             <span>
               {sessionFile
@@ -373,7 +373,7 @@ export function SideChat({ cwd, sessionFile = null, active, onTitle }: SideChatP
             title={tr("停止")}
             onClick={() => void stop()}
           >
-            <StopIcon size={13} />
+            <StopIcon size={14} />
           </button>
         ) : (
           <button

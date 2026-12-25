@@ -44,7 +44,7 @@ function FileRow({ name, path, dir, tag, active, onOpen }: FileRowProps) {
       onClick={() => onOpen(path)}
     >
       <span className="file-icon">
-        {dir ? <FolderIcon size={13} /> : <FileIcon size={13} />}
+        {dir ? <FolderIcon size={14} /> : <FileIcon size={14} />}
       </span>
       <span className="file-name">
         {dir ? `${name}/` : name}
@@ -281,7 +281,7 @@ export function ContextPanel({ open, cwd, sessionFile = null, openRequest = null
                 className={`tab ${tab === t.id ? "active" : ""}`}
                 onClick={() => setTab(t.id)}
               >
-                <TabIcon size={13} />
+                <TabIcon size={14} />
                 {tr(t.label)}
                 {t.id === "diff" && changedFiles.length > 0 && (
                   <span className="tab-count">{changedFiles.length}</span>

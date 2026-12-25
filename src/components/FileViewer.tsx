@@ -243,16 +243,16 @@ export function FileViewer({ cwd, path }: { cwd: string; path: string }) {
         </span>
         {isMarkdown && (
           <button type="button" className={`viewer-tab with-icon ${mode === "preview" ? "active" : ""}`} onClick={() => setMode("preview")}>
-            <EyeIcon size={11} />
+            <EyeIcon size={12} />
             {tr("预览")}
           </button>
         )}
         <button type="button" className={`viewer-tab with-icon ${mode === "content" ? "active" : ""}`} onClick={() => setMode("content")}>
-          <FileIcon size={11} />
+          <FileIcon size={12} />
           {tr("内容")}
         </button>
         <button type="button" className={`viewer-tab with-icon ${mode === "diff" ? "active" : ""}`} onClick={() => setMode("diff")}>
-          <DiffIcon size={11} />
+          <DiffIcon size={12} />
           Diff
         </button>
         {mode === "diff" && diffStats && (diffStats.add > 0 || diffStats.del > 0) && (

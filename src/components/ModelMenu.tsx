@@ -205,7 +205,7 @@ export function ModelMenu({ cwd, sessionFile, label, onPicked }: ModelMenuProps)
                 >
                   <span className="model-name">{m.name || m.id}</span>
                   <span className="model-id">{m.provider}/{m.id}</span>
-                  {isActive(m) && <CheckIcon size={13} className="model-check" />}
+                  {isActive(m) && <CheckIcon size={14} className="model-check" />}
                 </button>
               </Fragment>
             ))}

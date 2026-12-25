@@ -18,13 +18,13 @@ import {
   AlertIcon,
   ArrowRightIcon,
   BulbIcon,
-  ChatIcon,
   CheckIcon,
   CloseIcon,
   LayoutIcon,
   SparkleIcon,
   TerminalIcon,
   WrenchIcon,
+  ChevronRightIcon,
   type IconProps,
 } from "./Icons";
 import { ManagePanels, type ManageTabKey } from "./ManagePanels";
@@ -63,7 +63,6 @@ interface SettingsDialogProps {
   activeSession: ActiveSessionInfo | null;
   knownCwds: string[];
   defaultCwd: string;
-  savedDirs: string[];
   sessionRunning: boolean;
   /** 侧栏展开时的宽度，用于把弹窗对齐到会话内容列而非整个视口 */
   sidebarOffset?: number;
@@ -77,8 +76,7 @@ interface SettingsDialogProps {
   onClose: () => void;
 }
 
-type ConfigTab = "session" | "tools";
-type Tab = ConfigTab | "station" | ManageTabKey;
+type Tab = "general" | ManageTabKey;
 
 const MANAGE_TAB_KEYS: string[] = ["models", "agents", "mcp", "skills", "plugins"];
 function isManageTabKey(tab: Tab): tab is ManageTabKey {
@@ -98,12 +96,6 @@ interface FieldDef {
   defaultValue?: boolean;
   /** 仅允许写入用户级 settings.json（如 httpProxy） */
   userOnly?: boolean;
-}
-
-interface ConfigPage {
-  fields: FieldDef[];
-  advancedIntro?: string;
-  advancedFields?: FieldDef[];
 }
 
 const PI_DEFAULT_TOOLS = ["read", "bash", "edit", "write"];
@@ -196,94 +188,97 @@ const MODEL_DEFAULT_FIELDS: FieldDef[] = [
   },
 ];
 
-const CONFIG_PAGES: Record<ConfigTab, ConfigPage> = {
-  session: {
-    fields: [
-      {
-        path: "compaction.enabled",
-        label: "自动压缩上下文",
-        kind: "tri",
-        defaultValue: true,
-        hint: "接近窗口上限时自动总结较早对话。",
-      },
-      {
-        path: "retry.enabled",
-        label: "临时失败自动重试",
-        kind: "tri",
-        defaultValue: true,
-        hint: "遇到限流或网络抖动时自动重试。",
-      },
-    ],
-    advancedIntro: "高级：压缩与重试阈值",
-    advancedFields: [
-      {
-        path: "compaction.reserveTokens",
-        label: "触发压缩预留 tokens",
-        kind: "number",
-        placeholder: "16384",
-        hint: "可用上下文低于此值时触发压缩（默认 16384）。",
-      },
-      {
-        path: "compaction.keepRecentTokens",
-        label: "压缩后保留 tokens",
-        kind: "number",
-        placeholder: "20000",
-        hint: "保留最近多少 token 不总结（默认 20000）。",
-      },
-      {
-        path: "retry.maxRetries",
-        label: "最大重试次数",
-        kind: "number",
-        placeholder: "3",
-        hint: "单次请求最大重试次数（默认 3）。",
-      },
-    ],
+const SESSION_ADVANCED_FIELDS: FieldDef[] = [
+  {
+    path: "compaction.reserveTokens",
+    label: "触发压缩预留 tokens",
+    kind: "number",
+    placeholder: "16384",
+    hint: "可用上下文低于此值时触发压缩（默认 16384）。",
   },
-  tools: {
-    fields: [
-      {
-        path: "defaultTools",
-        label: "默认启用的工具",
-        kind: "tools",
-        wide: true,
-        hint: "点击切换；未选中的工具不开放给模型。",
-      },
-      {
-        path: "enableSkillCommands",
-        label: "技能斜杠命令",
-        kind: "tri",
-        defaultValue: true,
-        hint: "允许技能注册为 /skill:name 命令。",
-      },
-      {
-        path: "codemode.mode",
-        label: "代码模式",
-        kind: "select",
-        options: CODEMODE_OPTIONS,
-        hint: "允许模型用 JavaScript 批量调用工具；only 时仅能通过脚本调用。",
-      },
-    ],
-    advancedIntro: "高级：图片发送处理",
-    advancedFields: [
-      {
-        path: "images.autoResize",
-        label: "发送前自动缩放图片",
-        kind: "tri",
-        defaultValue: true,
-        hint: "最长边缩放到 2000px 以内再发送（默认开启）。",
-      },
-      {
-        path: "images.blockImages",
-        label: "禁止向模型发送图片",
-        kind: "tri",
-        defaultValue: false,
-        hint: "不向模型发送图片。",
-      },
-    ],
+  {
+    path: "compaction.keepRecentTokens",
+    label: "压缩后保留 tokens",
+    kind: "number",
+    placeholder: "20000",
+    hint: "保留最近多少 token 不总结（默认 20000）。",
   },
-};
+  {
+    path: "retry.maxRetries",
+    label: "最大重试次数",
+    kind: "number",
+    placeholder: "3",
+    hint: "单次请求最大重试次数（默认 3）。",
+  },
+];
 
-// 左侧菜单按使用优先级排序：核心配置（模型/会话/工具）在前，能力扩展（子代理/MCP/技能/插件）居中，界面与通知偏好在后；无分组小标签/分割线
+const TOOL_ADVANCED_FIELDS: FieldDef[] = [
+  {
+    path: "images.autoResize",
+    label: "发送前自动缩放图片",
+    kind: "tri",
+    defaultValue: true,
+    hint: "最长边缩放到 2000px 以内再发送（默认开启）。",
+  },
+  {
+    path: "images.blockImages",
+    label: "禁止向模型发送图片",
+    kind: "tri",
+    defaultValue: false,
+    hint: "不向模型发送图片。",
+  },
+];
+
+// 常规页的高级设置分组：从「模型 / 会话 / 工具」页集中到这里
+const GENERAL_ADVANCED_GROUPS: { key: string; title: string; fields: FieldDef[] }[] = [
+  { key: "network", title: "网络与连接", fields: NETWORK_FIELDS },
+  { key: "session", title: "压缩与重试", fields: SESSION_ADVANCED_FIELDS },
+  { key: "tools", title: "图片发送", fields: TOOL_ADVANCED_FIELDS },
+];
+
+// 原「会话」「工具」页的基础配置项，合并到「常规」页（界面偏好之后、高级设置之前）
+const SESSION_FIELDS: FieldDef[] = [
+  {
+    path: "compaction.enabled",
+    label: "自动压缩上下文",
+    kind: "tri",
+    defaultValue: true,
+    hint: "接近窗口上限时自动总结较早对话。",
+  },
+  {
+    path: "retry.enabled",
+    label: "临时失败自动重试",
+    kind: "tri",
+    defaultValue: true,
+    hint: "遇到限流或网络抖动时自动重试。",
+  },
+];
+
+const TOOL_FIELDS: FieldDef[] = [
+  {
+    path: "defaultTools",
+    label: "默认启用的工具",
+    kind: "tools",
+    wide: true,
+    hint: "点击切换；未选中的工具不开放给模型。",
+  },
+  {
+    path: "enableSkillCommands",
+    label: "技能斜杠命令",
+    kind: "tri",
+    defaultValue: true,
+    hint: "允许技能注册为 /skill:name 命令。",
+  },
+  {
+    path: "codemode.mode",
+    label: "代码模式",
+    kind: "select",
+    options: CODEMODE_OPTIONS,
+    hint: "允许模型用 JavaScript 批量调用工具；only 时仅能通过脚本调用。",
+  },
+];
+
+// 左侧菜单：常规（界面+会话+工具合并）、模型在前，能力扩展（子代理/MCP/技能/插件）在后
 // 快捷键一览（展示用，实际绑定见 App / Composer / Sidebar）
 const SHORTCUTS: [string, string][] = [
   ["⌘ B", "展开 / 收起侧边栏"],
@@ -306,14 +301,12 @@ interface NavItem {
 }
 
 const NAV_ITEMS: NavItem[] = [
+  { key: "general", label: "常规", icon: LayoutIcon },
   { key: "models", label: "模型", icon: SparkleIcon },
   { key: "agents", label: "子代理", icon: ActivityIcon },
   { key: "mcp", label: "MCP", icon: TerminalIcon },
   { key: "skills", label: "技能", icon: BulbIcon },
   { key: "plugins", label: "插件", icon: WrenchIcon },
-  { key: "station", label: "界面", icon: LayoutIcon },
-  { key: "session", label: "会话", icon: ChatIcon },
-  { key: "tools", label: "工具", icon: WrenchIcon },
 ];
 
 function isObj(v: unknown): v is Record<string, unknown> {
@@ -461,9 +454,9 @@ interface SavePayload {
 
 const FIELD_BY_PATH = new Map<string, FieldDef>();
 for (const field of MODEL_DEFAULT_FIELDS) FIELD_BY_PATH.set(field.path, field);
-for (const page of Object.values(CONFIG_PAGES)) {
-  for (const field of page.fields) FIELD_BY_PATH.set(field.path, field);
-  for (const field of page.advancedFields ?? []) FIELD_BY_PATH.set(field.path, field);
+for (const field of [...SESSION_FIELDS, ...TOOL_FIELDS]) FIELD_BY_PATH.set(field.path, field);
+for (const group of GENERAL_ADVANCED_GROUPS) {
+  for (const field of group.fields) FIELD_BY_PATH.set(field.path, field);
 }
 for (const field of NETWORK_FIELDS) FIELD_BY_PATH.set(field.path, field);
 const EXTRA_FIELD_LABELS: Record<string, string> = {
@@ -564,7 +557,6 @@ export function SettingsDialog({
   activeSession,
   knownCwds,
   defaultCwd,
-  savedDirs,
   sessionRunning,
   sidebarOffset = 0,
   codeWrap,
@@ -579,7 +571,7 @@ export function SettingsDialog({
   const langPref = useLangPreference();
   const initialCached =
     cachedConfigSettings && cachedConfigSettings.cwd === cwd ? cachedConfigSettings.data : null;
-  const [tab, setTab] = useState<Tab>(initialTab ?? "models");
+  const [tab, setTab] = useState<Tab>(initialTab ?? "general");
   const [scope, setScope] = useState<ConfigScope>("user");
   const [data, setData] = useState<ConfigSettingsResponse | null>(initialCached);
   const [draft, setDraft] = useState<Record<string, unknown>>(() =>
@@ -605,7 +597,6 @@ export function SettingsDialog({
     changes: ChangeRow[];
   } | null>(null);
 
-  const [newDir, setNewDir] = useState("");
   const [stationMsg, setStationMsg] = useState<string | null>(null);
   const [trustingProject, setTrustingProject] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState<Record<string, boolean>>({});
@@ -619,7 +610,7 @@ export function SettingsDialog({
     scope === "project" ? (data?.project ?? null) : (data?.user ?? null);
   const isManageTab = isManageTabKey(tab);
   const isModelLibTab = tab === "models";
-  const isConfigTab = !isManageTab && tab !== "station";
+  const isConfigTab = tab === "general";
 
   const manageNotify = useCallback((msg: string) => {
     setStatus(msg);
@@ -786,7 +777,7 @@ export function SettingsDialog({
     const performSwitch = () => {
       setError(null);
       setStatus(null);
-      if (next === "station") setStationMsg(null);
+      if (next === "general") setStationMsg(null);
       if (currentDirty) {
         // 丢弃旧页草稿后清掉对应脏标记
         setManageDirty((prev) => (prev[tab] ? { ...prev, [tab]: false } : prev));
@@ -842,8 +833,8 @@ export function SettingsDialog({
     markChanged();
   }
 
-  function toggleAdvanced(key: string) {
-    setAdvancedOpen((prev) => ({ ...prev, [key]: !prev[key] }));
+  function toggleAdvanced(key: string, currentOpen: boolean) {
+    setAdvancedOpen((prev) => ({ ...prev, [key]: !currentOpen }));
   }
 
   function updateModel(value: string) {
@@ -1076,16 +1067,7 @@ export function SettingsDialog({
       fontSize: FONT_SIZE_DEFAULT,
       chatWidth: CHAT_WIDTH_DEFAULT,
     });
-    setStationMsg(tr("已恢复默认界面设置（常用目录已保留）"));
-  }
-
-  function addStationDir() {
-    const dir = newDir.trim();
-    if (!dir) return;
-    const next = savedDirs.includes(dir) ? savedDirs : [...savedDirs, dir];
-    onApplyStation({ savedDirs: next });
-    setNewDir("");
-    setStationMsg(null);
+    setStationMsg(tr("已恢复默认界面设置"));
   }
 
   async function handleTrustProject() {
@@ -1336,49 +1318,7 @@ export function SettingsDialog({
     );
   }
 
-  function renderCollapseHeader(_key: string, label: string, open: boolean, onToggle: () => void) {
-    return (
-      <button
-        type="button"
-        className="set-advanced-toggle"
-        aria-expanded={open}
-        onClick={onToggle}
-      >
-        <span className={`set-advanced-caret ${open ? "open" : ""}`} aria-hidden="true">▸</span>
-        <span>{tr(label)}</span>
-      </button>
-    );
-  }
-
-  function renderAdvancedSection(key: string, intro: string | undefined, fields: FieldDef[] | undefined) {
-    if (!fields || fields.length === 0) return null;
-    const open = Boolean(advancedOpen[key]);
-    return (
-      <div className="set-advanced">
-        {renderCollapseHeader(key, intro ?? "高级设置", open, () => toggleAdvanced(key))}
-        {open && <div className="set-fields set-advanced-body">{fields.map(renderField)}</div>}
-      </div>
-    );
-  }
-
-  function renderFieldTab(page: ConfigPage, tabKey: ConfigTab) {
-    return (
-      <>
-        {renderScopeRow()}
-        {renderTrustBanner()}
-        {currentFile?.error && (
-          <div className="set-banner warn">
-            {tr("原文件解析失败：{error}。可从 .bak 恢复备份，或直接保存覆盖原文件（原文件会备份为 .bak）。", { error: translateServerError(currentFile.error) })}
-          </div>
-        )}
-        <div className="set-fields">{page.fields.map(renderField)}</div>
-        {renderAdvancedSection(tabKey, page.advancedIntro, page.advancedFields)}
-      </>
-    );
-  }
-
-  function renderStationTab() {
-    const shortcutsOpen = Boolean(advancedOpen.shortcuts);
+  function renderStationFields() {
     return (
       <>
         <div className="set-fields">
@@ -1534,74 +1474,6 @@ export function SettingsDialog({
               )}
             </div>
           </div>
-          <div className="set-field wide free">
-            <div className="set-field-head">
-              <span className="set-field-label">{tr("常用目录")}</span>
-              <HintDot text={tr("{n} 个，可在新建会话时选择", { n: savedDirs.length })} />
-            </div>
-            <div className="set-field-control">
-              <input
-                value={newDir}
-                placeholder={tr("添加常用目录路径")}
-                aria-label={tr("添加常用目录")}
-                onChange={(e) => setNewDir(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    addStationDir();
-                  }
-                }}
-              />
-              <button
-                type="button"
-                className="set-mini-btn"
-                disabled={!newDir.trim()}
-                onClick={addStationDir}
-              >
-                {tr("添加")}
-              </button>
-            </div>
-            <div className="set-dir-list">
-              {savedDirs.length === 0 ? (
-                <div className="set-empty">{tr("暂无常用目录")}</div>
-              ) : (
-                savedDirs.map((dir) => (
-                  <div className="set-dir-item" key={dir}>
-                    <span className="set-dir-path" title={dir}>
-                      {dir}
-                    </span>
-                    <button
-                      type="button"
-                      className="set-mini-btn"
-                      onClick={() => {
-                        onApplyStation({ savedDirs: savedDirs.filter((d) => d !== dir) });
-                        setStationMsg(null);
-                      }}
-                    >
-                      {tr("移除")}
-                    </button>
-                  </div>
-                ))
-              )}
-            </div>
-          </div>
-        </div>
-        <div className="set-advanced">
-          {renderCollapseHeader("shortcuts", "键盘快捷键（界面任意位置可用）", shortcutsOpen, () => toggleAdvanced("shortcuts"))}
-          {shortcutsOpen && (
-            <div className="set-kbd-list set-advanced-body">
-              {SHORTCUTS.map(([keys, desc]) => (
-                <div className="set-kbd-row" key={keys}>
-                  <span className="set-kbd-keys">
-                    {keys.split(" ").map((k) => (
-                      <kbd key={k}>{k}</kbd>
-                    ))}
-                  </span>
-                  <span className="set-kbd-desc">{tr(desc)}</span>
-                </div>
-              ))}
-            </div>
-          )}
         </div>
         <div className="set-station-actions">
           <button type="button" className="btn" onClick={resetStation}>
@@ -1609,6 +1481,103 @@ export function SettingsDialog({
           </button>
           {stationMsg && <span className="set-status-inline">{stationMsg}</span>}
         </div>
+      </>
+    );
+  }
+
+  // 可折叠分组头：箭头 + 标题（可选右侧说明气泡，并列放置避免按钮嵌套）
+  function renderGroupHead(key: string, label: string, open: boolean, hint?: string) {
+    return (
+      <div className="set-group-head">
+        <button
+          type="button"
+          className="set-group-toggle"
+          aria-expanded={open}
+          onClick={() => toggleAdvanced(key, open)}
+        >
+          <span className={`set-advanced-caret ${open ? "open" : ""}`} aria-hidden="true"><ChevronRightIcon size={12} /></span>
+          <span>{tr(label)}</span>
+        </button>
+        {hint && <HintDot text={tr(hint)} />}
+      </div>
+    );
+  }
+
+  function renderFieldGroup(key: string, label: string, fields: FieldDef[], defaultOpen = true) {
+    const open = advancedOpen[key] ?? defaultOpen;
+    return (
+      <div className="set-group">
+        {renderGroupHead(key, label, open)}
+        {open && <div className="set-fields">{fields.map(renderField)}</div>}
+      </div>
+    );
+  }
+
+  // 键盘快捷键放在常规页最底部
+  function renderShortcuts() {
+    const shortcutsOpen = advancedOpen.shortcuts ?? false;
+    return (
+      <div className="set-group">
+        {renderGroupHead("shortcuts", "键盘快捷键（界面任意位置可用）", shortcutsOpen)}
+        {shortcutsOpen && (
+          <div className="set-kbd-list set-advanced-body">
+            {SHORTCUTS.map(([keys, desc]) => (
+              <div className="set-kbd-row" key={keys}>
+                <span className="set-kbd-keys">
+                  {keys.split(" ").map((k) => (
+                    <kbd key={k}>{k}</kbd>
+                  ))}
+                </span>
+                <span className="set-kbd-desc">{tr(desc)}</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // 常规页：界面 / 会话 / 工具默认展开、可收起；高级设置默认收起
+  function renderGeneralTab() {
+    const stationOpen = advancedOpen["sec-station"] ?? true;
+    const advOpen = advancedOpen["sec-advanced"] ?? false;
+    return (
+      <>
+        <div className="set-group set-group-first">
+          {renderGroupHead("sec-station", "界面", stationOpen)}
+          {stationOpen && renderStationFields()}
+        </div>
+        {loading && !data ? (
+          <div className="set-empty">{tr("加载中…")}</div>
+        ) : data ? (
+          <>
+            {renderScopeRow()}
+            {renderTrustBanner()}
+            {currentFile?.error && (
+              <div className="set-banner warn">
+                {tr("原文件解析失败：{error}。可从 .bak 恢复备份，或直接保存覆盖原文件（原文件会备份为 .bak）。", { error: translateServerError(currentFile.error) })}
+              </div>
+            )}
+            {renderFieldGroup("sec-session", "会话", SESSION_FIELDS)}
+            {renderFieldGroup("sec-tools", "工具", TOOL_FIELDS)}
+            <div className="set-group">
+              {renderGroupHead("sec-advanced", "高级设置", advOpen, "以下配置写入 settings.json，按用户级 / 项目级保存后生效。")}
+              {advOpen && (
+                <>
+                  {GENERAL_ADVANCED_GROUPS.map((group) => (
+                    <div key={group.key} className="set-subgroup">
+                      <div className="set-group-title">{tr(group.title)}</div>
+                      <div className="set-fields">{group.fields.map(renderField)}</div>
+                    </div>
+                  ))}
+                </>
+              )}
+            </div>
+          </>
+        ) : (
+          <div className="set-empty">{tr("配置加载失败")}</div>
+        )}
+        {renderShortcuts()}
       </>
     );
   }
@@ -1711,7 +1680,7 @@ export function SettingsDialog({
 
   let body: ReactNode;
   let bodyPlaceholder = false;
-  if (tab === "station") body = renderStationTab();
+  if (tab === "general") body = renderGeneralTab();
   else if (isModelLibTab) {
     if (loading && !data) {
       bodyPlaceholder = true;
@@ -1733,7 +1702,6 @@ export function SettingsDialog({
             <div className="set-fields mg-default-model-fields">
               {MODEL_DEFAULT_FIELDS.map(renderField)}
             </div>
-            {renderAdvancedSection("network", "高级：网络与连接", NETWORK_FIELDS)}
           </div>
           <div className="mg-lib-section">
             {manageData ? (
@@ -1777,11 +1745,7 @@ export function SettingsDialog({
         />
       );
     }
-  } else if (loading && !data) {
-    bodyPlaceholder = true;
-    body = <div className="set-empty">{tr("加载中…")}</div>;
-  } else if (data) body = renderFieldTab(CONFIG_PAGES[tab], tab);
-  else {
+  } else {
     bodyPlaceholder = true;
     body = <div className="set-empty">{tr("配置加载失败")}</div>;
   }
@@ -1811,7 +1775,7 @@ export function SettingsDialog({
                   aria-current={tab === item.key ? "page" : undefined}
                   onClick={() => switchTab(item.key)}
                 >
-                  <ItemIcon size={16} />
+                  <ItemIcon size={14} />
                   <span>{tr(item.label)}</span>
                   {manageDirty[item.key] && <span className="set-dirty-dot" title={tr("有未保存的修改")} />}
                 </button>
@@ -1881,14 +1845,6 @@ export function SettingsDialog({
               >
                 {restartAllBusy ? tr("重启中…") : tr("重启 RPC 服务")}
               </button>
-              <span className="set-foot-spacer" />
-              <button type="button" className="btn" onClick={requestClose}>
-                {tr("关闭")}
-              </button>
-            </>
-          )}
-          {tab === "station" && (
-            <>
               <span className="set-foot-spacer" />
               <button type="button" className="btn" onClick={requestClose}>
                 {tr("关闭")}
