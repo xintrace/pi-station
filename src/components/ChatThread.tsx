@@ -560,6 +560,8 @@ function collectRoundStats(round: Message[]): RoundStats {
       if (part.status === "err") s.toolErrors += 1;
     }
   }
+  // 手动终止（aborted）不算模型出错：已显示「已中止」徽标，不再提示错误信息
+  if (s.stopReason === "aborted") s.errorMessage = null;
   if (startTs !== null && endTs !== null && endTs >= startTs) {
     s.durationSec = Math.round((endTs - startTs) / 100) / 10;
   }

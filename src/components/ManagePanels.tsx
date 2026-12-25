@@ -23,6 +23,7 @@ import {
   type ManageSkillInfo,
 } from "../api";
 import { PlusIcon, TrashIcon } from "./Icons";
+import { Markdown } from "../markdown";
 import { SettingSelect } from "./SettingSelect";
 import { useT } from "../i18n";
 
@@ -1098,6 +1099,7 @@ function SkillsPanel({ cwd, data, onNotify, onError, onReload }: PanelProps) {
   const [draft, setDraft] = useState("");
   const [dirty, setDirty] = useState(false);
   const [loadingContent, setLoadingContent] = useState(Boolean(first));
+  const [viewMode, setViewMode] = useState<"preview" | "raw">("preview");
   const [creating, setCreating] = useState<{ scope: ConfigScope } | null>(null);
   const [busy, setBusy] = useState(false);
   const reqRef = useRef(0);
@@ -1113,6 +1115,7 @@ function SkillsPanel({ cwd, data, onNotify, onError, onReload }: PanelProps) {
   async function pick(s: ManageSkillInfo) {
     setCreating(null);
     setSelectedPath(s.path);
+    setViewMode("preview");
     setDraft("");
     setDirty(false);
     setContent("");
@@ -1149,6 +1152,7 @@ function SkillsPanel({ cwd, data, onNotify, onError, onReload }: PanelProps) {
 
   function cancelCreate() {
     setCreating(null);
+    setViewMode("preview");
     if (selected) void pick(selected);
     else if (first) void pick(first);
     else {
@@ -1336,10 +1340,35 @@ function SkillsPanel({ cwd, data, onNotify, onError, onReload }: PanelProps) {
                 <span className="mg-detail-title">{selected.name}</span>
                 <span className="mg-tag">{detailSourceText(selected.source, tr, selected.package)}</span>
                 {selected.disableModelInvocation && <span className="mg-tag">{tr("仅手动 /skill 调用")}</span>}
+                <span className="mg-spacer" />
+                <div className="set-seg" role="group" aria-label={tr("内容视图")}>
+                  <button
+                    type="button"
+                    className={viewMode === "preview" ? "on" : ""}
+                    onClick={() => setViewMode("preview")}
+                  >
+                    {tr("预览")}
+                  </button>
+                  <button
+                    type="button"
+                    className={viewMode === "raw" ? "on" : ""}
+                    onClick={() => setViewMode("raw")}
+                  >
+                    {canEdit ? tr("编辑") : tr("源码")}
+                  </button>
+                </div>
               </div>
               <div className="mg-detail-path">{selected.path}</div>
               {loadingContent ? (
                 <div className="mg-empty">{tr("正在读取 SKILL.md…")}</div>
+              ) : viewMode === "preview" ? (
+                <div className="mg-md">
+                  {(draft || content).trim() ? (
+                    <Markdown text={draft || content} />
+                  ) : (
+                    <div className="mg-empty">{tr("（空文件）")}</div>
+                  )}
+                </div>
               ) : canEdit ? (
                 <textarea
                   className="mg-json"
