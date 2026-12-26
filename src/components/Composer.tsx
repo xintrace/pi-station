@@ -2,16 +2,19 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { fsProjectFiles, rpcCommands, type CommandInfo } from "../api";
 import {
   ArrowDownIcon,
+  ArrowRightIcon,
   ArrowUpIcon,
   ChatIcon,
   CloseIcon,
   PaperclipIcon,
+  PencilIcon,
   StopIcon,
   TerminalIcon,
   TrashIcon,
 } from "./Icons";
 import { FileTypeIcon } from "./FileTypeIcon";
 import { useT } from "../i18n";
+import type { QueueEntry } from "../appHelpers";
 import { sessionRefToken } from "../sessionRefs";
 
 export interface AttachedImage {
@@ -56,10 +59,7 @@ const BUILTIN_COMMANDS: SuggestionItem[] = [
   { name: "new", description: "新建会话", builtin: true },
 ];
 
-export interface QueueItem {
-  text: string;
-  kind: "steer" | "followUp";
-}
+export type QueueItem = QueueEntry;
 
 export type QueueMode = "steer" | "followUp";
 
@@ -107,6 +107,10 @@ interface ComposerProps {
   onSend: (text: string) => void | Promise<void>;
   onAbort?: () => void | Promise<void>;
   onClearQueue?: () => void | Promise<void>;
+  onSendQueueNow?: (id: string) => void | Promise<void>;
+  onEditQueue?: (id: string) => void | Promise<void>;
+  onRemoveQueue?: (id: string) => void | Promise<void>;
+  onMoveQueue?: (id: string, direction: -1 | 1) => void | Promise<void>;
   disabled?: boolean;
   running?: boolean;
   /** 输入框下方的控件：模型选择 + 思考强度（由 App 传入，避免耦合 RPC） */
@@ -157,6 +161,10 @@ export function Composer({
   onSend,
   onAbort,
   onClearQueue,
+  onSendQueueNow,
+  onEditQueue,
+  onRemoveQueue,
+  onMoveQueue,
   disabled = false,
   running = false,
   controls = null,
@@ -443,9 +451,72 @@ export function Composer({
             )}
           </div>
           {queue.map((q, i) => (
-            <div key={i} className="queue-item">
+            <div key={q.id} className="queue-item">
               <span className="queue-kind">{q.kind === "steer" ? "steer" : tr("后续")}</span>
-              <span className="queue-text">{q.text}</span>
+              <span className="queue-text" title={q.text}>
+                {q.text}
+              </span>
+              {(onMoveQueue || onSendQueueNow || onEditQueue || onRemoveQueue) && (
+                <span className="queue-actions">
+                  {onMoveQueue && (
+                    <>
+                      <button
+                        type="button"
+                        className="queue-act"
+                        title={tr("上移")}
+                        aria-label={tr("上移")}
+                        disabled={i === 0}
+                        onClick={() => void onMoveQueue(q.id, -1)}
+                      >
+                        <ArrowUpIcon size={12} />
+                      </button>
+                      <button
+                        type="button"
+                        className="queue-act"
+                        title={tr("下移")}
+                        aria-label={tr("下移")}
+                        disabled={i === queue.length - 1}
+                        onClick={() => void onMoveQueue(q.id, 1)}
+                      >
+                        <ArrowDownIcon size={12} />
+                      </button>
+                    </>
+                  )}
+                  {onSendQueueNow && (
+                    <button
+                      type="button"
+                      className="queue-act queue-send"
+                      title={tr("立即发送")}
+                      aria-label={tr("立即发送")}
+                      onClick={() => void onSendQueueNow(q.id)}
+                    >
+                      <ArrowRightIcon size={12} />
+                    </button>
+                  )}
+                  {onEditQueue && (
+                    <button
+                      type="button"
+                      className="queue-act"
+                      title={tr("编辑排队消息")}
+                      aria-label={tr("编辑排队消息")}
+                      onClick={() => void onEditQueue(q.id)}
+                    >
+                      <PencilIcon size={12} />
+                    </button>
+                  )}
+                  {onRemoveQueue && (
+                    <button
+                      type="button"
+                      className="queue-act"
+                      title={tr("删除排队消息")}
+                      aria-label={tr("删除排队消息")}
+                      onClick={() => void onRemoveQueue(q.id)}
+                    >
+                      <TrashIcon size={12} />
+                    </button>
+                  )}
+                </span>
+              )}
             </div>
           ))}
         </div>

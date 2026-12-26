@@ -114,3 +114,81 @@ export function partialResultText(partialResult: unknown): string {
     .map((b) => b.text ?? "")
     .join("");
 }
+
+// ===== 排队消息 =====
+
+export type QueueKind = "steer" | "followUp";
+
+export interface QueueEntry {
+  id: string;
+  text: string;
+  kind: QueueKind;
+}
+
+let queueIdSeq = 0;
+
+export function nextQueueId(): string {
+  queueIdSeq += 1;
+  return `q-${Date.now().toString(36)}-${queueIdSeq.toString(36)}`;
+}
+
+/** 把服务端 queue_update 的文本数组映射为带稳定 id 的列表；相同 kind+text 按出现次数复用旧 id */
+export function reconcileQueue(prev: QueueEntry[], steering: string[], followUp: string[]): QueueEntry[] {
+  const pool = prev.map((item) => ({ item, used: false }));
+  const pick = (text: string, kind: QueueKind): QueueEntry => {
+    const hit = pool.find((entry) => !entry.used && entry.item.kind === kind && entry.item.text === text);
+    if (hit) {
+      hit.used = true;
+      return hit.item;
+    }
+    return { id: nextQueueId(), text, kind };
+  };
+  const next = [...steering.map((text) => pick(text, "steer")), ...followUp.map((text) => pick(text, "followUp"))];
+  const same = next.length === prev.length && next.every((item, index) => item === prev[index]);
+  return same ? prev : next;
+}
+
+/** 上移/下移一条排队消息；跨 kind 移动后按原顺序归一为 steer→followUp，保证显示顺序即实际投递顺序 */
+export function moveQueueEntry(items: QueueEntry[], id: string, direction: -1 | 1): QueueEntry[] {  const index = items.findIndex((item) => item.id === id);
+  const target = index + direction;
+  if (index < 0 || target < 0 || target >= items.length) return items;
+  const next = items.slice();
+  const moved = next[index]!;
+  next[index] = next[target]!;
+  next[target] = moved;
+  // 投递顺序固定为 steer 先于 followUp：移动后按位置重排 kind（steer 数量保持不变）
+  let steerLeft = items.filter((item) => item.kind === "steer").length;
+  let changed = false;
+  const normalized = next.map((item) => {
+    const kind: QueueKind = steerLeft > 0 ? "steer" : "followUp";
+    if (kind === "steer") steerLeft -= 1;
+    if (kind === item.kind) return item;
+    changed = true;
+    return { ...item, kind };
+  });
+  return changed ? normalized : next;
+}
+
+/** 匹配排队条目与乐观消息：排队文本是发送原文，乐观展示文本可能带 [图片×n] 后缀或引用块 */
+export function queueMatchesOutgoing(queueText: string, outgoingText: string): boolean {
+  return outgoingText === queueText || outgoingText.startsWith(`${queueText}\n`);
+}
+
+/**
+ * 找出已被远端队列接管的乐观消息 id：
+ * 排队卡片是待投递消息的权威展示（可排序/编辑/删除/立即发送），这类消息不应同时出现在消息流里。
+ * 同文本按出现次数一一对应，保留尚未进入队列的乐观消息。
+ */
+export function queuedOutgoingIds(outgoing: { id: string; text: string }[], queue: QueueEntry[]): Set<string> {
+  const ids = new Set<string>();
+  if (queue.length === 0 || outgoing.length === 0) return ids;
+  const remaining = queue.map((q) => ({ text: q.text, used: false }));
+  for (const o of outgoing) {
+    const hit = remaining.find((q) => !q.used && queueMatchesOutgoing(q.text, o.text));
+    if (hit) {
+      hit.used = true;
+      ids.add(o.id);
+    }
+  }
+  return ids;
+}

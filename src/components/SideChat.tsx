@@ -22,10 +22,14 @@ interface SideChatProps {
   cwd: string | null;
   /** 当前主会话的会话文件（.jsonl）；侧边聊天以它为基准 fork 出临时分支 */
   sessionFile?: string | null;
-  /** 当前是否为选中的侧聊（非选中时保持挂载、隐藏显示，运行中的回答不中断） */
+  /** 当前是否为选中的对话标签（非选中时保持挂载、隐藏显示，运行中的回答不中断） */
   active: boolean;
-  /** 首条消息发出时上报标题，供多侧聊标签栏显示 */
+  /** 递增时聚焦输入框（新建标签 / 切回标签） */
+  focusSignal?: number;
+  /** 首条消息发出时上报标题，供主会话标签栏显示 */
   onTitle?: (title: string) => void;
+  /** 运行状态变化（供标签栏显示 loading 点） */
+  onBusy?: (busy: boolean) => void;
 }
 
 let sideSeq = 0;
@@ -52,16 +56,16 @@ function initialAssistantParts(content: unknown): { text: string; thinking: stri
 }
 
 /**
- * 侧边聊天：挂在右侧上下文面板里的临时分支。
+ * 临时对话（原侧边聊天）：在主会话窗口内以标签页形式打开的临时分支。
  * 服务端以当前会话为基准 fork 出临时会话（继承当前分支历史并附加 boundary），
  * 放在独立目录，不写入主会话、不进入会话列表；无历史时退回 --no-session 的空白会话。
  */
-export function SideChat({ cwd, sessionFile = null, active, onTitle }: SideChatProps) {
+export function SideChat({ cwd, sessionFile = null, active, focusSignal = 0, onTitle, onBusy }: SideChatProps) {
   const tr = useT();
   const [messages, setMessages] = useState<SideMessage[]>([]);
   const [input, setInput] = useState("");
   const [streaming, setStreaming] = useState(false);
-  /** 当前侧聊是否继承了父会话历史；null 表示尚未创建 */
+  /** 当前临时对话是否继承了父会话历史；null 表示尚未创建 */
   const [inherited, setInherited] = useState<boolean | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -75,8 +79,10 @@ export function SideChat({ cwd, sessionFile = null, active, onTitle }: SideChatP
   streamingRef.current = streaming;
   const listRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const onBusyRef = useRef(onBusy);
+  onBusyRef.current = onBusy;
 
-  // 切换会话（cwd 或主会话文件变化）时关闭旧临时 host 并清空侧聊
+  // 切换会话（cwd 或主会话文件变化）时关闭旧临时 host 并清空
   const prevContextRef = useRef(contextKey);
   useEffect(() => {
     if (prevContextRef.current === contextKey) return;
@@ -93,7 +99,7 @@ export function SideChat({ cwd, sessionFile = null, active, onTitle }: SideChatP
     if (oldKey) void rpcClose(oldKey).catch(() => {});
   }, [contextKey]);
 
-  // 组件卸载（关闭侧聊标签 / 切换主会话重置列表）时关闭并清理临时分支 host
+  // 组件卸载（关闭临时对话标签 / 切换主会话重置标签）时关闭并清理临时分支 host
   useEffect(
     () => () => {
       const oldKey = keyRef.current;
@@ -103,7 +109,14 @@ export function SideChat({ cwd, sessionFile = null, active, onTitle }: SideChatP
     [],
   );
 
-  // 订阅共享的全局 RPC 事件，只处理当前侧聊 host 的事件
+  // 选中时上报运行态，并在激活/新建时聚焦输入框
+  useEffect(() => {
+    if (!active) return;
+    onBusyRef.current?.(streamingRef.current);
+    if (focusSignal >= 0) textareaRef.current?.focus();
+  }, [active, focusSignal]);
+
+  // 订阅共享的全局 RPC 事件，只处理当前临时对话 host 的事件
   const handlerRef = useRef<(rec: RpcRecord) => void>(() => {});
   useEffect(
     () =>
@@ -117,17 +130,21 @@ export function SideChat({ cwd, sessionFile = null, active, onTitle }: SideChatP
 
   handlerRef.current = (rec: RpcRecord) => {
     const type = String(rec.type ?? "");
+    if (type === "message_start" || type === "agent_start" || type === "agent_settled" || type === "host_exit" || type === "host_error") {
+      onBusyRef.current?.(true);
+    }
     if (type === "host_exit" || type === "host_error") {
       keyRef.current = "";
       assistantIdRef.current = null;
       setStreaming(false);
       streamingRef.current = false;
+      onBusyRef.current?.(false);
       if (type === "host_error") {
-        setError(tr("侧边聊天启动失败：{error}", { error: String(rec.message ?? "") }));
+        setError(tr("临时对话启动失败：{error}", { error: String(rec.message ?? "") }));
       } else if (String(rec.reason ?? "") === "restart") {
-        setError(tr("侧边聊天已重启，下一条消息将开启新的临时上下文"));
+        setError(tr("临时对话已重启，下一条消息将开启新的临时上下文"));
       } else {
-        setError(tr("侧边聊天已断开，下一条消息将开启新的临时上下文"));
+        setError(tr("临时对话已断开，下一条消息将开启新的临时上下文"));
       }
       return;
     }
@@ -195,6 +212,7 @@ export function SideChat({ cwd, sessionFile = null, active, onTitle }: SideChatP
       assistantIdRef.current = null;
       setStreaming(false);
       streamingRef.current = false;
+      onBusyRef.current?.(false);
       setMessages((prev) => (isEmptyAssistant(prev[prev.length - 1]) ? prev.slice(0, -1) : prev));
     }
   };
@@ -226,6 +244,7 @@ export function SideChat({ cwd, sessionFile = null, active, onTitle }: SideChatP
     setMessages((prev) => [...prev, { id: userId, role: "user", text }, { id: placeholderId, role: "assistant", text: "" }]);
     setStreaming(true);
     streamingRef.current = true;
+    onBusyRef.current?.(true);
     try {
       let key = keyRef.current;
       if (!key) {
@@ -253,6 +272,7 @@ export function SideChat({ cwd, sessionFile = null, active, onTitle }: SideChatP
       assistantIdRef.current = null;
       setStreaming(false);
       streamingRef.current = false;
+      onBusyRef.current?.(false);
       setMessages((prev) => prev.map((m) => (m.id === placeholderId ? { ...m, error: message } : m)));
     }
   }
@@ -269,33 +289,34 @@ export function SideChat({ cwd, sessionFile = null, active, onTitle }: SideChatP
 
   function autoResize(el: HTMLTextAreaElement) {
     el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 120)}px`;
+    el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
   }
 
   const busy = streaming;
   const empty = messages.length === 0;
 
   return (
-    <div className={`side-chat ${active ? "active" : ""}`} role="tabpanel" aria-label={tr("侧边聊天")}>
-      <div className="side-chat-bar">
+    <div className={`side-chat ${active ? "active" : ""}`} role="tabpanel" aria-label={tr("临时对话")}>
+      <div className="side-chat-banner">
         <span className="side-chat-note" title={tr("基于当前会话的临时分支，回答不会写入主会话")}>
-          <ChatIcon size={12} />
-          {tr("基于当前会话的临时分支")}
+          <ChatIcon size={13} />
+          {tr("临时对话")} · {tr("基于当前会话的临时分支，回答不会写入主会话")}
         </span>
         <span
           className="side-chat-readonly-badge"
-          title={tr("侧边聊天为只读模式：可读文件与执行只读命令，修改文件或写操作会被拦截")}
+          title={tr("临时对话为只读模式：可读文件与执行只读命令，修改文件或写操作会被拦截")}
         >
           {tr("只读")}
         </span>
       </div>
 
       <div className="side-chat-list" ref={listRef}>
+        <div className="side-chat-stream">
         {!cwd && <div className="empty">{tr("未选择会话")}</div>}
         {cwd && empty && (
           <div className="side-chat-empty">
             <ChatIcon size={20} />
-            <p>{tr("侧边聊天")}</p>
+            <p>{tr("临时对话")}</p>
             <span>
               {sessionFile
                 ? tr("以当前会话的历史为起点提问，回答不会写入主会话。")
@@ -334,61 +355,67 @@ export function SideChat({ cwd, sessionFile = null, active, onTitle }: SideChatP
                 </div>
               )}
               {!m.text && busy && m.id === assistantIdRef.current && (
-                <span className="side-typing">{tr("正在思考…")}</span>
+                <span className="side-typing">
+                  <span className="spinner" />
+                  {tr("正在思考…")}
+                </span>
               )}
               {m.error && <div className="side-msg-error">{m.error}</div>}
             </div>
           )
         )}
+        </div>
       </div>
 
       {error && <div className="side-chat-error">{error}</div>}
 
-      <div className="side-chat-composer">
-        <textarea
-          ref={textareaRef}
-          className="side-chat-input"
-          rows={1}
-          value={input}
-          placeholder={cwd ? tr("向侧边聊天提问（只读模式）…") : tr("未选择会话")}
-          disabled={!cwd}
-          onChange={(e) => {
-            setInput(e.target.value);
-            autoResize(e.target);
-          }}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-              if (input.trim()) {
-                e.preventDefault();
-                void send();
+      <div className="side-chat-composer-wrap">
+        <div className="side-chat-composer">
+          <textarea
+            ref={textareaRef}
+            className="side-chat-input"
+            rows={1}
+            value={input}
+            placeholder={cwd ? tr("向临时对话提问（只读模式）…") : tr("未选择会话")}
+            disabled={!cwd}
+            onChange={(e) => {
+              setInput(e.target.value);
+              autoResize(e.target);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                if (input.trim()) {
+                  e.preventDefault();
+                  void send();
+                }
               }
-            }
-          }}
-        />
-        {busy ? (
-          <button
-            type="button"
-            className="send-btn side-send abort"
-            aria-label={tr("停止")}
-            title={tr("停止")}
-            onClick={() => void stop()}
-          >
-            <StopIcon size={14} />
-          </button>
-        ) : (
-          <button
-            type="button"
-            className="send-btn side-send"
-            aria-label={tr("发送")}
-            title={tr("发送")}
-            disabled={!cwd || !input.trim()}
-            onClick={() => void send()}
-          >
-            <ArrowUpIcon size={14} />
-          </button>
-        )}
+            }}
+          />
+          {busy ? (
+            <button
+              type="button"
+              className="send-btn side-send abort"
+              aria-label={tr("停止")}
+              title={tr("停止")}
+              onClick={() => void stop()}
+            >
+              <StopIcon size={14} />
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="send-btn side-send"
+              aria-label={tr("发送")}
+              title={tr("发送")}
+              disabled={!cwd || !input.trim()}
+              onClick={() => void send()}
+            >
+              <ArrowUpIcon size={14} />
+            </button>
+          )}
+        </div>
+        <div className="side-chat-hint">{tr("Enter 发送 · Shift+Enter 换行")}</div>
       </div>
-      <div className="side-chat-hint">{tr("Enter 发送 · Shift+Enter 换行")}</div>
     </div>
   );
 }

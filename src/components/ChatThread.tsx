@@ -454,8 +454,7 @@ interface RoundFileChange {
 }
 
 interface RoundStats {
-  input: number;
-  output: number;
+  input: number;  output: number;
   cacheRead: number;
   cacheWrite: number;
   cost: number;
@@ -747,6 +746,46 @@ function formatModelError(raw: string): string {
 }
 
 /** 轮末摘要与操作栏：分支（自动序号命名）、一键自动标签、token/费用/耗时/工具统计 */
+/** 本轮统计文本行（tokens/s、费用、耗时、工具次数、模型、状态徽标） */
+function RoundStats({ stats: s, showModel = true }: { stats: RoundStats; showModel?: boolean }) {
+  const tr = useT();
+  // 生成速度：本轮累计输出 tokens ÷ 模型生成耗时（不含工具执行与等待）
+  const tps = s.hasUsage && s.output > 0 && s.genSec !== null && s.genSec > 0 ? s.output / s.genSec : null;
+  const fmtTps = (n: number) => (n >= 100 ? n.toFixed(0) : n.toFixed(1));
+  const statTitle = [
+    tps === null ? "" : `${tr("生成速度")} ${fmtTps(tps)} tokens/s`,
+    `${tr("输入")} ${s.input} · ${tr("输出")} ${s.output}`,
+    `${tr("缓存读取")} ${s.cacheRead} · ${tr("缓存写入")} ${s.cacheWrite}`,
+    `${tr("费用")} $${s.cost.toFixed(6)}`,
+    s.genSec === null ? "" : `${tr("生成耗时")} ${s.genSec}s`,
+    s.durationSec === null ? "" : `${tr("耗时")} ${s.durationSec}s`,
+    s.model ? `${tr("模型")} ${s.model}` : "",
+  ].filter(Boolean).join("\n");
+
+  return (
+    <div className="round-stats" title={statTitle}>
+      {tps !== null && (
+        <span className="round-stat tps">{fmtTps(tps)} tokens/s</span>
+      )}
+      {s.cost > 0 && (
+        <span className="round-stat">${s.cost < 0.01 ? s.cost.toFixed(4) : s.cost.toFixed(3)}</span>
+      )}
+      {s.durationSec !== null && s.durationSec > 0 && (
+        <span className="round-stat">{fmtDuration(s.durationSec)}</span>
+      )}
+      {s.toolCalls > 0 && (
+        <span className={`round-stat ${s.toolErrors > 0 ? "has-err" : ""}`}>
+          {s.toolErrors > 0 ? tr("{n} 次工具 · {e} 失败", { n: s.toolCalls, e: s.toolErrors }) : tr("{n} 次工具", { n: s.toolCalls })}
+        </span>
+      )}
+      {showModel && s.model && <span className="round-stat model">{s.model}</span>}
+      {s.stopReason === "length" && <span className="round-flag warn">{tr("已截断")}</span>}
+      {s.stopReason === "aborted" && <span className="round-flag warn">{tr("已中止")}</span>}
+      {s.stopReason === "error" && <span className="round-flag err">{tr("出错")}</span>}
+    </div>
+  );
+}
+
 function RoundFooter({
   meta,
   sessionFile,
@@ -765,21 +804,8 @@ function RoundFooter({
   const [labelErr, setLabelErr] = useState<string | null>(null);
 
   const s = meta.stats;
-  // 生成速度：本轮累计输出 tokens ÷ 模型生成耗时（不含工具执行与等待）
-  const tps = s.hasUsage && s.output > 0 && s.genSec !== null && s.genSec > 0 ? s.output / s.genSec : null;
-  const fmtTps = (n: number) => (n >= 100 ? n.toFixed(0) : n.toFixed(1));
   const labelTargetId = meta.labelEntryId;
   const currentPiLabel = (labelTargetId && labels?.[labelTargetId]) || "";
-
-  const statTitle = [
-    tps === null ? "" : `${tr("生成速度")} ${fmtTps(tps)} tokens/s`,
-    `${tr("输入")} ${s.input} · ${tr("输出")} ${s.output}`,
-    `${tr("缓存读取")} ${s.cacheRead} · ${tr("缓存写入")} ${s.cacheWrite}`,
-    `${tr("费用")} $${s.cost.toFixed(6)}`,
-    s.genSec === null ? "" : `${tr("生成耗时")} ${s.genSec}s`,
-    s.durationSec === null ? "" : `${tr("耗时")} ${s.durationSec}s`,
-    s.model ? `${tr("模型")} ${s.model}` : "",
-  ].filter(Boolean).join("\n");
 
   // 一键切换标签：未打标签时自动按本轮内容生成名称写入，已打标签时直接移除（无输入框）
   async function toggleLabel() {
@@ -829,26 +855,7 @@ function RoundFooter({
             <span>{currentPiLabel || tr("标签")}</span>
           </button>
         )}
-        <div className="round-stats" title={statTitle}>
-          {tps !== null && (
-            <span className="round-stat tps">{fmtTps(tps)} tokens/s</span>
-          )}
-          {s.cost > 0 && (
-            <span className="round-stat">${s.cost < 0.01 ? s.cost.toFixed(4) : s.cost.toFixed(3)}</span>
-          )}
-          {s.durationSec !== null && s.durationSec > 0 && (
-            <span className="round-stat">{fmtDuration(s.durationSec)}</span>
-          )}
-          {s.toolCalls > 0 && (
-            <span className={`round-stat ${s.toolErrors > 0 ? "has-err" : ""}`}>
-              {s.toolErrors > 0 ? tr("{n} 次工具 · {e} 失败", { n: s.toolCalls, e: s.toolErrors }) : tr("{n} 次工具", { n: s.toolCalls })}
-            </span>
-          )}
-          {s.model && <span className="round-stat model">{s.model}</span>}
-          {s.stopReason === "length" && <span className="round-flag warn">{tr("已截断")}</span>}
-          {s.stopReason === "aborted" && <span className="round-flag warn">{tr("已中止")}</span>}
-          {s.stopReason === "error" && <span className="round-flag err">{tr("出错")}</span>}
-        </div>
+        <RoundStats stats={s} />
       </div>
       {s.errorMessage && (
         <div className="round-error" role="alert">
@@ -866,6 +873,17 @@ interface PendingUserItem {
   text: string;
   status: "sending" | "sent";
   createdAt: number;
+}
+
+/** 该轮是否有需要展示的轮末信息栏（文件变更 / 分支 / 标签 / 统计 / 错误） */
+function hasRoundFooter(meta: RoundMeta): boolean {
+  return (
+    meta.files.length > 0 ||
+    Boolean(meta.branchEntryId) ||
+    meta.stats.hasUsage ||
+    meta.stats.toolCalls > 0 ||
+    Boolean(meta.stats.errorMessage)
+  );
 }
 
 interface MessageRowProps {
@@ -966,7 +984,7 @@ const MessageRow = memo(function MessageRow({
         </div>
       )}
       {meta && meta.files.length > 0 && !sessionRunning && <EditedFilesSection files={meta.files} onOpenFile={onOpenFile} />}
-      {meta && (meta.files.length > 0 || meta.branchEntryId || meta.stats.hasUsage || meta.stats.toolCalls > 0 || meta.stats.errorMessage) && (
+      {meta && hasRoundFooter(meta) && (
         <RoundFooter meta={meta} sessionFile={sessionFile && !sessionFile.startsWith("local-draft:") ? sessionFile : null} labels={labels} onBranchAt={onBranchAt} onLabelsChanged={onLabelsChanged} />
       )}
     </>
@@ -1089,11 +1107,10 @@ interface ChatThreadProps {
   runStatus?: RunStatusKind | null;
   /** 当前会话 id：用于本地书签按会话持久化 */
   sessionId?: string | null;
-  /** 会话的所有分支（>1 时显示分支切换器） */
-  branches?: BranchView[];
-  /** 当前查看的分支 leafId；null 表示跟随会话的当前分支 */
+  /** 当前查看的分支 leafId；null 表示跟随会话的当前分支（用于窗口化缓存 key） */
   viewLeaf?: string | null;
-  onSelectBranch?: (leafId: string | null) => void;
+  /** 是否正在查看非当前的历史分支（只读） */
+  viewingHistory?: boolean;
   /** pi 写入的 label（targetId -> 文本） */
   labels?: Record<string, string>;
   /** 当前会话工作目录：用于把每轮修改的文件路径显示为相对路径 */
@@ -1174,9 +1191,8 @@ export function ChatThread({
   streaming = false,
   runStatus = null,
   sessionId = null,
-  branches = [],
   viewLeaf = null,
-  onSelectBranch,
+  viewingHistory = false,
   labels,
   cwd = null,
   onOpenFile,
@@ -1189,8 +1205,6 @@ export function ChatThread({
   const pinnedRef = useRef(true);
   const [atBottom, setAtBottom] = useState(true);
   const [localBookmarks, setLocalBookmarks] = useState<Record<string, string>>(() => loadBookmarks(sessionId));
-  const [branchMenuOpen, setBranchMenuOpen] = useState(false);
-  const branchPickerRef = useRef<HTMLDivElement>(null);
   const [scrollTarget, setScrollTarget] = useState<string | null>(null);
   /** 划选引用浮层：选中文本与其在 chat-wrap 内的定位 */
   const [selectionPopup, setSelectionPopup] = useState<{ text: string; top: number; left: number } | null>(null);
@@ -1306,7 +1320,6 @@ export function ChatThread({
   // 切换会话时载入该会话的本地书签
   useEffect(() => {
     setLocalBookmarks(loadBookmarks(sessionId));
-    setBranchMenuOpen(false);
     cancelRailClose();
     setHoverRailKey(null);
     setRailHover(false);
@@ -1323,25 +1336,6 @@ export function ChatThread({
       // 本地存储不可用时忽略
     }
   }, [sessionId, localBookmarks]);
-
-  // 分支菜单点击外部 / Esc 关闭
-  useEffect(() => {
-    if (!branchMenuOpen) return;
-    const onDown = (e: MouseEvent) => {
-      if (branchPickerRef.current && !branchPickerRef.current.contains(e.target as Node)) {
-        setBranchMenuOpen(false);
-      }
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setBranchMenuOpen(false);
-    };
-    document.addEventListener("mousedown", onDown);
-    window.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onDown);
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [branchMenuOpen]);
 
   // 树状导航线：滚动时跟踪当前阅读位置，高亮对应节点
   useEffect(() => {
@@ -1670,10 +1664,20 @@ export function ChatThread({
     return items;
   }, [labels, localBookmarks, presentEntryIds]);
 
-  const activeBranch = branches.find((b) => b.active) ?? null;
-  const viewedBranch = (viewLeaf ? branches.find((b) => b.leafId === viewLeaf) : null) ?? activeBranch;
-  const viewingHistory = Boolean(viewedBranch && !viewedBranch.active);
-  const showToolbar = branches.length > 1 || bookmarkItems.length > 0;
+  const showToolbar = bookmarkItems.length > 0;
+  // 运行中把当前轮的信息栏固定在消息流最末尾，
+  // 避免它挂在已持久化的中间消息后面、被后续流式输出顶到前面
+  const lastMessage = messages[messages.length - 1];
+  const lastRoundMeta = messages.length > 0 ? roundMeta.get(messages.length - 1) : undefined;
+  const deferredMeta =
+    sessionRunning &&
+    !viewingHistory &&
+    pendingOutgoing.length === 0 &&
+    lastMessage?.kind === "assistant" &&
+    lastMessage.entryId &&
+    lastRoundMeta && hasRoundFooter(lastRoundMeta)
+      ? lastRoundMeta
+      : null;
 
   return (
     <div className="chat-wrap" ref={wrapRef}>
@@ -1681,54 +1685,7 @@ export function ChatThread({
         <div className="chat-main">
           {showToolbar && (
             <div className="chat-toolbar">
-              {branches.length > 1 && (
-                <div className="branch-picker" ref={branchPickerRef}>
-                  <button
-                    type="button"
-                    className={`branch-btn ${viewingHistory ? "history" : ""}`}
-                    aria-haspopup="menu"
-                    aria-expanded={branchMenuOpen}
-                    onClick={() => setBranchMenuOpen((v) => !v)}
-                    title={tr("切换查看会话分支")}
-                  >
-                    <GitBranchIcon size={12} />
-                    <span className="branch-btn-name">{viewedBranch?.name ?? tr("分支")}</span>
-                    {viewingHistory && <span className="branch-ro">{tr("历史分支（只读）")}</span>}
-                    <ChevronDownIcon size={12} />
-                  </button>
-                  {branchMenuOpen && (
-                    <div className="branch-menu" role="menu">
-                      {branches.map((b) => (
-                        <button
-                          key={b.leafId}
-                          type="button"
-                          role="menuitem"
-                          className={`branch-menu-item ${viewedBranch?.leafId === b.leafId ? "on" : ""}`}
-                          onClick={() => {
-                            setBranchMenuOpen(false);
-                            onSelectBranch?.(b.active ? null : b.leafId);
-                          }}
-                        >
-                          <span className="branch-menu-name">{b.name}</span>
-                          {b.active && <span className="branch-tag">{tr("当前")}</span>}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                  {viewingHistory && (
-                    <button
-                      type="button"
-                      className="branch-return"
-                      onClick={() => onSelectBranch?.(null)}
-                      title={tr("回到当前分支")}
-                    >
-                      {tr("回到当前分支")}
-                    </button>
-                  )}
-                </div>
-              )}
-              {bookmarkItems.length > 0 && (
-                <fieldset className="bookmark-bar" aria-label={tr("书签")}>
+              <fieldset className="bookmark-bar" aria-label={tr("书签")}>
                   <BookmarkIcon size={12} className="bookmark-bar-icon" />
                   {bookmarkItems.map((b) => (
                     <button
@@ -1739,10 +1696,9 @@ export function ChatThread({
                       onClick={() => setScrollTarget(b.id)}
                     >
                       {b.name}
-                    </button>
-                  ))}
-                </fieldset>
-              )}
+                  </button>
+                ))}
+              </fieldset>
             </div>
           )}
           <div className="chat-stage">
@@ -1774,7 +1730,7 @@ export function ChatThread({
               key={m.key ?? `${m.kind}-${index}`}
               msgIndex={index}
               m={m}
-              meta={roundMeta.get(index)}
+              meta={deferredMeta && index === messages.length - 1 ? undefined : roundMeta.get(index)}
               sessionRunning={sessionRunning}
               sessionFile={sessionFile}
               labels={labels}
@@ -1805,7 +1761,27 @@ export function ChatThread({
             onToggleBookmark={toggleBookmark}
             onContentGrow={handleContentGrow}
           />
-          {runStatus && <RunStatusLine kind={runStatus} />}
+          {(runStatus || deferredMeta) && (
+            runStatus && deferredMeta && !deferredMeta.stats.errorMessage ? (
+              <div className="run-status-bar">
+                <RunStatusLine kind={runStatus} />
+                <RoundStats stats={deferredMeta.stats} showModel={false} />
+              </div>
+            ) : (
+              <div className="stream-tail">
+                {runStatus && <RunStatusLine kind={runStatus} />}
+                {deferredMeta && (
+                  <RoundFooter
+                    meta={deferredMeta}
+                    sessionFile={sessionFile && !sessionFile.startsWith("local-draft:") ? sessionFile : null}
+                    labels={labels}
+                    onBranchAt={onBranchAt}
+                    onLabelsChanged={onLabelsChanged}
+                  />
+                )}
+              </div>
+            )
+          )}
         </div>
       </div>
         {hasRail && (

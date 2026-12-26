@@ -124,7 +124,9 @@ function ensureRpcEventSource() {
     for (const listener of [...rpcEventListeners]) {
       try {
         listener({ type: "sse_reconnect" }, "reconnect");
-      } catch {}
+      } catch {
+        // 单个订阅回调异常不影响其他订阅者
+      }
     }
   };
   rpcEventSource = es;
@@ -386,6 +388,32 @@ export async function rpcState(cwd: string, sessionFile: string): Promise<Sessio
 
 export async function rpcAbort(cwd: string, sessionFile: string) {
   await rpcCommand(cwd, sessionFile, { id: `abort-${Date.now()}`, type: "abort" });
+}
+
+/** 清空 pi 端排队消息并返回被清空的文本（steering 先于 followUp） */
+export async function rpcClearQueue(cwd: string, sessionFile: string): Promise<{ steering: string[]; followUp: string[] }> {
+  const rec = await rpcCommand(cwd, sessionFile, { id: `clear-${Date.now()}`, type: "clear_queue" });
+  if (rec.success === false) throw new Error(String(rec.error ?? "clear_queue failed"));
+  const data = (rec.data ?? {}) as { steering?: unknown; followUp?: unknown };
+  return {
+    steering: Array.isArray(data.steering) ? data.steering.map(String) : [],
+    followUp: Array.isArray(data.followUp) ? data.followUp.map(String) : [],
+  };
+}
+
+/** 运行中追加一条排队消息（pi 无单条增删 API，配合 rpcClearQueue 实现队列编辑） */
+export async function rpcQueueMessage(
+  cwd: string,
+  sessionFile: string,
+  message: string,
+  streamingBehavior: "steer" | "followUp",
+): Promise<RpcRecord> {
+  return rpcCommand(cwd, sessionFile, { id: `queue-${Date.now()}`, type: "prompt", message, streamingBehavior });
+}
+
+/** 非排队的方式直接发起一轮对话（用于“立即发送”） */
+export async function rpcPrompt(cwd: string, sessionFile: string, message: string): Promise<RpcRecord> {
+  return rpcCommand(cwd, sessionFile, { id: `prompt-${Date.now()}`, type: "prompt", message });
 }
 
 export async function rpcRename(cwd: string, sessionFile: string, name: string) {
@@ -1078,13 +1106,17 @@ export interface ProviderModelDetail {
   cost?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number };
   contextWindow?: number;
   maxTokens?: number;
+  thinkingLevelMap?: Record<string, string | null>;
 }
+
+export type SaveProviderModelInput = Omit<ProviderModelDetail, "name"> & { name?: string };
 
 export interface ProviderModelsResponse extends Omit<ProviderSummary, "models"> {
   models: ProviderModelDetail[];
   storedModels: unknown[];
   modelsFileExists: boolean;
   error: string | null;
+  headers?: Record<string, string>;
 }
 
 export interface FetchModelsResponse {
@@ -1137,6 +1169,7 @@ export async function fetchProviderRemoteModels(params: {
   baseUrl?: string;
   api?: string;
   apiKey?: string;
+  headers?: Record<string, string>;
 }): Promise<FetchModelsResponse> {
   return providerRequest<FetchModelsResponse>("/api/providers/fetch-models", {
     method: "POST",
@@ -1152,7 +1185,8 @@ export async function saveProviderConfig(params: {
   api?: string;
   apiKey?: string;
   keepApiKey?: boolean;
-  models?: Array<{ id: string; name?: string }>;
+  headers?: Record<string, string>;
+  models?: SaveProviderModelInput[];
   autoFetch?: boolean;
 }): Promise<SaveProviderResponse> {
   return providerRequest<SaveProviderResponse>("/api/providers", {

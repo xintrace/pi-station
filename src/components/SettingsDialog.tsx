@@ -14,20 +14,22 @@ import {
   type ManageOverview,
 } from "../api";
 import {
-  ActivityIcon,
+  AgentIcon,
   AlertIcon,
   ArrowRightIcon,
   BulbIcon,
   CheckIcon,
   CloseIcon,
   LayoutIcon,
-  SparkleIcon,
-  TerminalIcon,
-  WrenchIcon,
+  McpIcon,
+  ModelIcon,
+  PluginIcon,
+  SkillIcon,
   ChevronRightIcon,
   type IconProps,
 } from "./Icons";
 import { ManagePanels, type ManageTabKey } from "./ManagePanels";
+import { ModelsConfig } from "./ModelsConfig";
 import { askConfirm } from "./ConfirmHost";
 import { SettingSelect, type SettingOption } from "./SettingSelect";
 import { useT, useLangPreference, setLangPreference, translate, getLang, translateServerError } from "../i18n";
@@ -302,11 +304,11 @@ interface NavItem {
 
 const NAV_ITEMS: NavItem[] = [
   { key: "general", label: "常规", icon: LayoutIcon },
-  { key: "models", label: "模型", icon: SparkleIcon },
-  { key: "agents", label: "子代理", icon: ActivityIcon },
-  { key: "mcp", label: "MCP", icon: TerminalIcon },
-  { key: "skills", label: "技能", icon: BulbIcon },
-  { key: "plugins", label: "插件", icon: WrenchIcon },
+  { key: "models", label: "模型", icon: ModelIcon },
+  { key: "agents", label: "子代理", icon: AgentIcon },
+  { key: "mcp", label: "MCP", icon: McpIcon },
+  { key: "skills", label: "技能", icon: SkillIcon },
+  { key: "plugins", label: "插件", icon: PluginIcon },
 ];
 
 function isObj(v: unknown): v is Record<string, unknown> {
@@ -604,6 +606,7 @@ export function SettingsDialog({
   const [manageData, setManageData] = useState<ManageOverview | null>(null);
   const [manageLoading, setManageLoading] = useState(true);
   const [restartAllBusy, setRestartAllBusy] = useState(false);
+  const [manageReloadHint, setManageReloadHint] = useState(false);
   const manageCwdRef = useRef<string | null>(null);
 
   const currentFile: ConfigFileState | null =
@@ -615,6 +618,7 @@ export function SettingsDialog({
   const manageNotify = useCallback((msg: string) => {
     setStatus(msg);
     setError(null);
+    setManageReloadHint(true);
   }, []);
 
   const manageReportError = useCallback((e: unknown) => {
@@ -661,14 +665,19 @@ export function SettingsDialog({
     };
   }, [tab, cwd, manageData]);
 
-  async function restartAllHosts() {
-    if (!(await askConfirm(tr("重启全部 RPC host？正在运行的会话输出会被中断（草稿会话会被跳过）。"), { danger: true }))) return;
+  async function applyProjectRestart() {
+    if (!cwd) return;
+    const runningHosts = (data?.hosts ?? []).filter((h) => h.cwd === cwd && h.running);
+    if (runningHosts.length > 0) {
+      if (!(await askConfirm(tr("当前项目有 {n} 个会话正在输出，重启会中断这些输出（会话记录不会丢失），确定继续？", { n: runningHosts.length }), { danger: true }))) return;
+    }
     setRestartAllBusy(true);
     setStatus(null);
     setError(null);
     try {
-      const res = await restartRpcHost(null);
-      setStatus(tr("已重启 {n} 个 RPC host（跳过 {skipped} 个草稿会话）", { n: res.restarted, skipped: res.skipped }));
+      const res = await restartRpcHost(cwd);
+      setManageReloadHint(false);
+      setStatus(tr("已重启当前项目的 {n} 个 RPC host，新配置已生效", { n: res.restarted }));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -739,7 +748,7 @@ export function SettingsDialog({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && !e.defaultPrevented) {
         e.preventDefault();
         requestClose();
       }
@@ -771,12 +780,26 @@ export function SettingsDialog({
     setManageDirty((prev) => ((prev[tabKey] ?? false) === isDirty ? prev : { ...prev, [tabKey]: isDirty }));
   }, []);
 
+  const handleModelsDirty = useCallback((isDirty: boolean) => {
+    handleManageDirty("models", isDirty);
+  }, [handleManageDirty]);
+
+  const handleModelsSaved = useCallback(() => {
+    void fetchConfigSettings(cwd)
+      .then((cfg) => {
+        setData((prev) => (prev ? { ...prev, models: cfg.models, modelsSource: cfg.modelsSource } : prev));
+      })
+      .catch(() => {});
+    void reloadManage();
+  }, [cwd, reloadManage]);
+
   function switchTab(next: Tab) {
     if (next === tab) return;
     const currentDirty = dirty || Boolean(manageDirty[tab]);
     const performSwitch = () => {
       setError(null);
       setStatus(null);
+      setManageReloadHint(false);
       if (next === "general") setStationMsg(null);
       if (currentDirty) {
         // 丢弃旧页草稿后清掉对应脏标记
@@ -1186,7 +1209,7 @@ export function SettingsDialog({
         options={[MODEL_UNSET_OPTION, ...options.values()]}
         onChange={updateModel}
         ariaLabel="默认模型"
-        leading={<SparkleIcon />}
+        leading={<ModelIcon />}
         searchable
       />
     );
@@ -1235,7 +1258,7 @@ export function SettingsDialog({
     const hint = tr(field.hint);
     let leading: ReactNode;
     if (field.path === "defaultThinkingLevel") leading = <BulbIcon />;
-    else if (field.path === "defaultModel") leading = <SparkleIcon />;
+    else if (field.path === "defaultModel") leading = <ModelIcon />;
 
     let control: ReactNode;
     if (field.kind === "model") {
@@ -1682,15 +1705,9 @@ export function SettingsDialog({
   let bodyPlaceholder = false;
   if (tab === "general") body = renderGeneralTab();
   else if (isModelLibTab) {
-    if (loading && !data) {
-      bodyPlaceholder = true;
-      body = <div className="set-empty">{tr("加载中…")}</div>;
-    } else if (!data) {
-      bodyPlaceholder = true;
-      body = <div className="set-empty">{tr("配置加载失败")}</div>;
-    } else {
-      body = (
-        <div className="mg-model-lib-page">
+    body = (
+      <div className="mg-model-lib-page">
+        {data && (
           <div className="mg-model-top">
             {renderScopeRow()}
             {renderTrustBanner()}
@@ -1703,28 +1720,18 @@ export function SettingsDialog({
               {MODEL_DEFAULT_FIELDS.map(renderField)}
             </div>
           </div>
-          <div className="mg-lib-section">
-            {manageData ? (
-              <ManagePanels
-                tab="models"
-                cwd={cwd}
-                data={manageData}
-                onNotify={manageNotify}
-                onError={manageReportError}
-                onReload={reloadManage}
-                onDirtyChange={handleManageDirty}
-              />
-            ) : (
-              <div className="set-empty set-empty-inline">
-                {manageLoading
-                  ? tr("正在读取模型、子代理、MCP、技能与插件…")
-                  : tr("加载失败")}
-              </div>
-            )}
-          </div>
+        )}
+        <div className="mg-lib-section models-config-host">
+          <ModelsConfig
+            embedded
+            cwd={cwd}
+            onClose={() => void requestClose()}
+            onDirtyChange={handleModelsDirty}
+            onSavedConfig={handleModelsSaved}
+          />
         </div>
-      );
-    }
+      </div>
+    );
   } else if (isManageTabKey(tab)) {
     if (manageLoading && !manageData) {
       bodyPlaceholder = true;
@@ -1803,7 +1810,7 @@ export function SettingsDialog({
               {body}
             </div>
 
-            {(isConfigTab || isModelLibTab) && renderRestorePanel()}
+            {isConfigTab && renderRestorePanel()}
             {(isConfigTab || isModelLibTab) && !restoreCandidate && renderRestart()}
 
             <div className="set-feedback">
@@ -1833,18 +1840,23 @@ export function SettingsDialog({
           {status && !error && <div className="set-status" role="status"><CheckIcon size={14} />{status}</div>}
         </div>
 
-        <div className="set-foot">
+        <div className="set-foot" style={isModelLibTab && !dirty ? { display: "none" } : undefined}>
           {isManageTab && !isModelLibTab && (
             <>
-              <button
-                type="button"
-                className="btn"
-                disabled={restartAllBusy}
-                onClick={() => void restartAllHosts()}
-                title={tr("保存模型 / MCP / 技能 / 插件后让运行中的 RPC host 读取新配置")}
-              >
-                {restartAllBusy ? tr("重启中…") : tr("重启 RPC 服务")}
-              </button>
+              {manageReloadHint && (
+                <div className="set-restart-inline">
+                  <span>{tr("配置已保存，新会话会直接生效。")}</span>
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={restartAllBusy || !cwd}
+                    title={cwd ? tr("只重启当前项目的 RPC host，加载刚保存的配置（历史记录不丢失）") : tr("需要先打开一个项目会话")}
+                    onClick={() => void applyProjectRestart()}
+                  >
+                    {restartAllBusy ? tr("重启中…") : tr("应用到当前会话")}
+                  </button>
+                </div>
+              )}
               <span className="set-foot-spacer" />
               <button type="button" className="btn" onClick={requestClose}>
                 {tr("关闭")}
@@ -1853,36 +1865,30 @@ export function SettingsDialog({
           )}
           {(isConfigTab || isModelLibTab) && (
             <>
-              {isModelLibTab && (
-                <button
-                  type="button"
-                  className="btn"
-                  disabled={restartAllBusy}
-                  onClick={() => void restartAllHosts()}
-                  title={tr("让运行中的 RPC host 读取新的模型与供应商配置")}
-                >
-                  {restartAllBusy ? tr("重启中…") : tr("重启 RPC 服务")}
-                </button>
-              )}
               <span className="set-foot-spacer" />
-              <button type="button" className="btn" onClick={requestClose}>
-                {tr("取消")}
-              </button>
-              <button
-                type="button"
-                className="btn primary"
-                disabled={
-                  loading ||
-                  saving ||
-                  !data ||
-                  !dirty ||
-                  Boolean(restoreCandidate) ||
-                  (scope === "project" && !data.project)
-                }
-                onClick={prepareSave}
-              >
-                {saving ? tr("保存中…") : tr("保存")}
-              </button>
+              {(!isModelLibTab || dirty) && (
+                <>
+                  <button type="button" className="btn" onClick={requestClose}>
+                    {tr(isModelLibTab ? "关闭" : "取消")}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn primary"
+                    disabled={
+                      loading ||
+                      saving ||
+                      !data ||
+                      !dirty ||
+                      Boolean(restoreCandidate) ||
+                      (scope === "project" && !data.project)
+                    }
+                    onClick={prepareSave}
+                    title={isModelLibTab ? tr("保存上方默认模型设置到 settings.json") : undefined}
+                  >
+                    {saving ? tr("保存中…") : tr("保存")}
+                  </button>
+                </>
+              )}
             </>
           )}
         </div>

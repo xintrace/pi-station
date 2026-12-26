@@ -1,6 +1,8 @@
 import type { SVGProps } from "react";
 import {
   Activity,
+  Blocks,
+  Bot,
   Archive,
   ArrowDown,
   ArrowRight,
@@ -11,6 +13,7 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  Cpu,
   Download,
   Ellipsis,
   Eye,
@@ -41,19 +44,20 @@ import {
   Paperclip,
   Pencil,
   Plus,
+  Plug,
   Presentation,
   RefreshCw,
   RotateCcw,
   Search,
   Settings,
   Shrink,
-  Sparkles,
   Square,
   SquareTerminal,
   Trash2,
   TriangleAlert,
   Wrench,
   X,
+  Zap,
 } from "lucide-react";
 
 /**
@@ -76,7 +80,7 @@ function wrap(Comp: LucideIcon, fixedProps?: Partial<IconProps>) {
 export const PanelLeftIcon = wrap(PanelLeft);
 export const PanelRightIcon = wrap(PanelRight);
 export const PlusIcon = wrap(Plus);
-export const SparkleIcon = wrap(Sparkles);
+export const ModelIcon = wrap(Cpu);
 export const BulbIcon = wrap(Lightbulb);
 export const FolderIcon = wrap(Folder);
 export const FolderOpenIcon = wrap(FolderOpen);
@@ -130,6 +134,10 @@ export const ChevronRightIcon = wrap(ChevronRight);
 export const ChatIcon = wrap(MessageSquare);
 export const ActivityIcon = wrap(Activity);
 export const WrenchIcon = wrap(Wrench);
+export const SkillIcon = wrap(Zap);
+export const PluginIcon = wrap(Blocks);
+export const AgentIcon = wrap(Bot);
+export const McpIcon = wrap(Plug);
 
 export function BookmarkIcon({ filled = false, ...props }: IconProps & { filled?: boolean }) {
   return <Bookmark size={props.size ?? 16} strokeWidth={2} fill={filled ? "currentColor" : "none"} {...props} />;

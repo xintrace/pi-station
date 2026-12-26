@@ -7,11 +7,14 @@ import {
   deleteSessions,
   setSessionArchived,
   rpcAbort,
+  rpcClearQueue,
   rpcClose,
   rpcCommand,
   rpcExportHtml,
   rpcLive,
   rpcNewSession,
+  rpcPrompt,
+  rpcQueueMessage,
   rpcRename,
   rpcSetModel,
   rpcSetThinking,
@@ -31,7 +34,7 @@ import { ChatThread, type BranchView, type RunStatusKind } from "./components/Ch
 import { Composer, formatFileSize, type AttachedFile, type AttachedImage, type AttachedQuote, type QueueItem } from "./components/Composer";
 import { ContextMeter } from "./components/ContextMeter";
 import { ExtStatusBar } from "./components/ExtStatusBar";
-import { AlertIcon, InfoIcon, PanelLeftIcon, PanelRightIcon, RefreshIcon } from "./components/Icons";
+import { AlertIcon, CloseIcon, InfoIcon, PanelLeftIcon, PanelRightIcon, PlusIcon, RefreshIcon } from "./components/Icons";
 import { ContextPanel } from "./components/ContextPanel";
 import { ModelMenu } from "./components/ModelMenu";
 import { VersionStatus } from "./components/VersionStatus";
@@ -40,11 +43,27 @@ import { CommandPalette, type PaletteAction } from "./components/CommandPalette"
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { ConfirmHost } from "./components/ConfirmHost";
 import { Sidebar } from "./components/Sidebar";
+import { SideLoading } from "./components/SideLoading";
+import { SessionBranchMenu } from "./components/SessionBranchMenu";
+import { SideTabSessions, type SideTabItem } from "./components/SideTabSessions";
 import { ThinkingMenu } from "./components/ThinkingMenu";
 import { entriesToMessages, summarizeArgs, toolDetails } from "./messages";
 import { downloadBlob, downloadTextFile, safeExportName, sessionJson, sessionMarkdown } from "./export";
 import { useT } from "./i18n";
-import { DRAFT_PREFIX, cleanStatusText, desktopNotify, emptyStateText, ensureNotificationPermission, isDraftId, migrateAttachmentMap, partialResultText, splitLeadingQuotes } from "./appHelpers";
+import {
+  DRAFT_PREFIX,
+  cleanStatusText,
+  desktopNotify,
+  emptyStateText,
+  ensureNotificationPermission,
+  isDraftId,
+  migrateAttachmentMap,
+  moveQueueEntry,
+  partialResultText,
+  queuedOutgoingIds,
+  reconcileQueue,
+  splitLeadingQuotes,
+} from "./appHelpers";
 import { replaceSessionRefsWithTokens } from "./sessionRefs";
 import { streamTurnStore } from "./streamStore";
 import { hasDocumentSelection, isInterruptKey, setInterruptKeys } from "./interruptKey";
@@ -76,11 +95,10 @@ interface OutgoingMessage {
   createdAt: number;
 }
 
-/** 正在编辑重发的用户消息：点击编辑时只回填输入框，发送时才真正 fork 分叉 */
+/** 正在编辑重发的用户消息：点击编辑时只回填输入框，发送时才在原会话树内切到该消息之前 */
 interface PendingEdit {
   sessionId: string;
   entryId: string;
-  replacesSource: boolean;
 }
 
 const MOBILE_QUERY = "(max-width: 900px)";
@@ -145,6 +163,17 @@ export function App() {
     cwd: string;
     tick: number;
   } | null>(null);
+  // 主会话窗口里的临时对话标签（原右侧边栏侧边聊天）：与主会话共用聊天区域
+  const [sideTabs, setSideTabs] = useState<SideTabItem[]>([]);
+  const sideTabsRef = useRef<SideTabItem[]>(sideTabs);
+  sideTabsRef.current = sideTabs;
+  const [activeSideTabId, setActiveSideTabId] = useState<string | null>(null);
+  const activeSideTabIdRef = useRef<string | null>(activeSideTabId);
+  activeSideTabIdRef.current = activeSideTabId;
+  const sideTabSeqRef = useRef(0);
+  // 每个标签的聚焦信号：切到该标签时递增，让输入框重新获得焦点
+  const sideTabFocusRef = useRef<Record<string, number>>({});
+  const sideTabFocus = activeSideTabId ? (sideTabFocusRef.current[activeSideTabId] ?? 0) : 0;
   const [archivedOverrides, setArchivedOverrides] = useState<Record<string, boolean>>({});
   // 已发起删除的会话 id：服务端 SSE 刷新前先在界面上隐藏
   const [deletedIds, setDeletedIds] = useState<Set<string>>(() => new Set());
@@ -256,6 +285,17 @@ export function App() {
   const [uiRequests, setUiRequests] = useState<Record<string, RpcRecord>>({});
   const [uiInput, setUiInput] = useState("");
   const [queue, setQueue] = useState<QueueItem[]>([]);
+  const queueRef = useRef<QueueItem[]>(queue);
+  queueRef.current = queue;
+  // 队列改写（清空后按新顺序重排）期间抑制旧的 queue_update / settled 事件覆盖本地状态
+  const queueBusyRef = useRef(false);
+  const queueMuteUntilRef = useRef(0);
+  // 运行代次：send-now 中止旧 run 再发起新 run 时，避免旧 agent_settled 的延时清理误伤新 run
+  const runEpochRef = useRef(0);
+  const applyQueue = (next: QueueItem[]) => {
+    queueRef.current = next;
+    setQueue(next);
+  };
   // 输入框草稿按会话 id 隔离存储，切换会话时各自保留未发送内容
   const [inputBySession, setInputBySession] = useState<Record<string, string>>(() => loadInputDrafts());
   const activeIdRef = useRef<string | null>(activeId);
@@ -349,23 +389,15 @@ export function App() {
   const draftHostPromisesRef = useRef<Map<string, Promise<string>>>(new Map());
   // 已经发送过消息的草稿（不再被当作可丢弃的空草稿清理）
   const promptedDraftIdsRef = useRef<Set<string>>(new Set());
-  // 从第一条用户消息分叉出的草稿 id → 被取代的原会话 id（发送编辑后的消息时删除原会话，避免列表留下重复会话）
-  const forkSourceRef = useRef<Map<string, string>>(new Map());
-  // 待发送的编辑重发状态：点击编辑只回填输入框，等消息真正发出时才从该条消息 fork
+  // 待发送的编辑重发状态：点击编辑只回填输入框，等消息真正发出时才在原会话树内分叉
   const [pendingEdit, setPendingEdit] = useState<PendingEdit | null>(null);
   const pendingEditRef = useRef<PendingEdit | null>(null);
   pendingEditRef.current = pendingEdit;
   const editForkingRef = useRef(false);
-  // 编辑重发发送时 fork 会把原文经 set_editor_text 推回编辑器，短暂忽略这些事件避免覆盖/残留输入框
-  const suppressEditorTextRef = useRef<Map<string, number>>(new Map());
-  const suppressEditorTextFor = (files: string[]) => {
-    const now = Date.now();
-    for (const [k, until] of suppressEditorTextRef.current) {
-      if (until <= now) suppressEditorTextRef.current.delete(k);
-    }
-    const until = now + 15000;
-    for (const f of files) if (f) suppressEditorTextRef.current.set(f, until);
-  };
+  // 编辑重发乐观截断：发送后先在本地隐藏被编辑消息及其旧回复，新分支落盘后自动失效
+  const [editCut, setEditCut] = useState<{ sessionId: string; entryId: string } | null>(null);
+  // 已确认注入了 piweb:branch 扩展的 host（按 sessionFile 缓存）
+  const branchCapableRef = useRef<Set<string>>(new Set());
 
   draftsRef.current = drafts;
   const activeDraft = isDraftId(activeId) ? (drafts.find((d) => d.id === activeId) ?? null) : null;
@@ -464,8 +496,21 @@ export function App() {
     if (!detail) return [];
     const branches = detail.branches ?? [];
     const viewed = viewBranchLeaf ? branches.find((b) => b.leafId === viewBranchLeaf) : null;
-    return entriesToMessages(viewed ? viewed.entries : detail.entries);
-  }, [detail, viewBranchLeaf]);
+    const list = entriesToMessages(viewed ? viewed.entries : detail.entries);
+    // 编辑重发：只在本地截掉旧分支尾部，保留前面的历史条目与 React key，不整屏卸载重挂；
+    // 一旦快照切到新分支（不再含旧 entryId），切片条件不再命中，直接展示新分支全量内容。
+    if (editCut && editCut.sessionId === detail.id) {
+      const cutIdx = list.findIndex((m) => (m.kind === "user" || m.kind === "assistant") && m.entryId === editCut.entryId);
+      if (cutIdx >= 0) return list.slice(0, cutIdx);
+    }
+    return list;
+  }, [detail, viewBranchLeaf, editCut]);
+
+  // 新分支的用户消息落盘后清理乐观截断标记
+  useEffect(() => {
+    if (!editCut || !detail || detail.id !== editCut.sessionId) return;
+    if (!detail.entries.some((e) => e.id === editCut.entryId)) setEditCut(null);
+  }, [detail, editCut]);
   const detailBranches: BranchView[] = useMemo(
     () =>
       (detail?.branches ?? []).map((b) => ({
@@ -598,10 +643,7 @@ export function App() {
         setBaseTitle(typeof rec.title === "string" && rec.title ? rec.title : "piweb");
       } else if (method === "set_editor_text") {
         if (typeof rec.text === "string") {
-          const keys = [String(rec._sessionFile ?? ""), String(rec._key ?? "")];
-          const now = Date.now();
-          if (keys.some((k) => k && (suppressEditorTextRef.current.get(k) ?? 0) > now)) return;
-          // 扩展把文本推回编辑器时（如 fork 的编辑重发），开头的 ">" 引用块还原成输入框上方的引用卡片
+          // 扩展把文本推回编辑器时，开头的 ">" 引用块还原成输入框上方的引用卡片
           const targetKey = activeIdRef.current ?? "";
           const { quotes: editorQuotes, rest: editorRest } = splitLeadingQuotes(rec.text);
           setInput(editorRest, targetKey);
@@ -688,7 +730,7 @@ export function App() {
       // 用户主动重启 host（配置更新）：不是错误，按当前状态收束即可
       setStreaming(false);
       setPendingSend(false);
-      setQueue([]);
+      applyQueue([]);
       streamTurnStore.reset(cur.file);
       return;
     }
@@ -700,6 +742,7 @@ export function App() {
     }
     if (rec.type === "session" || rec.type === "agent_start") {
       if (rec.type === "agent_start") {
+        runEpochRef.current += 1;
         setStreaming(true);
         streamTurnStore.clearTools(cur.file);
         scheduleReload();
@@ -782,9 +825,22 @@ export function App() {
       return;
     }
     if (rec.type === "queue_update") {
+      if (queueBusyRef.current || Date.now() < queueMuteUntilRef.current) return;
       const steering = Array.isArray(rec.steering) ? (rec.steering as string[]) : [];
       const followUp = Array.isArray(rec.followUp) ? (rec.followUp as string[]) : [];
-      setQueue([...steering.map((text) => ({ text, kind: "steer" as const })), ...followUp.map((text) => ({ text, kind: "followUp" as const }))]);
+      const next = reconcileQueue(queueRef.current, steering, followUp);
+      if (next !== queueRef.current) applyQueue(next);
+      // 远端队列开始管理这条消息后，消息流不再保留它的乐观副本，避免「已发送」与排队卡片同时出现
+      if (next.length > 0) {
+        const curNow = activeRef.current;
+        if (curNow) {
+          const queuedIds = queuedOutgoingIds(
+            outgoingRef.current.filter((o) => o.sessionId === curNow.id),
+            next,
+          );
+          if (queuedIds.size > 0) setOutgoing((prev) => prev.filter((o) => !queuedIds.has(o.id)));
+        }
+      }
       return;
     }
     if (rec.type === "bash_execution_update") {
@@ -873,10 +929,11 @@ export function App() {
     }
     if (rec.type === "agent_settled") {
       setStreaming(false);
-      setQueue([]);
+      if (!queueBusyRef.current && Date.now() >= queueMuteUntilRef.current) applyQueue([]);
       streamTurnStore.clearTools(cur.file);
+      const epoch = runEpochRef.current;
       setTimeout(() => {
-        streamTurnStore.reset(cur.file);
+        if (runEpochRef.current === epoch) streamTurnStore.reset(cur.file);
         scheduleReload(0);
       }, 200);
     }
@@ -944,9 +1001,10 @@ export function App() {
     outgoingRef.current = [];
     setBashRun(null);
     setCompacting(false);
-    setQueue([]);
+    applyQueue([]);
     setUiInput("");
     setViewBranchLeaf(null);
+    setEditCut(null);
     setRpcError(null);
     setToasts([]);
     setExtWidgets({});
@@ -1219,6 +1277,7 @@ export function App() {
   function selectSession(s: SessionSummary) {
     pickedOnce.current = true;
     setActiveId(s.id);
+    if (sideTabsRef.current.length > 0 || activeSideTabIdRef.current) clearSideTabs();
     setDoneFiles((prev) => {
       if (!prev.has(s.file)) return prev;
       const next = new Set(prev);
@@ -1227,6 +1286,51 @@ export function App() {
     });
     resetLiveState();
     restoreLive(s);
+  }
+
+  /** 从当前主会话新建一个临时对话标签并切过去（基于当前会话 fork 的只读临时分支） */
+  function openSideTab() {
+    sideTabSeqRef.current += 1;
+    const id = `side-tab-${Date.now()}-${sideTabSeqRef.current}`;
+    const item: SideTabItem = { id, title: tr("临时对话 {n}", { n: sideTabSeqRef.current }), running: false };
+    sideTabFocusRef.current[id] = (sideTabFocusRef.current[id] ?? 0) + 1;
+    setSideTabs((list) => [...list, item]);
+    setActiveSideTabId(id);
+  }
+
+  function activateSideTab(id: string) {
+    sideTabFocusRef.current[id] = (sideTabFocusRef.current[id] ?? 0) + 1;
+    setActiveSideTabId(id);
+  }
+
+  function closeSideTab(id: string) {
+    const rest = sideTabsRef.current.filter((t) => t.id !== id);
+    setSideTabs(rest);
+    delete sideTabFocusRef.current[id];
+    if (activeSideTabIdRef.current === id) {
+      const fallback = rest[rest.length - 1];
+      setActiveSideTabId(fallback ? fallback.id : null);
+    }
+  }
+
+  /** 清空全部临时对话标签（切换主会话时调用，旧 SideChat 卸载时关闭各自临时分支 host） */
+  function clearSideTabs() {
+    sideTabSeqRef.current = 0;
+    sideTabFocusRef.current = {};
+    setSideTabs([]);
+    setActiveSideTabId(null);
+  }
+
+  function setSideTabTitle(id: string, title: string) {
+    setSideTabs((list) => (list.some((t) => t.id === id && t.title !== title) ? list.map((t) => (t.id === id ? { ...t, title } : t)) : list));
+  }
+
+  function setSideTabBusy(id: string, busy: boolean) {
+    setSideTabs((list) => {
+      const hit = list.find((t) => t.id === id);
+      if (!hit || hit.running === busy) return list;
+      return list.map((t) => (t.id === id ? { ...t, running: busy } : t));
+    });
   }
 
   function newSession(cwd?: string | null) {
@@ -1239,7 +1343,6 @@ export function App() {
       if (hk && !hk.endsWith(".jsonl")) void rpcClose(hk).catch(() => {});
       hostKeyByDraftIdRef.current.delete(d.id);
       draftHostPromisesRef.current.delete(d.id);
-      forkSourceRef.current.delete(d.id);
     }
     if (stale.length > 0) {
       const staleIds = new Set(stale.map((d) => d.id));
@@ -1264,6 +1367,7 @@ export function App() {
     pickedOnce.current = true;
     setDrafts((prev) => [summary, ...prev]);
     setActiveId(localId);
+    if (sideTabsRef.current.length > 0 || activeSideTabIdRef.current) clearSideTabs();
     resetLiveState();
     // 恢复同目录上次未发送的新会话草稿
     const parkedDraft = readParkedDraft(target);
@@ -1661,8 +1765,8 @@ export function App() {
     return null;
   }
 
-  // 点击「编辑重发」：只把原文回填到当前会话的输入框，不立即 fork/切换会话，
-  // 等用户修改后真正发送时才从该条消息分叉，发送前消息流保持原样
+  // 点击「编辑重发」：只把原文回填到当前会话的输入框，不立即分叉/切换会话，
+  // 等用户修改后真正发送时才在原会话树内从该条消息之前另起分支，发送前消息流保持原样
   function startEditResend(entryId: string) {
     const cur = activeRef.current;
     if (!cur?.cwd || isDraftId(cur.id)) return;
@@ -1680,10 +1784,7 @@ export function App() {
                 .join("\n")
             : ""
         : "";
-    // 分叉点之前没有其它对话时，fork 出的新会话会完全取代原会话
-    const forkIdx = branchEntries.findIndex((e) => e.id === entryId);
-    const replacesSource = !viewingHistory && (forkIdx >= 0 ? !branchEntries.slice(0, forkIdx).some((e) => e.type === "message" && e.message?.role === "user") : cur.messageCount <= 1);
-    const edit: PendingEdit = { sessionId: cur.id, entryId, replacesSource };
+    const edit: PendingEdit = { sessionId: cur.id, entryId };
     pendingEditRef.current = edit;
     setPendingEdit(edit);
     // 原文开头可能是引用块：还原成输入框上方的引用卡片，而不是留在正文里
@@ -1733,51 +1834,59 @@ export function App() {
     }
   }
 
-  // 发送时才真正从编辑的那条消息 fork：新建分叉草稿并切换到它，返回草稿供后续发送流程使用
-  async function forkDraftFromEdit(
-    source: SessionSummary,
-    edit: PendingEdit
-  ): Promise<(SessionSummary & { cwd: string }) | null> {
-    const cwd = source.cwd;
-    if (!cwd) return null;
+  // 编辑重发真正发送时：在原会话文件内把树 leaf 移到被编辑用户消息之前（parentId），不新建会话文件、
+  // 不切换会话 id、不重建 host runtime。返回截断点之前的用户消息文本用于乐观消息去重。
+  async function branchInPlaceForEdit(
+    cur: SessionSummary & { cwd: string },
+    edit: PendingEdit,
+  ): Promise<{ ok: true; cutUserTexts: string[] } | { ok: false }> {
+    const cwd = cur.cwd;
+    const branchEntries = viewedBranch ? viewedBranch.entries : (detail?.entries ?? []);
+    const forkIdx = branchEntries.findIndex((e) => e.id === edit.entryId);
+    if (forkIdx < 0) {
+      setRpcError(tr("未找到要编辑的消息"));
+      return { ok: false };
+    }
+    const expectedLeafId = branchEntries[forkIdx]!.parentId ?? null;
     try {
-      await ensureHostOnFile(cwd, source.file, source.file);
-      const rec = await rpcCommand(cwd, source.file, {
-        id: `fork-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-        type: "fork",
-        entryId: edit.entryId,
-      });
-      if (rec.success === false) throw new Error(String(rec.error ?? tr("fork 失败")));
-      const data = (rec.data ?? {}) as { text?: string; cancelled?: boolean };
-      if (data.cancelled) {
-        notify(tr("分叉已取消"));
-        return null;
+      await ensureHostOnFile(cwd, cur.file, cur.file);
+
+      // 确认当前 host 已注入树内分支扩展，避免未注册时斜杠命令被当成普通文本发给模型
+      if (!branchCapableRef.current.has(cur.file)) {
+        const cmds = await rpcCommand(cwd, cur.file, { id: `cmds-${Date.now()}`, type: "get_commands" });
+        const list = (cmds.data as { commands?: { name?: string }[] } | undefined)?.commands ?? [];
+        if (!list.some((c) => c.name === "piweb:branch")) {
+          throw new Error(tr("当前会话进程未加载分支组件，请重启 piweb 后重试"));
+        }
+        branchCapableRef.current.add(cur.file);
       }
-      const st = await rpcState(cwd, source.file);
-      const forkFile = st.sessionFile;
-      if (!forkFile) return null;
-      // fork 只保留到被编辑消息之前的历史，之后切换的模型不会写进新文件：重新应用当前模型与思考强度
-      await applyCurrentModelToSession(cwd, forkFile, st.model?.provider ?? "");
-      const forkDraft: SessionSummary & { cwd: string } = {
-        id: `${DRAFT_PREFIX}fork:${Date.now()}`,
-        file: forkFile,
-        cwd,
-        name: "分叉分支",
-        title: "分叉分支",
-        model: stateModel || source.model,
-        thinkingLevel: thinkingLevel || source.thinkingLevel || null,
-        messageCount: 0,
-        mtime: Date.now(),
-      };
-      if (edit.replacesSource) forkSourceRef.current.set(forkDraft.id, source.id);
-      pickedOnce.current = true;
-      setDrafts((prev) => [forkDraft, ...prev]);
-      setActiveId(forkDraft.id);
-      resetLiveState();
-      return forkDraft;
+
+      const rec = await rpcCommand(cwd, cur.file, {
+        id: `branch-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        type: "prompt",
+        message: `/piweb:branch ${edit.entryId}`,
+      });
+      if (rec.success === false) throw new Error(String(rec.error ?? tr("分叉失败")));
+
+      // 扩展命令内部抛错时 pi 也会返回 handled，必须核对 leafId 确实落在被编辑消息之前，防止误发到原分支末尾
+      const entriesRes = await rpcCommand(cwd, cur.file, {
+        id: `leaf-${Date.now()}`,
+        type: "get_entries",
+        since: edit.entryId,
+      });
+      const leafId = (entriesRes.data as { leafId?: string | null } | undefined)?.leafId ?? null;
+      if (entriesRes.success === false || leafId !== expectedLeafId) {
+        throw new Error(tr("分支切换未完成，已取消本次发送"));
+      }
+
+      const cutUserTexts: string[] = [];
+      for (const m of entriesToMessages(branchEntries.slice(0, forkIdx))) {
+        if (m.kind === "user") cutUserTexts.push(m.text);
+      }
+      return { ok: true, cutUserTexts };
     } catch (e) {
-      setRpcError(String(e));
-      return null;
+      setRpcError(String(e instanceof Error ? e.message : e));
+      return { ok: false };
     }
   }
 
@@ -1862,15 +1971,26 @@ export function App() {
     });
   }
 
-  // 用户清空排队消息时，把对应的乐观消息一并撒回，避免消息流里留下永远不会落盘的幽灵消息
+  // 用户清空/删除排队消息时，把对应的乐观消息一并撒回，避免消息流里留下永远不会落盘的幽灵消息
   function dropOutgoingForTexts(sessionId: string, texts: string[]) {
     if (texts.length === 0) return;
     const matches = (shown: string, raw: string) => shown === raw || shown.startsWith(`${raw}\n`);
     setOutgoing((prev) => {
+      const remaining = new Map<string, number>();
+      for (const t of texts) remaining.set(t, (remaining.get(t) ?? 0) + 1);
       const dropped = new Map<string, number>();
       const rest: OutgoingMessage[] = [];
       for (const o of prev) {
-        const shouldDrop = o.sessionId === sessionId && texts.some((t) => matches(o.text, t));
+        let shouldDrop = false;
+        if (o.sessionId === sessionId) {
+          for (const [raw, count] of remaining) {
+            if (count > 0 && matches(o.text, raw)) {
+              remaining.set(raw, count - 1);
+              shouldDrop = true;
+              break;
+            }
+          }
+        }
         if (shouldDrop) {
           dropped.set(o.text, (dropped.get(o.text) ?? 0) + 1);
           continue;
@@ -1885,7 +2005,7 @@ export function App() {
   async function send(text: string) {
     const activeCur = activeRef.current;
     if (!activeCur?.cwd) return;
-    let cur: SessionSummary & { cwd: string } = activeCur as SessionSummary & { cwd: string };
+    const cur: SessionSummary & { cwd: string } = activeCur as SessionSummary & { cwd: string };
     const t = text.trim();
 
     // ! 前缀直接走 pi 的 bash（不进模型）
@@ -1928,27 +2048,25 @@ export function App() {
     const curQuotes = quotesRef.current;
     if (!t && curImages.length === 0 && curFiles.length === 0 && curQuotes.length === 0) return;
 
-    // 编辑重发：点击编辑时没有 fork，真正发送时才从那条消息分叉并切换过去
+    // 编辑重发：在原会话树内切换分支并原地截断旧回复，不切换会话、不重建消息流
     const pending = pendingEditRef.current;
+    let cutUserTexts: string[] | null = null;
     if (pending && pending.sessionId === cur.id) {
       if (editForkingRef.current) return;
       editForkingRef.current = true;
       setPendingSend(true);
-      suppressEditorTextFor([cur.file]);
-      const forkDraft = await forkDraftFromEdit(cur, pending);
+      setViewBranchLeaf(null);
+      setEditCut({ sessionId: cur.id, entryId: pending.entryId });
+      const branched = await branchInPlaceForEdit(cur, pending);
       editForkingRef.current = false;
-      if (!forkDraft) {
+      if (!branched.ok) {
         setPendingSend(false);
+        setEditCut(null);
         return;
       }
-      suppressEditorTextFor([forkDraft.file]);
+      cutUserTexts = branched.cutUserTexts;
       pendingEditRef.current = null;
       setPendingEdit(null);
-      migrateInputDrafts([[cur.id, forkDraft.id]]);
-      migrateAttachments([[cur.id, forkDraft.id]]);
-      cur = forkDraft;
-      activeRef.current = forkDraft;
-      activeIdRef.current = forkDraft.id;
     }
 
     bumpCurrentSession(cur.id);
@@ -2002,7 +2120,9 @@ export function App() {
     const displayText = [promptText, curImages.length > 0 ? `[图片×${curImages.length}]` : ""].filter(Boolean).join("\n");
     const outgoingId = `out-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const samePending = outgoingRef.current.filter((o) => o.sessionId === cur.id && o.text === displayText).length;
-    const base = persistedUserTextsRef.current.filter((x) => x === displayText).length;
+    // 编辑重发是替换旧消息而非追加，去重基准取截断点之前的同文本数量（而非原分支全量）
+    const baseSource = cutUserTexts ?? persistedUserTextsRef.current;
+    const base = baseSource.filter((x) => x === displayText).length;
     const optimistic: OutgoingMessage = {
       id: outgoingId,
       sessionId: cur.id,
@@ -2085,36 +2205,22 @@ export function App() {
       if (res.success === false) {
         removeOutgoing(outgoingId);
         setRpcError(String(res.error ?? tr("提示被拒绝")));
+        setEditCut(null);
         setInput((prev) => (prev.trim() ? prev : t), cur.id);
         restoreAttachments();
       } else {
         markOutgoing(outgoingId, "sent");
-        const sourceId = forkSourceRef.current.get(cur.id);
-        if (sourceId) {
-          forkSourceRef.current.delete(cur.id);
-          // 编辑重发首条消息时，新分支完全取代原会话：直接删除原会话，
-          // 不再在侧栏「已归档」留下重复会话；删除失败则退回归档，仍可手动恢复
-          void (async () => {
-            try {
-              await setSessionArchived(sourceId, true);
-              const del = await deleteSessions([sourceId]);
-              if (!del.deleted.includes(sourceId)) throw new Error("delete failed");
-              setArchivedOverrides((prev) => {
-                const next = { ...prev };
-                delete next[sourceId];
-                return next;
-              });
-              setDeletedIds((prev) => new Set([...prev, sourceId]));
-            } catch {
-              setArchivedOverrides((prev) => ({ ...prev, [sourceId]: true }));
-              notify(tr("原会话已归档，可在归档中恢复"));
-            }
-          })();
+        // prompt 被 pi 作为 steer/followUp 排队接收时，queue_update 可能先于响应到达；
+        // 响应后若本地队列已包含这条消息，立刻撤下乐观副本，只由排队卡片展示
+        if ((res.data as { disposition?: string } | undefined)?.disposition === "queued") {
+          const queuedIds = queuedOutgoingIds([optimistic], queueRef.current);
+          if (queuedIds.size > 0) setOutgoing((prev) => prev.filter((o) => !queuedIds.has(o.id)));
         }
       }
     } catch (e) {
       removeOutgoing(outgoingId);
       setRpcError(String(e));
+      setEditCut(null);
       streamTurnStore.reset(cur.file);
       setStreaming(false);
       setPendingSend(false);
@@ -2151,6 +2257,14 @@ export function App() {
     if (!cur?.cwd) return;
     abortForKeyRef.current = abort;
     try {
+      // 先清空远端队列并把文本收回输入框，避免 abort 后残留队列消息被继续投递却无响应
+      let queuedTexts: string[] = [];
+      try {
+        const data = await rpcClearQueue(cur.cwd, cur.file);
+        queuedTexts = [...data.steering, ...data.followUp];
+      } catch {
+        // 清空队列失败不阻断中断
+      }
       if (bashRunRef.current) {
         await rpcCommand(cur.cwd, cur.file, {
           id: `abash-${Date.now()}`,
@@ -2160,7 +2274,15 @@ export function App() {
       await rpcAbort(cur.cwd, cur.file);
       setStreaming(false);
       setPendingSend(false);
-      setQueue([]);
+      applyQueue([]);
+      if (queuedTexts.length > 0) {
+        dropOutgoingForTexts(cur.id, queuedTexts);
+        setInput((prev) => (prev.trim() ? `${prev}\n${queuedTexts.join("\n")}` : queuedTexts.join("\n")), cur.id);
+        if (activeRef.current?.id === cur.id) {
+          setFocusTick((v) => v + 1);
+          notify(tr("已把 {n} 条排队消息放回输入框", { n: queuedTexts.length }));
+        }
+      }
     } catch (e) {
       setRpcError(String(e));
     }
@@ -2171,22 +2293,197 @@ export function App() {
     const cur = activeRef.current;
     if (!cur?.cwd) return;
     try {
-      const rec = await rpcCommand(cur.cwd, cur.file, {
-        id: `clear-${Date.now()}`,
-        type: "clear_queue",
-      });
-      const data = (rec.data ?? {}) as {
-        steering?: string[];
-        followUp?: string[];
-      };
-      const texts = [...(data.steering ?? []), ...(data.followUp ?? [])];
-      setQueue([]);
+      const data = await rpcClearQueue(cur.cwd, cur.file);
+      const texts = [...data.steering, ...data.followUp];
+      applyQueue([]);
       if (texts.length > 0) {
         dropOutgoingForTexts(cur.id, texts);
         setInput((prev) => (prev.trim() ? `${prev}\n${texts.join("\n")}` : texts.join("\n")), cur.id);
       }
     } catch (e) {
       setRpcError(String(e));
+    }
+  }
+
+  /**
+   * 重写远端队列：pi 没有单条删除/重排 API，只能 clear_queue 后按新顺序重新入队。
+   * 重新入队失败的条目与 restoreIds 指定的条目会放回输入框。
+   */
+  async function rewriteRemoteQueue(cur: SessionSummary, next: QueueItem[], restoreIds: string[] = []): Promise<boolean> {
+    const old = queueRef.current;
+    const isCurrent = () => activeRef.current?.id === cur.id;
+    let file = "";
+    try {
+      file = await ensureTargetFile(cur);
+    } catch (e) {
+      notify(tr("重新排队失败：{error}", { error: e instanceof Error ? e.message : String(e) }), "error");
+      return false;
+    }
+    if (!file) {
+      notify(tr("重新排队失败"), "error");
+      return false;
+    }
+    queueBusyRef.current = true;
+    let cleared = false;
+    let failure: unknown = null;
+    const requeued: QueueItem[] = [];
+    try {
+      await rpcClearQueue(cur.cwd ?? "", file);
+      cleared = true;
+      for (const item of next) {
+        const rec = await rpcQueueMessage(cur.cwd ?? "", file, item.text, item.kind);
+        if (rec.success === false) throw new Error(String(rec.error ?? tr("重新排队失败")));
+        requeued.push(item);
+      }
+    } catch (e) {
+      failure = e;
+    } finally {
+      queueBusyRef.current = false;
+      queueMuteUntilRef.current = Date.now() + 120;
+    }
+    if (!cleared) {
+      if (isCurrent()) applyQueue(old);
+      notify(tr("重新排队失败：{error}", { error: failure instanceof Error ? failure.message : String(failure) }), "error");
+      return false;
+    }
+    const keptIds = new Set(requeued.map((item) => item.id));
+    const lostIds = new Set(next.filter((item) => !keptIds.has(item.id)).map((item) => item.id));
+    const droppedItems = old.filter((item) => !keptIds.has(item.id));
+    if (isCurrent()) applyQueue(requeued);
+    if (droppedItems.length > 0) dropOutgoingForTexts(cur.id, droppedItems.map((item) => item.text));
+    const restoreSet = new Set(restoreIds);
+    const restoreItems = droppedItems.filter((item) => restoreSet.has(item.id) || lostIds.has(item.id));
+    if (restoreItems.length > 0) {
+      const restoreTexts = restoreItems.map((item) => item.text);
+      setInput((prev) => (prev.trim() ? `${prev}\n${restoreTexts.join("\n")}` : restoreTexts.join("\n")), cur.id);
+      if (isCurrent()) {
+        setFocusTick((v) => v + 1);
+        if (failure) notify(tr("重新排队失败，{n} 条消息已放回输入框", { n: restoreTexts.length }), "error");
+      }
+    } else if (failure) {
+      notify(tr("重新排队失败：{error}", { error: failure instanceof Error ? failure.message : String(failure) }), "error");
+    }
+    return !failure;
+  }
+
+  async function queueRemoveItem(id: string) {
+    const cur = activeRef.current;
+    if (!cur?.cwd || queueBusyRef.current) return;
+    if (!queueRef.current.some((q) => q.id === id)) return;
+    await rewriteRemoteQueue(cur, queueRef.current.filter((q) => q.id !== id));
+  }
+
+  async function queueEditItem(id: string) {
+    const cur = activeRef.current;
+    if (!cur?.cwd || queueBusyRef.current) return;
+    if (!queueRef.current.some((q) => q.id === id)) return;
+    const ok = await rewriteRemoteQueue(
+      cur,
+      queueRef.current.filter((q) => q.id !== id),
+      [id],
+    );
+    if (ok && activeRef.current?.id === cur.id) notify(tr("已把排队消息放回输入框"));
+  }
+
+  async function queueMoveItem(id: string, direction: -1 | 1) {
+    const cur = activeRef.current;
+    if (!cur?.cwd || queueBusyRef.current) return;
+    const next = moveQueueEntry(queueRef.current, id, direction);
+    if (next === queueRef.current) return;
+    await rewriteRemoteQueue(cur, next);
+  }
+
+  async function queueSendNow(id: string) {
+    const cur = activeRef.current;
+    if (!cur?.cwd || queueBusyRef.current) return;
+    const old = queueRef.current;
+    const target = old.find((q) => q.id === id);
+    if (!target) return;
+    const rest = old.filter((q) => q.id !== id);
+    const isCurrent = () => activeRef.current?.id === cur.id;
+    let file = "";
+    try {
+      file = await ensureTargetFile(cur);
+    } catch (e) {
+      notify(tr("发送失败：{error}", { error: e instanceof Error ? e.message : String(e) }), "error");
+      return;
+    }
+    if (!file) {
+      notify(tr("发送失败"), "error");
+      return;
+    }
+    queueBusyRef.current = true;
+    const requeued: QueueItem[] = [];
+    let cleared = false;
+    let sent = false;
+    let failure: unknown = null;
+    try {
+      await rpcClearQueue(cur.cwd, file);
+      cleared = true;
+      if (bashRunRef.current) {
+        await rpcCommand(cur.cwd, file, { id: `abash-${Date.now()}`, type: "abort_bash" }).catch(() => null);
+      }
+      await rpcAbort(cur.cwd, file);
+      if (isCurrent()) {
+        setStreaming(false);
+        setPendingSend(false);
+        applyQueue([]);
+        streamTurnStore.reset(cur.file, { running: true, startedAt: Date.now() });
+      }
+      const res = await rpcPrompt(cur.cwd, file, target.text);
+      if (res.success === false) throw new Error(String(res.error ?? tr("发送失败")));
+      sent = true;
+      if (isCurrent()) {
+        setStreaming(true);
+        // 排队期间这条消息已被 queue_update 接管、从乐观列表移除；
+        // 立即发送后补一条乐观副本，让它在落盘前就出现在消息流里，而不是凭空消失
+        const sameText = persistedUserTextsRef.current.filter((x) => x === target.text).length;
+        const optimisticNow: OutgoingMessage = {
+          id: `out-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          sessionId: cur.id,
+          text: target.text,
+          base: sameText,
+          ord: 0,
+          status: "sent",
+          createdAt: Date.now(),
+        };
+        outgoingRef.current = [...outgoingRef.current, optimisticNow];
+        setOutgoing(outgoingRef.current);
+        scheduleReload(0);
+      }
+      for (const item of rest) {
+        const rec = await rpcQueueMessage(cur.cwd, file, item.text, item.kind);
+        if (rec.success === false) throw new Error(String(rec.error ?? tr("重新排队失败")));
+        requeued.push(item);
+      }
+    } catch (e) {
+      failure = e;
+      // 中断失败且消息未发出时，撤掉提前置位的运行态，避免界面一直卡在「运行中」
+      if (!sent && isCurrent()) streamTurnStore.reset(cur.file);
+    } finally {
+      queueBusyRef.current = false;
+      queueMuteUntilRef.current = Date.now() + 120;
+    }
+    if (!cleared) {
+      if (isCurrent()) applyQueue(old);
+      notify(tr("发送失败：{error}", { error: failure instanceof Error ? failure.message : String(failure) }), "error");
+      return;
+    }
+    const keptIds = new Set(requeued.map((item) => item.id));
+    const droppedItems = old.filter((item) => !keptIds.has(item.id) && !(sent && item.id === target.id));
+    if (isCurrent()) applyQueue(requeued);
+    if (droppedItems.length > 0) dropOutgoingForTexts(cur.id, droppedItems.map((item) => item.text));
+    if (failure || !sent) {
+      const restoreTexts = droppedItems.map((item) => item.text);
+      if (restoreTexts.length > 0) {
+        setInput((prev) => (prev.trim() ? `${prev}\n${restoreTexts.join("\n")}` : restoreTexts.join("\n")), cur.id);
+        if (isCurrent()) {
+          setFocusTick((v) => v + 1);
+          notify(tr("发送失败，{n} 条消息已放回输入框", { n: restoreTexts.length }), "error");
+        }
+      } else {
+        notify(tr("发送失败：{error}", { error: failure instanceof Error ? failure.message : String(failure) }), "error");
+      }
     }
   }
 
@@ -2288,11 +2585,15 @@ export function App() {
       })),
     [viewingHistory, current, draftBash, tr],
   );
-  // 乐观用户消息交给 LiveStreamTail 结合流式快照的 startedAt 排布
-  const visibleOutgoing = useMemo(
-    () => (viewingHistory ? [] : outgoing.filter((o) => o.sessionId === current?.id && !resolvedOutgoingIds.has(o.id))),
-    [viewingHistory, outgoing, current?.id, resolvedOutgoingIds],
-  );
+  // 乐观用户消息交给 LiveStreamTail 结合流式快照的 startedAt 排布；
+  // 已被远端队列接管的条目只在排队卡片里显示，不重复出现在消息流
+  const visibleOutgoing = useMemo(() => {
+    if (viewingHistory) return [];
+    const sessionOutgoing = outgoing.filter((o) => o.sessionId === current?.id && !resolvedOutgoingIds.has(o.id));
+    if (sessionOutgoing.length === 0 || queue.length === 0) return sessionOutgoing;
+    const queuedIds = queuedOutgoingIds(sessionOutgoing, queue);
+    return queuedIds.size > 0 ? sessionOutgoing.filter((o) => !queuedIds.has(o.id)) : sessionOutgoing;
+  }, [viewingHistory, outgoing, current?.id, resolvedOutgoingIds, queue]);
   const messages = useMemo(
     () => [...persisted, ...draftBashMsgs, ...(liveBashMsg ? [liveBashMsg] : [])],
     [persisted, draftBashMsgs, liveBashMsg],
@@ -2381,43 +2682,111 @@ export function App() {
       <main className="main">
         <header className={`head ${sbOpen ? "" : "sb-closed"}`}>
           {!sbOpen && (
-            <>
+            <button
+              type="button"
+              className="icon-btn head-expand-btn"
+              onClick={() => {
+                if (isMobile) setPanelOpen(false);
+                setSbOpen(true);
+              }}
+              aria-label={tr("展开侧边栏")}
+              aria-expanded={false}
+              title={tr("展开侧边栏 (⌘B)")}
+            >
+              <PanelLeftIcon />
+            </button>
+          )}
+          <div className="main-tabs" role="tablist" aria-label={tr("会话标签")}>
+            <div className={`main-tab main-tab-main ${activeSideTabId ? "" : "active"} ${viewingHistory ? "branch-history" : ""}`}>
               <button
                 type="button"
-                className="icon-btn head-expand-btn"
+                role="tab"
+                aria-selected={!activeSideTabId}
+                className="main-tab-select"
+                title={onDraft ? (current?.name ? tr(current.name) : "piweb") : tr("双击重命名")}
+                onDoubleClick={onDraft ? undefined : startRename}
                 onClick={() => {
-                  if (isMobile) setPanelOpen(false);
-                  setSbOpen(true);
+                  setActiveSideTabId(null);
+                  setFocusTick((v) => v + 1);
                 }}
-                aria-label={tr("展开侧边栏")}
-                aria-expanded={false}
-                title={tr("展开侧边栏 (⌘B)")}
               >
-                <PanelLeftIcon />
+                {(streaming || pendingSend || Boolean(bashRun)) && <SideLoading />}
+                {renaming ? (
+                  <input
+                    className="rename-input"
+                    value={renameValue}
+                    ref={(el) => el?.focus()}
+                    onClick={(e) => e.stopPropagation()}
+                    onChange={(e) => setRenameValue(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") void confirmRename();
+                      else if (e.key === "Escape") setRenaming(false);
+                    }}
+                    onBlur={() => void confirmRename()}
+                  />
+                ) : (
+                  <span className="main-tab-title">{current?.name ? tr(current.name) : "piweb"}</span>
+                )}
               </button>
-            </>
-          )}
-          <div className="head-inner">
-            {renaming ? (
-              <input
-                className="rename-input"
-                value={renameValue}
-                ref={(el) => el?.focus()}
-                onChange={(e) => setRenameValue(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") void confirmRename();
-                  else if (e.key === "Escape") setRenaming(false);
-                }}
-                onBlur={() => void confirmRename()}
-              />
-            ) : (
-              <span className="title" onDoubleClick={onDraft ? undefined : startRename} title={onDraft ? tr("新会话") : tr("双击重命名")}>
-                {current?.name ? tr(current.name) : "piweb"}
-              </span>
-            )}
+              {!renaming && detailBranches.length > 1 && (
+                <SessionBranchMenu
+                  branches={detailBranches}
+                  viewedBranch={viewedBranch ?? detailBranches.find((b) => b.active) ?? null}
+                  viewingHistory={viewingHistory}
+                  sessionKey={current?.id ?? ""}
+                  canRename={!onDraft}
+                  onSelectBranch={(leafId) => {
+                    setViewBranchLeaf(leafId);
+                    setActiveSideTabId(null);
+                  }}
+                  onRename={() => {
+                    setActiveSideTabId(null);
+                    startRename();
+                  }}
+                />
+              )}
+            </div>
+            {sideTabs.map((tab) => {
+              const selected = activeSideTabId === tab.id;
+              return (
+                <div key={tab.id} className={`main-tab main-tab-side ${selected ? "active" : ""}`}>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={selected}
+                    className="main-tab-select"
+                    title={`${tab.title} · ${tr("基于当前会话的临时分支")}`}
+                    onClick={() => activateSideTab(tab.id)}
+                  >
+                    {tab.running && <SideLoading />}
+                    <span className="main-tab-title">{tab.title}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="main-tab-close"
+                    aria-label={tr("关闭侧边聊天")}
+                    title={tr("关闭侧边聊天")}
+                    onClick={() => closeSideTab(tab.id)}
+                  >
+                    <CloseIcon size={12} />
+                  </button>
+                </div>
+              );
+            })}
           </div>
+          <button
+            type="button"
+            className="main-tab-new"
+            aria-label={tr("新建侧边聊天")}
+            title={`${tr("新建侧边聊天")} · ${tr("基于当前会话的临时分支")}`}
+            disabled={!current?.cwd}
+            onClick={openSideTab}
+          >
+            <PlusIcon size={14} />
+          </button>
         </header>
 
+        <div className={`main-chat-layer ${activeSideTabId ? "" : "active"}`} aria-hidden={Boolean(activeSideTabId)} inert={Boolean(activeSideTabId)}>
         {(error || rpcError) && <div className="placeholder">{error ?? tr("RPC 错误：{error}", { error: String(rpcError) })}</div>}
         {toasts.map((t) => (
           <div key={t.id} className={`notice ${t.type}`}>
@@ -2450,9 +2819,8 @@ export function App() {
             streaming={streaming}
             runStatus={viewingHistory ? null : runStatus}
             sessionId={current?.id ?? null}
-            branches={detailBranches}
             viewLeaf={viewingHistory ? (viewedBranch?.leafId ?? null) : null}
-            onSelectBranch={(leafId) => setViewBranchLeaf(leafId)}
+            viewingHistory={viewingHistory}
             labels={detail?.labels}
             cwd={current?.cwd ?? null}
             onQuote={quoteToInput}
@@ -2498,6 +2866,10 @@ export function App() {
           onSend={send}
           onAbort={abort}
           onClearQueue={clearQueue}
+          onSendQueueNow={queueSendNow}
+          onEditQueue={queueEditItem}
+          onRemoveQueue={queueRemoveItem}
+          onMoveQueue={queueMoveItem}
           disabled={!current || viewingHistory}
           disabledPlaceholder={viewingHistory ? tr("正在查看历史分支（只读），回到当前分支后可继续输入") : undefined}
           running={streaming || pendingSend || Boolean(bashRun)}
@@ -2559,6 +2931,7 @@ export function App() {
           status={
             current ? (
               <ExtStatusBar
+                scopeKey={current.id}
                 items={(() => {
                   const activeHostKey = hostKeyByDraftIdRef.current.get(current.id) ?? current.file;
                   // 先取翻盘会话文件，再用 draft host key 覆盖（同一 host 的最新状态优先）
@@ -2618,6 +2991,18 @@ export function App() {
           }
         />
 
+        </div>
+
+        <SideTabSessions
+          cwd={current?.cwd ?? null}
+          sessionFile={current && !isDraftId(current.id) && current.file.endsWith(".jsonl") ? current.file : null}
+          tabs={sideTabs}
+          activeId={activeSideTabId}
+          focusSignal={sideTabFocus}
+          onTitle={setSideTabTitle}
+          onBusy={setSideTabBusy}
+        />
+
         {/* 右上角：文件面板开关（归属主内容区，随右侧面板开合保持与导航线同列） */}
         <div className="window-actions">
           <button
@@ -2642,7 +3027,6 @@ export function App() {
       <ContextPanel
         open={panelOpen}
         cwd={current?.cwd ?? null}
-        sessionFile={current && !isDraftId(current.id) && current.file.endsWith(".jsonl") ? current.file : null}
         openRequest={fileOpenRequest}
         onClose={() => setPanelOpen(false)}
       />
@@ -2690,6 +3074,7 @@ export function App() {
         open={paletteOpen}
         actions={[
           { id: "new-session", label: tr("新建会话"), hint: tr("在默认目录创建新会话"), run: () => newSession() },
+          { id: "new-side-tab", label: tr("新建侧边聊天"), hint: tr("基于当前会话的临时分支"), run: openSideTab },
           { id: "settings", label: tr("打开设置"), hint: "⌘,", run: () => setSettingsOpen(true) },
           {
             id: "toggle-sidebar",

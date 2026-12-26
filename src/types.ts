@@ -24,6 +24,7 @@ export interface SessionSummary {
 
 export interface RawEntry {
   id?: string;
+  parentId?: string | null;
   type: string;
   timestamp?: string;
   message?: RawMessage;

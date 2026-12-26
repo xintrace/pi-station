@@ -5,26 +5,23 @@ const FileViewer = lazy(() => import("./FileViewer").then((m) => ({ default: m.F
 const TerminalPane = lazy(() => import("./TerminalPane").then((m) => ({ default: m.TerminalPane })));
 import {
   ArrowUpIcon,
-  ChatIcon,
   ChevronRightIcon,
   DiffIcon,
-  FileIcon,
   FolderIcon,
   PanelRightIcon,
   TerminalIcon,
   type IconProps,
 } from "./Icons";
-import { SideChatPanel } from "./SideChatPanel";
 import { useT } from "../i18n";
 import { STATION_KEYS } from "../stationPrefs";
+import { FileTypeIcon } from "./FileTypeIcon";
 
-type TabId = "files" | "diff" | "terminal" | "chat";
+type TabId = "files" | "diff" | "terminal";
 
 const TABS: { id: TabId; label: string; icon: ComponentType<IconProps> }[] = [
   { id: "files", label: "文件", icon: FolderIcon },
   { id: "diff", label: "Diff", icon: DiffIcon },
   { id: "terminal", label: "终端", icon: TerminalIcon },
-  { id: "chat", label: "聊天", icon: ChatIcon },
 ];
 
 interface FileRowProps {
@@ -44,7 +41,7 @@ function FileRow({ name, path, dir, tag, active, onOpen }: FileRowProps) {
       onClick={() => onOpen(path)}
     >
       <span className="file-icon">
-        {dir ? <FolderIcon size={14} /> : <FileIcon size={14} />}
+        {dir ? <FolderIcon size={14} /> : <FileTypeIcon path={name} size={14} />}
       </span>
       <span className="file-name">
         {dir ? `${name}/` : name}
@@ -57,8 +54,6 @@ function FileRow({ name, path, dir, tag, active, onOpen }: FileRowProps) {
 interface ContextPanelProps {
   open: boolean;
   cwd: string | null;
-  /** 当前主会话的会话文件（.jsonl）；侧边聊天以它为基准 fork 出临时分支 */
-  sessionFile?: string | null;
   /** 外部请求在右侧面板打开指定文件（如消息流末尾点击编辑过的文件） */
   openRequest?: { path: string; cwd: string; tick: number } | null;
   /** 收起右侧面板（保留主区左上角开关的同时，在面板内也提供收起入口） */
@@ -96,7 +91,7 @@ function readPanelWidth() {
   return PANEL_DEFAULT_WIDTH;
 }
 
-export function ContextPanel({ open, cwd, sessionFile = null, openRequest = null, onClose }: ContextPanelProps) {
+export function ContextPanel({ open, cwd, openRequest = null, onClose }: ContextPanelProps) {
   const tr = useT();
   const [width, setWidth] = useState<number>(readPanelWidth);
   const [tab, setTab] = useState<TabId>("files");
@@ -105,12 +100,6 @@ export function ContextPanel({ open, cwd, sessionFile = null, openRequest = null
   useEffect(() => {
     if (tab === "terminal") setTerminalSeen(true);
   }, [tab]);
-  // 侧边聊天同样在首次打开后保持挂载，切到其它页签时不中断回答
-  const [chatSeen, setChatSeen] = useState(false);
-  useEffect(() => {
-    if (tab === "chat") setChatSeen(true);
-  }, [tab]);
-
   // 窗口变窄时同步收缩，避免挤压主区
   useEffect(() => {
     const onResize = () => setWidth((w) => clampPanelWidth(w));
@@ -382,6 +371,7 @@ export function ContextPanel({ open, cwd, sessionFile = null, openRequest = null
                       }}
                     >
                       <span className="change-code">{code}</span>
+                      <span className="file-icon"><FileTypeIcon path={p} size={14} /></span>
                       <span className="change-path">{p}</span>
                     </button>
                   ))}
@@ -411,7 +401,6 @@ export function ContextPanel({ open, cwd, sessionFile = null, openRequest = null
           </Suspense>
         )}
 
-        {chatSeen && <SideChatPanel cwd={cwd} sessionFile={sessionFile} active={tab === "chat"} />}
       </div>
     </aside>
   );

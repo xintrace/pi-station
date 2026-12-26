@@ -15,6 +15,7 @@ import { runGit } from "./server/git.mjs";
 import { getVersions } from "./server/versions.mjs";
 import { listProjectFiles, rankProjectFiles } from "./server/project-files.mjs";
 import { createProviderService } from "./server/providers.mjs";
+import { createModelsConfigService } from "./server/models-config.mjs";
 import { createSseChannel, createDeltaCoalescer, diffSessionList } from "./server/sse-stream.mjs";
 import {
   json,
@@ -45,6 +46,7 @@ import {
 } from "./server/session-references.mjs";
 
 const SIDECHAT_READONLY_EXT = fileURLToPath(new URL("./server/sidechat-readonly-ext.mjs", import.meta.url));
+const PIWEB_BRANCH_EXT = fileURLToPath(new URL("./server/piweb-branch-ext.mjs", import.meta.url));
 
 // 命令行入口：help/version/status/stop/open/update 在处理请求前直接退出
 const cli = parseCli(process.argv.slice(2));
@@ -211,6 +213,10 @@ async function saveArchivedIds() {
 const DISABLED_MODELS_FILE = join(AGENT_DIR, "pi-station-disabled-models.json");
 // 供应商配置（models.json）与首次引导状态
 const providerService = createProviderService({
+  agentDir: AGENT_DIR,
+  piBin: process.env.PIWEB_PI_BIN ?? process.env.PI_STATION_PI_BIN ?? "pi",
+});
+const modelsConfigService = createModelsConfigService({
   agentDir: AGENT_DIR,
   piBin: process.env.PIWEB_PI_BIN ?? process.env.PI_STATION_PI_BIN ?? "pi",
 });
@@ -1006,6 +1012,7 @@ function startHost(cwd, sessionFile) {
     args.push("-e", SIDECHAT_READONLY_EXT);
     env.PIWEB_SIDECHAT = "1";
   } else {
+    args.push("-e", PIWEB_BRANCH_EXT);
     delete env.PIWEB_SIDECHAT;
     delete env.PI_STATION_SIDECHAT;
   }
@@ -2287,6 +2294,114 @@ async function handleRequest(req, res, url, path) {
 
   if (path === "/api/models/disabled" && req.method === "GET") {
     return json(res, 200, { disabled: [...disabledModelKeys].sort() });
+  }
+
+  // ---- 模型管理（pi-web 版：models.json、OAuth/API Key 登录、enabledModels）----
+  if (path.startsWith("/api/models-config") || path.startsWith("/api/auth/") || path === "/api/models/enabled" || path === "/api/models/refresh") {
+    const errStatus = (e, fallback = 500) => (Number(e?.statusCode) >= 400 ? Number(e.statusCode) : fallback);
+    try {
+      if (path === "/api/models-config" && req.method === "GET") {
+        return json(res, 200, modelsConfigService.getModelsConfig());
+      }
+      if (path === "/api/models-config" && req.method === "PUT") {
+        const body = await readJsonBody(req, 4 * 1024 * 1024);
+        return json(res, 200, await modelsConfigService.putModelsConfig(body));
+      }
+      if (path === "/api/models-config/discover" && req.method === "POST") {
+        const body = await readJsonBody(req, 256 * 1024);
+        return json(res, 200, await modelsConfigService.discoverModels(body));
+      }
+      if (path === "/api/models-config/test" && req.method === "POST") {
+        const body = await readJsonBody(req, 256 * 1024);
+        const result = await modelsConfigService.testModel(body).catch((e) => ({ ok: false, error: String(e?.message ?? e) }));
+        return json(res, 200, result);
+      }
+      if (path === "/api/models-config/catalog" && req.method === "GET") {
+        return json(res, 200, await modelsConfigService.queryCatalog({
+          q: url.searchParams.get("q") ?? "",
+          provider: url.searchParams.get("provider") ?? "",
+          baseUrl: url.searchParams.get("baseUrl") ?? "",
+          limit: url.searchParams.get("limit") ?? "50",
+        }));
+      }
+      if (path === "/api/auth/providers" && req.method === "GET") {
+        return json(res, 200, await modelsConfigService.listAuthProviders());
+      }
+      if (path === "/api/models/enabled" && req.method === "GET") {
+        return json(res, 200, await modelsConfigService.getEnabledModels());
+      }
+      if (path === "/api/models/enabled" && req.method === "PUT") {
+        const body = await readJsonBody(req, 256 * 1024);
+        try {
+          return json(res, 200, await modelsConfigService.putEnabledModels(body));
+        } catch (e) {
+          const bodyOut = { error: String(e?.message ?? e) };
+          if (e?.reason) bodyOut.reason = e.reason;
+          return json(res, errStatus(e), bodyOut);
+        }
+      }
+      if (path === "/api/models/refresh" && req.method === "POST") {
+        let provider;
+        try {
+          const body = await readJsonBody(req, 64 * 1024);
+          if (typeof body?.provider === "string" && body.provider.trim()) provider = body.provider.trim();
+        } catch {
+          // 空 body 表示刷新全部 provider
+        }
+        return json(res, 200, await modelsConfigService.shareModelCatalogRefresh(provider ? { providers: [provider] } : {}));
+      }
+      const loginMatch = path.match(/^\/api\/auth\/login\/([^/]+)$/);
+      if (loginMatch && req.method === "POST") {
+        const provider = loginMatch[1];
+        const body = await readJsonBody(req, 64 * 1024);
+        return json(res, 200, modelsConfigService.resolveLoginCode(provider, body.token, body.code));
+      }
+      if (loginMatch && req.method === "GET") {
+        const provider = loginMatch[1];
+        res.writeHead(200, {
+          "content-type": "text/event-stream; charset=utf-8",
+          "cache-control": "no-cache",
+          connection: "keep-alive",
+          "x-accel-buffering": "no",
+        });
+        let closed = false;
+        const abort = new AbortController();
+        const send = (data) => {
+          if (closed || res.writableEnded || res.destroyed) return;
+          try { res.write(`data: ${JSON.stringify(data)}\n\n`); } catch { closed = true; }
+        };
+        req.on("close", () => { closed = true; abort.abort(); });
+        const keepAlive = setInterval(() => {
+          if (closed || res.writableEnded || res.destroyed) { clearInterval(keepAlive); return; }
+          try { res.write(": ping\n\n"); } catch { closed = true; clearInterval(keepAlive); }
+        }, 15000);
+        keepAlive.unref?.();
+        try {
+          await modelsConfigService.startOAuthLogin(provider, { send }, abort.signal);
+        } catch (e) {
+          send({ type: "error", message: String(e?.message ?? e) });
+        } finally {
+          clearInterval(keepAlive);
+          if (!closed && !res.writableEnded) res.end();
+        }
+        return;
+      }
+      const logoutMatch = path.match(/^\/api\/auth\/logout\/([^/]+)$/);
+      if (logoutMatch && req.method === "POST") {
+        return json(res, 200, await modelsConfigService.logoutProvider(logoutMatch[1]));
+      }
+      const apiKeyMatch = path.match(/^\/api\/auth\/api-key\/([^/]+)$/);
+      if (apiKeyMatch && req.method === "POST") {
+        const body = await readJsonBody(req, 64 * 1024);
+        return json(res, 200, await modelsConfigService.saveApiKey(apiKeyMatch[1], body));
+      }
+      if (apiKeyMatch && req.method === "DELETE") {
+        return json(res, 200, await modelsConfigService.deleteApiKey(apiKeyMatch[1]));
+      }
+      return json(res, 404, { error: "not found" });
+    } catch (e) {
+      return json(res, errStatus(e, 502), { error: String(e?.message ?? e) });
+    }
   }
 
   // ---- 供应商配置（内置 / 自定义 / 自动拉取模型）与首次引导 ----

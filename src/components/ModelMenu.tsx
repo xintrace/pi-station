@@ -6,7 +6,7 @@ import {
   rpcSetModel,
   type ModelInfo,
 } from "../api";
-import { CheckIcon, SparkleIcon } from "./Icons";
+import { CheckIcon, ModelIcon } from "./Icons";
 import { useT } from "../i18n";
 
 const STORAGE_KEY = "pi-station:models";
@@ -173,7 +173,7 @@ export function ModelMenu({ cwd, sessionFile, label, onPicked }: ModelMenuProps)
         title={label ? tr("当前模型：{label}", { label }) : tr("切换模型")}
         disabled={!label}
       >
-        <SparkleIcon />
+        <ModelIcon />
         <span className="hint-btn-text">{shortLabel || tr("模型")}</span>
       </button>
       {open && (

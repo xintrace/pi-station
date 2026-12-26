@@ -4,18 +4,13 @@ import {
   deleteManageSkill,
   fetchConfigSettings,
   fetchManageFile,
-  fetchProviders,
   installManagePackage,
   saveConfigSettings,
   saveManageAgent,
   saveManageExtension,
   saveManageMcp,
-  saveManageModels,
   testMcpServer,
   saveManageSkill,
-  setManageModelDisabled,
-  setManyModelsDisabled,
-  notifyModelsDisabledChanged,
   type ConfigFileState,
   type ConfigScope,
   type ConfigSettingsResponse,
@@ -26,11 +21,8 @@ import {
   type ManageSkillInfo,
   type McpTestResult,
   type ManageSubagentExtensionInfo,
-  type ProvidersResponse,
-  type ProviderSummary,
 } from "../api";
 import { PlusIcon, TrashIcon } from "./Icons";
-import { ProviderEditorModal } from "./ProviderEditor";
 import { Markdown } from "../markdown";
 import { SettingSelect } from "./SettingSelect";
 import { useT } from "../i18n";
@@ -122,12 +114,6 @@ function cloneJson(obj: Record<string, unknown>): Record<string, unknown> {
     return JSON.parse(JSON.stringify(obj)) as Record<string, unknown>;  } catch {
     return { ...obj };
   }
-}
-
-function formatTokens(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n % 1_000_000 === 0 ? 0 : 1)}M`;
-  if (n >= 1_000) return `${Math.round(n / 1_000)}k`;
-  return String(n);
 }
 
 function formatBytes(n: number): string {
@@ -296,375 +282,6 @@ function entrySource(entry: unknown): string {
 
 function sameEntry(a: unknown, b: unknown): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
-}
-
-// ===== 模型 =====
-
-function ModelsPanel({ data, onNotify, onError, onReload, onDirtyChange }: PanelProps) {
-  const tr = useT();
-  const m = data.models;
-  const providers = m.providers;
-  const [selectedId, setSelectedId] = useState<string | null>(
-    providers.find((p) => p.builtin)?.id ?? providers[0]?.id ?? null,
-  );
-  const [editing, setEditing] = useState(false);
-  const [raw, setRaw] = useState("");
-  useDirtyReport("models", editing && raw !== (m.raw || JSON.stringify({ providers: {} }, null, 2) + "\n"), onDirtyChange);
-  const [saving, setSaving] = useState(false);
-  const [busyKey, setBusyKey] = useState<string | null>(null);
-  const [bulkBusy, setBulkBusy] = useState(false);
-  const [providersData, setProvidersData] = useState<ProvidersResponse | null>(null);
-  const [editor, setEditor] = useState<{ initial: ProviderSummary | null; mode: "builtin" | "custom" } | null>(null);
-  const [editorLoading, setEditorLoading] = useState(false);
-  const active = providers.find((p) => p.id === selectedId) ?? providers[0] ?? null;
-  const customProviders = providers.filter((p) => !p.builtin);
-  const builtinProviders = providers.filter((p) => p.builtin);
-
-  function startEdit() {
-    setRaw(m.raw || JSON.stringify({ providers: {} }, null, 2) + "\n");
-    setEditing(true);
-  }
-
-  async function openProviderEditor(id: string | null) {
-    if (editorLoading) return;
-    setEditorLoading(true);
-    try {
-      const data = providersData ?? (await fetchProviders());
-      setProvidersData(data);
-      if (id) {
-        const found = data.providers.find((p) => p.id === id) ?? null;
-        if (!found) {
-          onError(new Error(tr("未找到供应商 {id}", { id })));
-          return;
-        }
-        setEditor({ initial: found, mode: found.builtin ? "builtin" : "custom" });
-      } else {
-        setEditor({ initial: null, mode: "builtin" });
-      }
-    } catch (e) {
-      onError(e);
-    } finally {
-      setEditorLoading(false);
-    }
-  }
-
-  async function toggleModel(providerId: string, modelId: string, disabled: boolean) {
-    const key = `${providerId}/${modelId}`;
-    setBusyKey(key);
-    try {
-      await setManageModelDisabled(providerId, modelId, disabled);
-      notifyModelsDisabledChanged();
-      onNotify(
-        disabled
-          ? tr("已关闭模型 {model}", { model: key })
-          : tr("已启用模型 {model}", { model: key }),
-      );
-      await onReload();
-    } catch (e) {
-      onError(e);
-    } finally {
-      setBusyKey(null);
-    }
-  }
-
-  function bulkToggleProvider(disable: boolean) {
-    if (!active) return;
-    return bulkToggleRaw(active.models.map((m) => `${active.id}/${m.id}`), disable, active.id);
-  }
-
-  function bulkToggleAll(disable: boolean) {
-    const allKeys: string[] = [];
-    for (const p of providers) for (const m of p.models) allKeys.push(`${p.id}/${m.id}`);
-    return bulkToggleRaw(allKeys, disable, tr("全部模型"));
-  }
-
-  async function bulkToggleRaw(keys: string[], disable: boolean, scopeName: string) {
-    if (keys.length === 0) return;
-    if (disable && keys.length > 3 && !(await askConfirm(
-      tr("确认关闭「{name}」下的 {n} 个模型？关闭后模型选择器将不再显示它们。", { name: scopeName, n: keys.length }),
-    ))) return;
-    setBulkBusy(true);
-    try {
-      await setManyModelsDisabled(keys, disable);
-      notifyModelsDisabledChanged();
-      onNotify(
-        disable
-          ? tr("已关闭「{name}」下的 {n} 个模型", { name: scopeName, n: keys.length })
-          : tr("已开启「{name}」下的 {n} 个模型", { name: scopeName, n: keys.length }),
-      );
-      await onReload();
-    } catch (e) {
-      onError(e);
-    } finally {
-      setBulkBusy(false);
-    }
-  }
-
-  function renderProviderItem(p: typeof providers[number]) {
-    const disabledCount = p.models.filter((x) => x.disabled).length;
-    return (
-      <button
-        key={p.id}
-        type="button"
-        className={`mg-list-item ${active?.id === p.id && !editing ? "on" : ""}`}
-        onClick={() => {
-          setSelectedId(p.id);
-          setEditing(false);
-        }}
-      >
-        <span className="mg-list-item-name">
-          <span className="mg-item-title">{p.id}</span>
-          {p.builtin && <span className="mg-tag">{tr("内置")}</span>}
-        </span>
-        <span className="mg-list-item-desc">
-          {p.baseUrl || p.api || tr("未设置 baseUrl")}
-          <br />
-          <span className="mg-nowrap">{tr("{n} 个模型", { n: p.modelCount })}</span>
-          {disabledCount > 0 && (
-            <>
-              {" · "}
-              <span className="mg-nowrap">{tr("{d} 个已关闭", { d: disabledCount })}</span>
-            </>
-          )}
-        </span>
-      </button>
-    );
-  }
-
-  async function save() {
-    try {
-      JSON.parse(raw);
-    } catch (e) {
-      onError(new Error(tr("JSON 解析失败：{error}", { error: errMsg(e) })));
-      return;
-    }
-    setSaving(true);
-    try {
-      await saveManageModels(raw, m.mtime);
-      setEditing(false);
-      onNotify(tr("models.json 已保存，重启 RPC host 或新会话后生效"));
-      await onReload();
-    } catch (e) {
-      onError(e);
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  return (
-    <div className="mg-page">
-      <div className="mg-toolbar">
-        <span className="mg-path" title={m.path}>{m.path}</span>
-        {!m.exists && <span className="set-file-tag new">{tr("未创建")}</span>}
-        <span className="mg-spacer" />
-        {!editing && (
-          <>
-            <button
-              type="button"
-              className="set-mini-btn"
-              disabled={bulkBusy || providers.every((p) => p.models.every((m) => !m.disabled))}
-              onClick={() => void bulkToggleAll(false)}
-            >
-              {tr("全部开启")}
-            </button>
-            <button
-              type="button"
-              className="set-mini-btn"
-              disabled={bulkBusy || providers.every((p) => p.models.every((m) => m.disabled))}
-              onClick={() => void bulkToggleAll(true)}
-            >
-              {tr("全部关闭")}
-            </button>
-            <button type="button" className="set-mini-btn" onClick={startEdit}>
-              {tr("编辑 JSON")}
-            </button>
-            <button
-              type="button"
-              className="set-mini-btn"
-              disabled={editorLoading}
-              onClick={() => void openProviderEditor(null)}
-            >
-              {editorLoading ? tr("加载中…") : tr("添加供应商")}
-            </button>
-          </>
-        )}
-      </div>
-      <div className="mg-banners">
-        {m.error && (
-          <div className="set-banner warn">
-            {tr("models.json 解析失败：{error}。可以点「编辑 JSON」修复后保存。", { error: m.error })}
-          </div>
-        )}
-      </div>
-      <div className="mg-split">
-        <div className="mg-side">
-          <div className="mg-side-list">
-            {builtinProviders.length > 0 && (
-              <div className="mg-list-group">{tr("内置（pi 模型目录）")}</div>
-            )}
-            {builtinProviders.map(renderProviderItem)}
-            {customProviders.length > 0 && (
-              <div className="mg-list-group">{tr("自定义（models.json）")}</div>
-            )}
-            {customProviders.map(renderProviderItem)}
-            {providers.length === 0 && <div className="mg-empty">{tr("models.json 中没有配置 provider。")}</div>}
-          </div>
-        </div>
-        <div className="mg-detail">
-          {editing ? (
-            <>
-              <div className="mg-detail-head">
-                <span className="mg-detail-title">{tr("编辑 models.json")}</span>
-              </div>
-              <textarea
-                className="mg-json"
-                value={raw}
-                spellCheck={false}
-                aria-label={tr("models.json 内容")}
-                onChange={(e) => setRaw(e.target.value)}
-              />
-              <div className="mg-actions">
-                <button type="button" className="btn primary" disabled={saving} onClick={() => void save()}>
-                  {saving ? tr("保存中…") : tr("保存 JSON")}
-                </button>
-                <button type="button" className="btn" disabled={saving} onClick={() => setEditing(false)}>
-                  {tr("取消")}
-                </button>
-              </div>
-            </>
-          ) : active ? (
-            <>
-              <div className="mg-detail-head">
-                <span className="mg-detail-title">{active.id}</span>
-                {active.builtin && <span className="mg-tag">{tr("内置")}</span>}
-                {active.api && <span className="mg-tag">{active.api}</span>}
-                <span className="mg-tag">{tr("{n} 个模型", { n: active.modelCount })}</span>
-                {active.compatKeys.length > 0 && (
-                  <span className="mg-tag" title={active.compatKeys.join(", ")}>
-                    {tr("compat {n} 项", { n: active.compatKeys.length })}
-                  </span>
-                )}
-                <span className="mg-spacer" />
-                {!active.builtin && (
-                  <span className={`mg-pill ${active.hasApiKey ? "ok" : "warn"}`}>
-                    {active.hasApiKey ? tr("API Key 已配置") : tr("未配置 API Key")}
-                  </span>
-                )}
-                <button
-                  type="button"
-                  className="set-mini-btn"
-                  disabled={editorLoading}
-                  onClick={() => void openProviderEditor(active.id)}
-                >
-                  {tr("编辑供应商")}
-                </button>
-                <button
-                  type="button"
-                  className="set-mini-btn"
-                  disabled={bulkBusy || active.models.every((m) => !m.disabled)}
-                  onClick={() => void bulkToggleProvider(false)}
-                >
-                  {tr("全部开启")}
-                </button>
-                <button
-                  type="button"
-                  className="set-mini-btn"
-                  disabled={bulkBusy || active.models.every((m) => m.disabled)}
-                  onClick={() => void bulkToggleProvider(true)}
-                >
-                  {tr("全部关闭")}
-                </button>
-              </div>
-              {active.baseUrl && <div className="mg-detail-path">{active.baseUrl}</div>}
-              <div className="mg-model-list">
-                {[...active.models]
-                  .sort((a, b) => Number(a.disabled) - Number(b.disabled))
-                  .map((model) => {
-                  const key = `${active.id}/${model.id}`;
-                  const busy = bulkBusy || busyKey === key;
-                  return (
-                    <div className={`mg-model-row ${model.disabled ? "off" : ""}`} key={model.id}>
-                      <div className="mg-model-main">
-                        <div className="mg-model-title-line">
-                          <span className="mg-model-name">{model.name || model.id}</span>
-                          {model.disabled && <span className="mg-tag">{tr("已关闭")}</span>}
-                          <span className="mg-model-id">{model.id}</span>
-                        </div>
-                        <div className="mg-model-tags">
-                          {model.contextWindow !== null && (
-                            <span className="mg-tag">{tr("上下文 {n}", { n: formatTokens(model.contextWindow) })}</span>
-                          )}
-                          {model.maxTokens !== null && (
-                            <span className="mg-tag">{tr("输出 {n}", { n: formatTokens(model.maxTokens) })}</span>
-                          )}
-                          {model.reasoning === true && <span className="mg-tag">thinking</span>}
-                          {model.input.includes("image") && <span className="mg-tag">image</span>}
-                          {model.cost && (model.cost.input !== null || model.cost.output !== null) && (
-                            <span className="mg-tag">
-                              ${model.cost.input ?? "–"} / ${model.cost.output ?? "–"} /M
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        className={`set-switch mg-model-switch ${model.disabled ? "" : "on"}`}
-                        role="switch"
-                        aria-checked={!model.disabled}
-                        aria-label={model.disabled
-                          ? tr("启用模型 {model}", { model: key })
-                          : tr("关闭模型 {model}", { model: key })}
-                        title={model.disabled
-                          ? tr("启用模型 {model}", { model: key })
-                          : tr("关闭模型 {model}", { model: key })}
-                        disabled={busy}
-                        onClick={() => void toggleModel(active.id, model.id, !model.disabled)}
-                      >
-                        <span className="set-switch-knob" />
-                      </button>
-                    </div>
-                  );
-                })}
-                {active.models.length === 0 && <div className="mg-empty">{tr("该 provider 尚未配置模型")}</div>}
-              </div>
-              <div className="mg-model-hint">{tr("开关仅影响 piweb 中的显示，不修改 models.json。")}</div>
-            </>
-          ) : (
-            <div className="mg-empty">{tr("从左侧选择一个 provider，或点击「添加供应商」。")}</div>
-          )}
-        </div>
-      </div>
-      {editor && providersData && (
-        <ProviderEditorModal
-          initial={editor.initial}
-          defaultMode={editor.mode}
-          providersData={providersData}
-          allowDelete
-          onSaved={async (id, result) => {
-            setEditor(null);
-            setProvidersData(null);
-            setSelectedId(id);
-            onNotify(
-              result.fetched > 0
-                ? tr("已保存供应商「{id}」并拉取 {n} 个模型，重启 RPC host 或新会话后加载", { id, n: result.fetched })
-                : tr("已保存供应商「{id}」，重启 RPC host 或新会话后加载", { id }),
-            );
-            if (result.warning) onNotify(result.warning);
-            await onReload();
-          }}
-          onDeleted={async () => {
-            setEditor(null);
-            setProvidersData(null);
-            setSelectedId(null);
-            onNotify(tr("已删除供应商配置，重启 RPC host 或新会话后生效"));
-            await onReload();
-          }}
-          onCancel={() => setEditor(null)}
-          onError={onError}
-        />
-      )}
-    </div>
-  );
 }
 
 // ===== 子代理 =====
@@ -2697,7 +2314,6 @@ function PluginsPanel({ cwd, data, onNotify, onError, onReload, onDirtyChange }:
 // ===== 统一入口 =====
 
 export function ManagePanels({ tab, ...common }: ManagePanelsProps) {
-  if (tab === "models") return <ModelsPanel {...common} />;
   if (tab === "agents") return <AgentsPanel {...common} />;
   if (tab === "mcp") return <McpPanel {...common} />;
   if (tab === "skills") return <SkillsPanel {...common} />;

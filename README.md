@@ -14,7 +14,7 @@ A lightweight, light-themed local web client for the [pi coding agent](https://g
 
 ![piweb main workspace with an edit diff card and Git diff panel](https://xintrace.github.io/piweb/screenshots/chat-workspace.png)
 
-Three-pane layout with project-grouped sessions on the left, rich message history in the center (thinking blocks, line-level `edit` diff cards, `bash` tool cards, Markdown tables and syntax-highlighted code blocks), branch/bookmark navigation, per-turn edited-file summary, and a right-hand context panel with workspace Git diff, files, terminal, and side chat tabs.
+Three-pane layout with project-grouped sessions on the left, rich message history in the center (thinking blocks, line-level `edit` diff cards, `bash` tool cards, Markdown tables and syntax-highlighted code blocks), branch/bookmark navigation, per-turn edited-file summary, a main-window tab bar for temporary side chats forked from the current session, and a right-hand context panel with workspace Git diff, files, and terminal.
 
 ## Quick Start
 
@@ -87,7 +87,7 @@ Start options: `-p, --port <port>`, `-H, --host <host>`, `--sessions <dir>`, `--
 
 - **Three-pane layout**: left session sidebar (grouped by project, drag-to-reorder projects, collapsible groups, width resizable from 180–560px, toggle with `⌘B`) / centered message stream (max 1040px) / collapsible right context panel. Rename, export, and file-panel buttons sit in the top-right corner.
 - **Live updates via SSE**: session lists refresh in real time and follow the active branch of each session JSONL (walking `parentId` links).
-- **Branch browser & bookmarks**: parses pi's full session tree (folding `label` entries). A branch switcher appears at the top when multiple branches exist; non-active branches open in a read-only historical view where you can still **Edit & resend** via `fork`. Supports pi `/label` bookmarks and local per-session bookmarks (stored in `localStorage`) that scroll to and highlight a message.
+- **Branch browser & bookmarks**: parses pi's full session tree (folding `label` entries). When multiple branches exist, a branch switcher appears next to the main session title in the tab bar (with read-only history badges, a return-to-current action, and rename entry); non-active branches open in a read-only historical view where you can still **Edit & resend** via `fork`. Supports pi `/label` bookmarks and local per-session bookmarks (stored in `localStorage`) that scroll to and highlight a message.
 - **Conversation navigation rail**: a minimal persistent vertical rail on the right side of the conversation marks only user messages (blue dots) and assistant text replies (gray dots), ignoring tool calls and thinking blocks. Nodes are placed by their position in the session (nodes that land too close together merge into a cluster) and the current node is highlighted while scrolling; hovering or keyboard-focusing expands a navigation list (role, time and preview) to the left, and clicking a node or list entry smoothly scrolls to the message and briefly highlights it.
 - **Context menus**: right-click or hover `⋯` on a session for rename, export HTML / Markdown / JSON, clone as new session, or archive/restore. Session files are never deleted by archive.
 - **Command palette**: press `⌘K` / `Ctrl+K` to search sessions or run quick actions (new session, open settings, toggle sidebar/panel, toggle code wrapping). Sidebar collapsed state persists across reloads.
@@ -116,11 +116,12 @@ Start options: `-p, --port <port>`, `-H, --host <host>`, `--sessions <dir>`, `--
 - **Per-session runtime menu**: **Runtime** (or the "Current session" settings tab) adjusts steering/follow-up delivery modes, auto-compaction, and auto-retry for the live session over RPC without writing `settings.json` (resets to defaults in new sessions). Automatic retries are surfaced in the thread with a stop-retry control.
 - **Idle host recycling**: RPC hosts idle for 10 minutes are cleaned up automatically.
 
+- **Temporary side-chat tabs** (the "+" button in the main window tab bar, or "New side chat" in `⌘K`): a read-only temporary branch forked from the current session (inherits the current branch history with a boundary notice), stored in a separate directory so it never changes the main session, never shows up in the sidebar, and does not affect the main session's context; falls back to an empty temporary session when the current session has no saved history yet; supports multiple tabs (each an independent temporary branch, switching tabs keeps them running), streaming replies, collapsible thinking, tool chips, and Stop; closing a tab or switching main sessions cleans up its temporary session.
+
 ### Context Panel (Right Sidebar)
 
 - Reads the real project directory tree, Git status, and Git diffs, with a file viewer supporting content / per-file diff switching and "edited files in this turn" shortcuts.
 - Embedded **Terminal** (xterm.js + node-pty) launched lazily on first use in the session's working directory: interactive login shell, resize handling, Restart and Clear controls; keeps the PTY connection alive while switching panel tabs.
-- **Side chat** ("Chat" tab): a temporary branch forked from the current session (inherits the current branch history with a boundary notice), stored in a separate directory so it never changes the main session, never shows up in the sidebar, and does not affect the main session's context; falls back to an empty temporary session when the current session has no saved history yet; supports multiple side-chat tabs (each an independent temporary branch, switching tabs keeps them running), streaming replies, collapsible thinking, tool chips, and Stop; closing a tab or switching sessions removes its temporary file, and replies keep running while you switch panel tabs.
 
 ### Settings & Management
 
@@ -164,12 +165,13 @@ src/
   styles.css              All styles (no CSS/UI framework)
   components/
     Sidebar.tsx           Project-grouped session sidebar
-    ChatThread.tsx        Message stream, tool cards, branch & bookmark bar, conversation navigation rail
+    ChatThread.tsx        Message stream, tool cards, bookmark bar, conversation navigation rail
+    SessionBranchMenu.tsx Branch switcher dropdown attached to the main session title
     Composer.tsx          Prompt editor, attachments, @ mentions, / and ! commands
     ContextMeter.tsx      Context usage popover and compaction controls
-    ContextPanel.tsx      Right-hand Files / Diff / Terminal / Chat panel
-    SideChatPanel.tsx     Multi-tab side chat container in the right panel
-    SideChat.tsx          Single side chat (temporary branch of the current session)
+    ContextPanel.tsx      Right-hand Files / Diff / Terminal panel
+    SideTabSessions.tsx   Multi-tab side chat container inside the main window tab bar
+    SideChat.tsx          Single side chat tab (temporary branch of the current session)
     TerminalPane.tsx      Embedded xterm.js + node-pty terminal pane
     FileViewer.tsx        File content and single-file diff viewer
     SettingsDialog.tsx    Unified settings and management dialog

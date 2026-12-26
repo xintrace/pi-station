@@ -251,22 +251,106 @@ function toStoredModel(model, defaultApi) {
   if (isPlainObject(model.cost)) out.cost = model.cost;
   if (typeof model.contextWindow === "number" && model.contextWindow > 0) out.contextWindow = model.contextWindow;
   if (typeof model.maxTokens === "number" && model.maxTokens > 0) out.maxTokens = model.maxTokens;
+  if (isPlainObject(model.thinkingLevelMap)) {
+    const map = {};
+    for (const [k, v] of Object.entries(model.thinkingLevelMap)) {
+      if (v === null || typeof v === "string") map[k] = v;
+    }
+    if (Object.keys(map).length > 0) out.thinkingLevelMap = map;
+  }
   return out;
+}
+
+// 参考 pi-web lib/model-discovery.ts：只提取跨网关语义稳定的能力字段，
+// 不猜 max_tokens（有的网关填的是输入上限）和 pricing（单位可能是 per-token 或 per-million）。
+const EFFORT_LEVELS = ["minimal", "low", "medium", "high", "xhigh", "max"];
+const CONTEXT_WINDOW_FIELDS = [
+  "context_length", "contextLength", "context_window", "contextWindow",
+  "max_model_len", "max_input_tokens", "inputTokenLimit",
+];
+const MAX_TOKENS_FIELDS = ["max_output_tokens", "maxOutputTokens", "max_completion_tokens", "outputTokenLimit"];
+const REASONING_FIELDS = ["supports_reasoning", "supportsReasoning", "reasoning", "thinking"];
+const EFFORT_LIST_FIELDS = ["supported_efforts", "supportedEfforts", "reasoning_levels"];
+const EFFORT_OBJECT_LIST_FIELDS = ["supported_levels", "supportedLevels"];
+const INPUT_MODALITIES = new Set(["text", "image"]);
+const HEADER_NAME_RE = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
+
+function cleanString(value) {
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
+}
+
+function firstPositiveInteger(obj, fields) {
+  for (const field of fields) {
+    const raw = obj[field];
+    const n = typeof raw === "string" && /^\d+$/.test(raw.trim()) ? Number(raw) : raw;
+    if (typeof n === "number" && Number.isSafeInteger(n) && n > 0) return n;
+  }
+  return undefined;
+}
+
+function inputModalitiesFromValue(item) {
+  const candidates = [
+    isPlainObject(item.modalities) ? item.modalities.input : undefined,
+    item.input_modalities,
+    isPlainObject(item.architecture) ? item.architecture.input_modalities : undefined,
+    item.input,
+  ];
+  const list = candidates.find(Array.isArray);
+  if (!list) return undefined;
+  const input = Array.from(new Set(list
+    .filter((x) => typeof x === "string")
+    .map((x) => x.trim().toLowerCase())
+    .filter((x) => INPUT_MODALITIES.has(x))));
+  return input.length ? input : undefined;
+}
+
+function thinkingLevelMapFromEfforts(item) {
+  const effort = isPlainObject(item.effort) ? item.effort : null;
+  const list = [
+    ...EFFORT_LIST_FIELDS.map((field) => item[field]),
+    ...(effort ? EFFORT_OBJECT_LIST_FIELDS.map((field) => effort[field]) : []),
+  ].find(Array.isArray);
+  if (!list) return undefined;
+  const advertised = new Set(list.filter((x) => typeof x === "string"));
+  if (!EFFORT_LEVELS.some((level) => advertised.has(level))) return undefined;
+  const map = {};
+  for (const level of EFFORT_LEVELS) {
+    if (!advertised.has(level)) map[level] = null;
+    else if (level === "xhigh" || level === "max") map[level] = level;
+  }
+  return map;
+}
+
+function remoteCapabilities(item) {
+  const reasoning = REASONING_FIELDS.some((field) => item[field] === true);
+  const thinkingLevelMap = reasoning ? thinkingLevelMapFromEfforts(item) : undefined;
+  const input = inputModalitiesFromValue(item);
+  const contextWindow = firstPositiveInteger(item, CONTEXT_WINDOW_FIELDS);
+  const maxTokens = firstPositiveInteger(item, MAX_TOKENS_FIELDS);
+  return {
+    ...(reasoning ? { reasoning: true } : {}),
+    ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
+    ...(input ? { input } : {}),
+    ...(contextWindow ? { contextWindow } : {}),
+    ...(maxTokens ? { maxTokens } : {}),
+  };
 }
 
 function extractRemoteModels(payload) {
   let list = [];
   if (Array.isArray(payload)) list = payload;
   else if (isPlainObject(payload)) {
-    if (Array.isArray(payload.data)) list = payload.data;
-    else if (Array.isArray(payload.models)) list = payload.models;
-    else if (Array.isArray(payload.items)) list = payload.items;
+    for (const key of ["data", "models", "results", "items"]) {
+      const candidate = payload[key];
+      if (Array.isArray(candidate)) { list = candidate; break; }
+      if (isPlainObject(candidate)) { list = Object.values(candidate); break; }
+    }
   }
   const seen = new Set();
   const out = [];
   for (const item of list) {
     if (typeof item === "string") {
-      const id = item.trim();
+      const id = item.trim().replace(/^models\//, "");
       if (!id || seen.has(id)) continue;
       seen.add(id);
       out.push({ id });
@@ -281,8 +365,25 @@ function extractRemoteModels(payload) {
     id = id.trim().replace(/^models\//, "");
     if (seen.has(id)) continue;
     seen.add(id);
-    const name = item.display_name ?? item.displayName ?? item.name;
-    out.push({ id, name: typeof name === "string" && name.trim() && name.trim().replace(/^models\//, "") !== id ? name.trim() : undefined });
+    const rawName = cleanString(item.display_name) ?? cleanString(item.displayName)
+      ?? (cleanString(item.id) || cleanString(item.model) ? cleanString(item.name) : undefined)
+      ?? cleanString(item.name);
+    const cleanName = rawName && rawName.replace(/^models\//, "") !== id ? rawName : undefined;
+    out.push({ id, ...(cleanName ? { name: cleanName } : {}), ...remoteCapabilities(item) });
+  }
+  return out;
+}
+
+/** 过滤用户填写的自定义请求头，去掉非法头名和含换行的值。 */
+function sanitizeHeaders(raw) {
+  if (!isPlainObject(raw)) return {};
+  const out = {};
+  for (const [k, v] of Object.entries(raw)) {
+    const key = k.trim();
+    if (!key || !HEADER_NAME_RE.test(key)) continue;
+    if (typeof v !== "string" || /[\r\n]/.test(v)) continue;
+    if (!v.trim()) continue;
+    out[key] = v.trim();
   }
   return out;
 }
@@ -322,7 +423,7 @@ function joinUrl(base, suffix) {
 }
 
 /** 按协议尝试远程模型列表端点。 */
-async function fetchRemoteModels({ api, baseUrl, apiKey }) {
+async function fetchRemoteModels({ api, baseUrl, apiKey, extraHeaders }) {
   if (!baseUrl) throw new Error("缺少 baseUrl");
   if (PLACEHOLDER_RE.test(baseUrl)) throw new Error("baseUrl 含占位符，请填写真实地址");
   const base = String(baseUrl).trim();
@@ -346,8 +447,10 @@ async function fetchRemoteModels({ api, baseUrl, apiKey }) {
     throw err;
   }
 
+  const custom = sanitizeHeaders(extraHeaders);
+
   if (apiName === "anthropic-messages") {
-    const headers = { accept: "application/json", "anthropic-version": "2023-06-01" };
+    const headers = { accept: "application/json", "anthropic-version": "2023-06-01", ...custom };
     if (key) headers["x-api-key"] = key;
     const urls = isVersionedBase(base)
       ? [joinUrl(base, "/models")]
@@ -366,7 +469,7 @@ async function fetchRemoteModels({ api, baseUrl, apiKey }) {
   }
 
   if (apiName.startsWith("google-")) {
-    const headers = { accept: "application/json" };
+    const headers = { accept: "application/json", ...custom };
     if (key) headers["x-goog-api-key"] = key;
     const sep = key ? `?key=${encodeURIComponent(key)}` : "";
     const urls = isVersionedBase(base)
@@ -386,7 +489,7 @@ async function fetchRemoteModels({ api, baseUrl, apiKey }) {
   }
 
   // OpenAI 兼容（含 responses / codex / azure）
-  const headers = { accept: "application/json" };
+  const headers = { accept: "application/json", ...custom };
   if (key) headers.authorization = `Bearer ${key}`;
   const urls = isVersionedBase(base)
     ? [joinUrl(base, "/models")]
@@ -583,11 +686,13 @@ export function createProviderService({ agentDir, piBin = "pi" }) {
             cost: m.cost,
             contextWindow: m.contextWindow,
             maxTokens: m.maxTokens,
+            thinkingLevelMap: m.thinkingLevelMap,
           });
         }
       }
       return {
         ...summary,
+        headers: isPlainObject(raw.headers) ? raw.headers : {},
         models: [...byId.values()],
         storedModels: stored,
         modelsFileExists: cfg.exists,
@@ -626,7 +731,9 @@ export function createProviderService({ agentDir, piBin = "pi" }) {
         cost: m.cost,
         contextWindow: m.contextWindow,
         maxTokens: m.maxTokens,
+        thinkingLevelMap: m.thinkingLevelMap,
       })),
+      headers: isPlainObject(raw.headers) ? raw.headers : {},
       storedModels: models,
       modelsFileExists: cfg.exists,
       error: cfg.error,
@@ -635,7 +742,7 @@ export function createProviderService({ agentDir, piBin = "pi" }) {
 
   /**
    * 拉取模型：优先请求远程 /models；内置供应商失败时回退到 pi 内置目录。
-   * payload: { id?, baseUrl?, api?, apiKey? }
+   * payload: { id?, baseUrl?, api?, apiKey?, headers? }
    */
   async function fetchModels(payload = {}) {
     const catalog = await loadCatalog();
@@ -658,19 +765,33 @@ export function createProviderService({ agentDir, piBin = "pi" }) {
     }
 
     const catalogModels = info?.models ?? [];
+    const remoteCaps = (rm) => ({
+      ...(typeof rm.contextWindow === "number" ? { contextWindow: rm.contextWindow } : {}),
+      ...(typeof rm.maxTokens === "number" ? { maxTokens: rm.maxTokens } : {}),
+      ...(rm.reasoning === true ? { reasoning: true } : {}),
+      ...(Array.isArray(rm.input) && rm.input.length > 0 ? { input: rm.input } : {}),
+      ...(isPlainObject(rm.thinkingLevelMap) ? { thinkingLevelMap: rm.thinkingLevelMap } : {}),
+    });
     const enrich = (remoteList) => remoteList.map((rm) => {
       const known = catalogModels.find((m) => m.id === rm.id);
-      const base = known ? { ...known } : { id: rm.id, name: rm.name || rm.id };
-      const stored = toStoredModel(base, api);
+      // 远程列表自带的能力字段优先，缺失的再回落到 pi 内置目录（参考 pi-web 的 discovery 元数据）
+      const merged = {
+        id: rm.id,
+        ...(known ?? {}),
+        ...(rm.name && rm.name !== rm.id ? { name: rm.name } : {}),
+        ...remoteCaps(rm),
+      };
+      const stored = toStoredModel(merged, api);
       if (!stored) return null;
-      // 展示用信息附加到返回值
       return {
         ...stored,
-        contextWindow: known?.contextWindow ?? stored.contextWindow,
-        maxTokens: known?.maxTokens ?? stored.maxTokens,
-        reasoning: known?.reasoning ?? stored.reasoning,
-        input: known?.input ?? stored.input,
-        cost: known?.cost ?? stored.cost,
+        name: stored.name ?? known?.name ?? rm.name ?? rm.id,
+        ...(merged.contextWindow ? { contextWindow: merged.contextWindow } : {}),
+        ...(merged.maxTokens ? { maxTokens: merged.maxTokens } : {}),
+        ...(merged.reasoning !== undefined ? { reasoning: merged.reasoning } : {}),
+        ...(merged.input ? { input: merged.input } : {}),
+        ...(known?.cost || stored.cost ? { cost: known?.cost ?? stored.cost } : {}),
+        ...(merged.thinkingLevelMap ? { thinkingLevelMap: merged.thinkingLevelMap } : {}),
       };
     }).filter(Boolean);
 
@@ -688,7 +809,9 @@ export function createProviderService({ agentDir, piBin = "pi" }) {
     }
 
     try {
-      const { payload: remote, endpoint } = await fetchRemoteModels({ api, baseUrl, apiKey });
+      const { payload: remote, endpoint } = await fetchRemoteModels({
+        api, baseUrl, apiKey, extraHeaders: payload.headers,
+      });
       const parsed = extractRemoteModels(remote);
       if (parsed.length === 0) throw new Error("远程接口返回了空模型列表");
       const models = enrich(parsed);
@@ -781,6 +904,16 @@ export function createProviderService({ agentDir, piBin = "pi" }) {
       else delete next.apiKey;
     }
 
+    // headers（自定义请求头；未传则保留原值）
+    if (Object.prototype.hasOwnProperty.call(payload, "headers")) {
+      if (payload.headers !== undefined && payload.headers !== null && !isPlainObject(payload.headers)) {
+        throw Object.assign(new Error("headers 必须是键值对象"), { statusCode: 400 });
+      }
+      const cleanHeaders = sanitizeHeaders(payload.headers);
+      if (Object.keys(cleanHeaders).length > 0) next.headers = cleanHeaders;
+      else delete next.headers;
+    }
+
     // models
     let explicitModels = null;
     if (Array.isArray(payload.models)) {
@@ -795,7 +928,7 @@ export function createProviderService({ agentDir, piBin = "pi" }) {
         try {
           const fetched = await fetchModels({
             id, api: next.api, baseUrl: next.baseUrl,
-            apiKey: next.apiKey, modelOptions: "auto",
+            apiKey: next.apiKey, modelOptions: "auto", headers: next.headers,
           });
           explicitModels = fetched.models.map((m) => ({ ...m }));
         } catch {
@@ -815,8 +948,6 @@ export function createProviderService({ agentDir, piBin = "pi" }) {
     } else if (explicitModels) {
       // 内置供应商：只把目录之外的模型（或显式覆盖的模型）写入，避免把整个内置目录落盘
       const catalogModels = info?.models ?? [];
-      const catalogIds = new Set(catalogModels.map((m) => m.id));
-      const storedPrev = Array.isArray(prev.models) ? prev.models : [];
       const extra = [];
       const seen = new Set();
       for (const m of explicitModels) {
@@ -830,8 +961,6 @@ export function createProviderService({ agentDir, piBin = "pi" }) {
         seen.add(idm);
         extra.push(stored);
       }
-      // 保留原本已存在的额外模型（用户没在本次提交里移除的？以本次提交为准）
-      void storedPrev;
       if (extra.length > 0) next.models = extra;
       else delete next.models;
     }

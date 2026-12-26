@@ -51,7 +51,8 @@ function lookupWindowFromCache(label?: string): number | undefined {
 
 function fmtTokens(n: number | null | undefined): string {
   if (n == null) return "—";
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2).replace(/\.?0+$/, "")}M`;
+  if (n >= 100_000) return `${(n / 1_000).toFixed(1).replace(/\.0$/, "")}k`;
   if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
   return String(n);
 }
@@ -83,6 +84,8 @@ export function ContextMeter({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [instructions, setInstructions] = useState("");
+  const [compactFormOpen, setCompactFormOpen] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [autoCompaction, setAutoCompaction] = useState<boolean | null>(null);
   const [autoRetry, setAutoRetry] = useState<boolean | null>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -131,11 +134,31 @@ export function ContextMeter({
     }
   }
 
+  // 压缩表单：确认后才发送，成功后收起并清空关注点
+  async function submitCompact() {
+    if (!onCompact || submitting || compacting || running) return;
+    setSubmitting(true);
+    try {
+      await onCompact(instructions.trim() || undefined);
+      setInstructions("");
+      setCompactFormOpen(false);
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  function cancelCompact() {
+    if (submitting || compacting) return;
+    setCompactFormOpen(false);
+  }
+
   // 切换会话时清掉上个会话的 RPC 统计（随后自动回退到本地解析的 initialTokens）
   useEffect(() => {
     setStats(null);
     setError(null);
     setInstructions("");
+    setCompactFormOpen(false);
+    setSubmitting(false);
     setAutoCompaction(null);
     setAutoRetry(null);
   }, [cwd, sessionFile]);
@@ -211,6 +234,13 @@ export function ContextMeter({
     tokens != null && contextWindow
       ? Math.round((tokens / contextWindow) * 100)
       : null;
+  const level: "ok" | "warn" | "danger" =
+    percent != null && percent >= 80 ? "danger" : percent != null && percent >= 60 ? "warn" : "ok";
+  const remaining = tokens != null && contextWindow != null ? Math.max(0, contextWindow - tokens) : null;
+  const cacheDenom = usage ? usage.input + usage.cacheRead + usage.cacheWrite : 0;
+  const cacheHit = usage && cacheDenom > 0 ? Math.round((usage.cacheRead / cacheDenom) * 100) : null;
+  const compactBusy = compacting || submitting;
+  const compactDisabled = compactBusy || loading || running;
   const label = percent != null ? tr("上下文 {percent}%", { percent }) : tr("上下文");
 
   return (
@@ -226,85 +256,169 @@ export function ContextMeter({
         {label}
       </button>
       {open && (
-        <div className="hint-pop ctx-pop">
+        <div className="hint-pop ctx-pop" role="dialog" aria-label={tr("上下文窗口")}>
           <div className="ctx-head">
             <span>{tr("上下文窗口")}</span>
             <span className="ctx-head-btns">
-              {onCompact && (
-                <button
-                  type="button"
-                  className="ctx-refresh with-icon"
-                  disabled={compacting || loading || running}
-                  title={tr("压缩历史为摘要，释放上下文窗口")}
-                  onClick={() => void onCompact(instructions.trim() || undefined)}
-                >
-                  <CompressIcon size={12} />
-                  {compacting ? tr("压缩中…") : tr("压缩")}
-                </button>
-              )}
-              <button type="button" className="ctx-refresh with-icon" onClick={() => void load()} disabled={loading || running || compacting}>
-                <RefreshIcon size={12} />
-                {loading ? "…" : tr("刷新")}
+              <button
+                type="button"
+                className="ctx-refresh"
+                onClick={() => void load()}
+                disabled={loading || running || compacting}
+                title={tr("刷新统计数据")}
+              >
+                <RefreshIcon size={12} className={loading ? "ctx-spin" : undefined} />
+                {tr("刷新")}
               </button>
             </span>
           </div>
-          {onCompact && (
-            <input
-              className="ctx-input"
-              value={instructions}
-              onChange={(e) => setInstructions(e.target.value)}
-              placeholder={tr("压缩关注点（可选，如：保留代码改动）")}
-            />
-          )}
-          <div className="ctx-bar">
-            <div
-              className={`ctx-bar-fill ${percent != null && percent >= 80 ? "warn" : ""}`}
-              style={{ width: `${Math.min(100, Math.max(0, percent ?? 0))}%` }}
-            />
-          </div>
-          <div className="ctx-nums">
-            {tokens != null && contextWindow
-              ? tr("{used} / {total}（{percent}%）", { used: fmtTokens(tokens), total: fmtTokens(contextWindow), percent: percent ?? "—" })
-              : contextWindow
-                ? tr("上限 {total}", { total: fmtTokens(contextWindow) })
-                : tr("暂不可用")}
-          </div>
-          {usage && (
-            <div className="ctx-grid">
-              <span>{tr("输入")}</span><span>{fmtTokens(usage.input)}</span>
-              <span>{tr("输出")}</span><span>{fmtTokens(usage.output)}</span>
-              <span>{tr("缓存读取")}</span><span>{fmtTokens(usage.cacheRead)}</span>
-              <span>{tr("缓存写入")}</span><span>{fmtTokens(usage.cacheWrite)}</span>
-              <span>{tr("总 tokens")}</span><span>{fmtTokens(usage.totalTokens)}</span>
-              <span>{tr("费用")}</span><span title={`$${usage.cost.toFixed(6)}`}>{fmtCost(usage.cost)}</span>
-              {stats && (
+
+          <div className="ctx-numline">
+            <span className="ctx-num-main">
+              {tokens != null && contextWindow ? (
                 <>
-                  <span>{tr("消息")}</span><span>{stats.totalMessages ?? 0}</span>
-                  <span>{tr("工具调用")}</span><span>{stats.toolCalls ?? 0}</span>
+                  {fmtTokens(tokens)}
+                  <span className="ctx-num-den"> / {fmtTokens(contextWindow)}</span>
                 </>
+              ) : contextWindow ? (
+                tr("上限 {total}", { total: fmtTokens(contextWindow) })
+              ) : (
+                tr("暂不可用")
+              )}
+            </span>
+            {percent != null && <span className={`ctx-chip ${level}`}>{tr("已用 {percent}%", { percent })}</span>}
+          </div>
+          <div
+            className="ctx-bar"
+            role="progressbar"
+            aria-label={tr("上下文占用")}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={percent ?? 0}
+          >
+            <div
+              className={`ctx-bar-fill ${level}`}
+              style={{
+                width: `${Math.min(100, Math.max(0, percent ?? 0))}%`,
+                minWidth: tokens != null && tokens > 0 ? 6 : undefined,
+              }}
+            />
+          </div>
+          <div className="ctx-bar-meta">
+            <span>{remaining != null ? tr("剩余 {tokens}", { tokens: fmtTokens(remaining) }) : ""}</span>
+            {percent != null && percent >= 80 && <span className="ctx-warn">{tr("接近上限，建议压缩")}</span>}
+          </div>
+
+          {usage && (
+            <>
+              <div className="ctx-divider" />
+              <div className="ctx-sec-head">
+                <span className="ctx-sec-title">{tr("本会话累计")}</span>
+                <span className="ctx-cost" title={`$${usage.cost.toFixed(6)}`}>
+                  {fmtCost(usage.cost)}
+                </span>
+              </div>
+              <div className="ctx-metrics">
+                <div className="ctx-metric"><span className="k">{tr("输入")}</span><span className="v">{fmtTokens(usage.input)}</span></div>
+                <div className="ctx-metric"><span className="k">{tr("输出")}</span><span className="v">{fmtTokens(usage.output)}</span></div>
+                <div className="ctx-metric"><span className="k">{tr("缓存读取")}</span><span className="v">{fmtTokens(usage.cacheRead)}</span></div>
+                <div className="ctx-metric"><span className="k">{tr("缓存写入")}</span><span className="v">{fmtTokens(usage.cacheWrite)}</span></div>
+                <div className="ctx-metric"><span className="k">{tr("总 tokens")}</span><span className="v">{fmtTokens(usage.totalTokens)}</span></div>
+                <div className="ctx-metric">
+                  <span className="k">{tr("缓存命中")}</span>
+                  <span className={`v${cacheHit != null && cacheHit >= 50 ? " good" : ""}`}>
+                    {cacheHit != null ? `${cacheHit}%` : "—"}
+                  </span>
+                </div>
+                <div className="ctx-metric">
+                  <span className="k">{tr("消息")}</span>
+                  <span className="v">{stats ? (stats.totalMessages ?? 0) : "—"}</span>
+                </div>
+                <div className="ctx-metric">
+                  <span className="k">{tr("工具调用")}</span>
+                  <span className="v">{stats ? (stats.toolCalls ?? 0) : "—"}</span>
+                </div>
+              </div>
+            </>
+          )}
+
+          <div className="ctx-divider" />
+          <div className="ctx-switches">
+            <div className="ctx-switch-row">
+              <span>{tr("自动压缩")}</span>
+              <button
+                type="button"
+                role="switch"
+                className="ctx-switch"
+                aria-checked={autoCompaction === true}
+                aria-label={tr("自动压缩")}
+                disabled={autoCompaction === null}
+                onClick={() => void toggleAutoCompaction()}
+                title={tr("上下文接近上限时由 pi 自动压缩（仅当前会话）")}
+              >
+                <span className="ctx-switch-thumb" />
+              </button>
+            </div>
+            <div className="ctx-switch-row">
+              <span>{tr("自动重试")}</span>
+              <button
+                type="button"
+                role="switch"
+                className="ctx-switch"
+                aria-checked={autoRetry === true}
+                aria-label={tr("自动重试")}
+                disabled={autoRetry === null}
+                onClick={() => void toggleAutoRetry()}
+                title={tr("模型请求失败时由 pi 自动重试（仅当前会话）")}
+              >
+                <span className="ctx-switch-thumb" />
+              </button>
+            </div>
+          </div>
+
+          {onCompact && (
+            <div className="ctx-compact">
+              {compactFormOpen ? (
+                <div className="ctx-compact-form">
+                  <input
+                    className="ctx-input"
+                    value={instructions}
+                    onChange={(e) => setInstructions(e.target.value)}
+                    placeholder={tr("压缩关注点（可选，如：保留代码改动）")}
+                    aria-label={tr("压缩关注点")}
+                    disabled={compactBusy}
+                    autoFocus
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        void submitCompact();
+                      }
+                    }}
+                  />
+                  <div className="ctx-compact-actions">
+                    <button type="button" className="ctx-btn-ghost" disabled={compactBusy} onClick={cancelCompact}>
+                      {tr("取消")}
+                    </button>
+                    <button type="button" className="ctx-btn-primary" disabled={compactDisabled} onClick={() => void submitCompact()}>
+                      {compactBusy ? tr("压缩中…") : tr("开始压缩")}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  className="ctx-compact-btn"
+                  disabled={compactDisabled}
+                  onClick={() => setCompactFormOpen(true)}
+                  title={tr("压缩历史为摘要，释放上下文窗口")}
+                >
+                  <CompressIcon size={12} />
+                  {compactBusy ? tr("压缩中…") : tr("压缩上下文…")}
+                </button>
               )}
             </div>
           )}
-          <div className="ctx-toggles">
-            <button
-              type="button"
-              className="ctx-toggle"
-              disabled={autoCompaction === null}
-              onClick={() => void toggleAutoCompaction()}
-              title={tr("上下文接近上限时由 pi 自动压缩")}
-            >
-              {tr("自动压缩：{state}", { state: autoCompaction === null ? "—" : autoCompaction ? tr("开") : tr("关") })}
-            </button>
-            <button
-              type="button"
-              className="ctx-toggle"
-              disabled={autoRetry === null}
-              onClick={() => void toggleAutoRetry()}
-              title={tr("模型请求失败时由 pi 自动重试")}
-            >
-              {tr("自动重试：{state}", { state: autoRetry === null ? "—" : autoRetry ? tr("开") : tr("关") })}
-            </button>
-          </div>
+
           {error && <div className="model-empty">{error}</div>}
         </div>
       )}
