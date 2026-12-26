@@ -261,7 +261,7 @@ export function App() {
   /** 后台会话完成后标记（侧栏绿点），选中会话时清除 */
   const [doneFiles, setDoneFiles] = useState<Set<string>>(() => new Set());
   /** 浏览器 tab 标题的基础文案（扩展 setTitle 可修改） */
-  const [baseTitle, setBaseTitle] = useState("piweb");
+  const [baseTitle, setBaseTitle] = useState("Pi Web");
   /** 用户不在页面时任务完成，在 tab 标题上显示「✓」提示；切回页面后清除 */
   const [tabDone, setTabDone] = useState(false);
   const [streaming, setStreaming] = useState(false);
@@ -833,7 +833,7 @@ export function App() {
           return next;
         });
       } else if (method === "setTitle") {
-        setBaseTitle(typeof rec.title === "string" && rec.title ? rec.title : "piweb");
+        setBaseTitle(typeof rec.title === "string" && rec.title ? rec.title : "Pi Web");
       } else if (method === "set_editor_text") {
         if (typeof rec.text === "string") {
           // 扩展把文本推回编辑器时，开头的 ">" 引用块还原成输入框上方的引用卡片
@@ -1204,7 +1204,7 @@ export function App() {
     setToasts([]);
     setExtWidgets({});
     setRetryInfo(null);
-    setBaseTitle("piweb");
+    setBaseTitle("Pi Web");
     setTabDone(false);
     setRenaming(false);
     setStateModel("");
