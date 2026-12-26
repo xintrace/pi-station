@@ -40,6 +40,7 @@ import {
   LockOpen,
   type LucideIcon,
   MessageSquare,
+  MessageSquarePlus,
   PanelLeft,
   PanelRight,
   Paperclip,
@@ -136,6 +137,7 @@ export const ChevronDownIcon = wrap(ChevronDown);
 export const ChevronLeftIcon = wrap(ChevronLeft);
 export const ChevronRightIcon = wrap(ChevronRight);
 export const ChatIcon = wrap(MessageSquare);
+export const NewChatIcon = wrap(MessageSquarePlus);
 export const ActivityIcon = wrap(Activity);
 export const WrenchIcon = wrap(Wrench);
 export const SkillIcon = wrap(Zap);

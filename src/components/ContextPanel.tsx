@@ -116,9 +116,12 @@ export function ContextPanel({ open, cwd, openRequest = null, onClose }: Context
   const [viewerCwd, setViewerCwd] = useState<string | null>(null);
   const viewerRef = useRef<HTMLDivElement>(null);
 
-  // 切换会话时清掉外部文件的读取基准
+  // 切换会话/项目时重置文件面板状态，避免用新 cwd 读取上一个项目的文件
   useEffect(() => {
     setViewerCwd(null);
+    setDir("");
+    setDiffPath(null);
+    setDiff(null);
   }, [cwd]);
 
   // 外部请求：切到文件页签并打开指定文件
@@ -239,6 +242,10 @@ export function ContextPanel({ open, cwd, openRequest = null, onClose }: Context
     if (tab === "diff") setDiff(null);
   }
 
+  // 绝对路径不在当前 cwd 内时（如另一个项目的文件），用根目录作为读取基准
+  const cwdPrefix = cwd ? (cwd.endsWith("/") ? cwd : `${cwd}/`) : "";
+  const viewerBase = viewerCwd ?? (cwd && diffPath?.startsWith("/") && !diffPath.startsWith(cwdPrefix) ? "/" : cwd);
+
   const parentDir = dir.includes("/") ? dir.slice(0, dir.lastIndexOf("/")) : "";
   const changedFiles = status ? Object.entries(status.files) : [];
   const currentDiffFile = diffPath ?? (changedFiles[0]?.[0] ?? null);
@@ -311,7 +318,7 @@ export function ContextPanel({ open, cwd, openRequest = null, onClose }: Context
             </div>
             <div ref={viewerRef} className="viewer-host">
               <Suspense fallback={<div className="empty">{tr("加载中…")}</div>}>
-                <FileViewer cwd={viewerCwd ?? cwd} path={diffPath} />
+                <FileViewer cwd={viewerBase ?? cwd} path={diffPath} />
               </Suspense>
             </div>
           </div>

@@ -3,6 +3,7 @@ import {
   clampChatWidth,
   clampFontSize,
   clampSidebarWidth,
+  loadAutoCollapse,
   loadChatWidth,
   loadCodeWrap,
   loadDefaultCwd,
@@ -44,6 +45,7 @@ export function useStationPrefs() {
     () => !loadSidebarCollapsed() && !window.matchMedia("(max-width: 900px)").matches,
   );
   const [codeWrap, setCodeWrap] = useState<boolean>(loadCodeWrap);
+  const [autoCollapse, setAutoCollapse] = useState<boolean>(loadAutoCollapse);
   const [savedDirs, setSavedDirs] = useState<string[]>(loadSavedDirs);
   const [defaultCwd, setDefaultCwd] = useState<string>(loadDefaultCwd);
   const [theme, setThemeState] = useState<ThemePreference>(loadThemePref);
@@ -73,6 +75,10 @@ export function useStationPrefs() {
     writePref(STATION_KEYS.codeWrap, codeWrap ? "1" : "0");
     document.body.classList.toggle("code-wrap", codeWrap);
   }, [codeWrap]);
+
+  useEffect(() => {
+    writePref(STATION_KEYS.autoCollapse, autoCollapse ? "1" : "0");
+  }, [autoCollapse]);
 
   useEffect(() => {
     writePref(STATION_KEYS.theme, theme);
@@ -108,6 +114,7 @@ export function useStationPrefs() {
       if (patch.defaultCwd !== undefined) setDefaultCwd(patch.defaultCwd.trim());
       if (patch.savedDirs !== undefined) setSavedDirs(normalizeSavedDirs(patch.savedDirs));
       if (patch.codeWrap !== undefined) setCodeWrap(patch.codeWrap);
+      if (patch.autoCollapse !== undefined) setAutoCollapse(patch.autoCollapse);
       if (patch.theme !== undefined) setThemeState(patch.theme);
       if (patch.fontSize !== undefined) setFontSizeState(clampFontSize(patch.fontSize));
       if (patch.chatWidth !== undefined) setChatWidthState(clampChatWidth(patch.chatWidth));
@@ -122,6 +129,8 @@ export function useStationPrefs() {
     setSbOpen,
     codeWrap,
     setCodeWrap,
+    autoCollapse,
+    setAutoCollapse,
     savedDirs,
     setSavedDirs,
     defaultCwd,

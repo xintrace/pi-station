@@ -16,6 +16,7 @@ import {
   FolderOpenIcon,
   ListIcon,
   MoreIcon,
+  NewChatIcon,
   PanelLeftIcon,
   PencilIcon,
   PlusIcon,
@@ -179,6 +180,8 @@ export function Sidebar({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f") {
+        // 文件查看器内查找等已接管的 ⌘F 不再打开会话搜索
+        if (e.defaultPrevented) return;
         e.preventDefault();
         setSearchOpen(true);
       }
@@ -663,7 +666,7 @@ export function Sidebar({
     <aside className="sidebar" aria-label={tr("会话列表")}>
       <div className="sb-top-row">
         <button type="button" className="new-btn" onClick={onNew}>
-          <span className="plus"><PlusIcon /></span>
+          <span className="plus"><NewChatIcon /></span>
           {tr("新会话")}
         </button>
         {!searchOpen && !query && (
@@ -797,7 +800,7 @@ export function Sidebar({
                     onNewIn(cwd);
                   }}
                 >
-                  <PlusIcon />
+                  <NewChatIcon />
                 </button>
                 <button
                   type="button"

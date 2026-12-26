@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Message, ToolPart } from "../types";
 import { useStreamTurn } from "../streamStore";
 import { copyToClipboard } from "../clipboard";
@@ -30,6 +30,7 @@ import { useLang, useT } from "../i18n";
 import { buildOutline, formatOutlineTime } from "../outline";
 import { loadRailLocked, saveRailLocked } from "../stationPrefs";
 import { replaceSessionRefsWithTokens, splitSessionRefs } from "../sessionRefs";
+import { buildRoundProcess, isRoundProcessCollapsed, type RoundProcessSummary } from "../roundProcess";
 
 const FILE_REF_RE = /<file name="([^"]*)">\n?([\s\S]*?)\n?<\/file>\s*/g;
 const INITIAL_WINDOW = 80;
@@ -76,18 +77,23 @@ function splitQuoteSegments(text: string): UserSegment[] {
   return segments;
 }
 
+/** 用户消息超过该高度（px）时自动折叠，避免长文本刷屏 */
+const USER_MSG_FOLD_HEIGHT = 240;
+
 const UserMessage = memo(function UserMessage({
   text,
   images,
   entryId,
   pending,
   onFork,
+  forkDisabled = false,
 }: {
   text: string;
   images?: string[];
   entryId?: string;
   pending?: "sending" | "sent";
   onFork?: (entryId: string) => void;
+  forkDisabled?: boolean;
 }) {
   const tr = useT();
   const { refs: sessionRefs, rest: afterSessionRefs } = useMemo(() => splitSessionRefs(text), [text]);
@@ -96,9 +102,40 @@ const UserMessage = memo(function UserMessage({
   const restDisplay = rest.replace(/\[图片×\d+\]/g, "").trim();
   // 引用到输入框时写入的 ">" 前缀在气泡里渲染为引用块，而不是原样显示符号
   const segments = useMemo(() => splitQuoteSegments(restDisplay), [restDisplay]);
+  const [expanded, setExpanded] = useState(false);
+  const [foldable, setFoldable] = useState(false);
+  const contentRef = useRef<HTMLDivElement>(null);
+
+  // 消息内容变化时恢复默认折叠
+  useEffect(() => {
+    setExpanded(false);
+  }, [text]);
+
+  // 测量内容高度，超过阈值时自动折叠长消息
+  useLayoutEffect(() => {
+    const el = contentRef.current;
+    if (!el) return;
+    let alive = true;
+    const measure = () => {
+      if (alive) setFoldable(el.scrollHeight > USER_MSG_FOLD_HEIGHT + 1);
+    };
+    measure();
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+    ro?.observe(el);
+    if (typeof document !== "undefined" && document.fonts) {
+      document.fonts.ready.then(measure).catch(() => {});
+    }
+    return () => {
+      alive = false;
+      ro?.disconnect();
+    };
+  }, [text]);
+
+  const collapsed = foldable && !expanded;
   return (
     <div className={`user-row ${pending === "sending" ? "sending" : ""}`}>
       <div className="user-msg">
+        <div ref={contentRef} className={`user-msg-content ${collapsed ? "is-collapsed" : ""}`}>
         {sessionRefs.length > 0 && (
           <div className="file-refs">
             {sessionRefs.map((r, i) => (
@@ -150,6 +187,17 @@ const UserMessage = memo(function UserMessage({
             </div>
           ),
         )}
+        </div>
+        {foldable && (
+          <button
+            type="button"
+            className="msg-fold-btn"
+            aria-expanded={expanded}
+            onClick={() => setExpanded((v) => !v)}
+          >
+            <ChevronDownIcon size={12} />{expanded ? tr("收起") : tr("展开全部（{n} 字）", { n: restDisplay.length })}
+          </button>
+        )}
         {pending === "sending" && (
           <span className="msg-state" role="status" aria-label={tr("发送中")}>
             <span className="spinner" />
@@ -160,7 +208,8 @@ const UserMessage = memo(function UserMessage({
         <button
           type="button"
           className="user-fork-btn"
-          title={tr("从此消息分叉到新会话，原文放回输入框可修改重发")}
+          disabled={forkDisabled}
+          title={forkDisabled ? tr("对话进行中，结束后可用") : tr("从此消息分叉到新会话，原文放回输入框可修改重发")}
           onClick={() => onFork(entryId)}
         >
           <PencilIcon size={12} />
@@ -292,18 +341,26 @@ function toolSummary(tool: ToolPart): string | null {
   return null;
 }
 
-const ToolRow = memo(function ToolRow({ tool }: { tool: ToolPart }) {
+const ToolRow = memo(function ToolRow({ tool, autoCollapse = false }: { tool: ToolPart; autoCollapse?: boolean }) {
   const tr = useT();
-  const [open, setOpen] = useState(Boolean(tool.open));
+  const [open, setOpen] = useState(Boolean(tool.open) && !autoCollapse);
   // 工具身份变了（切会话/重新加载出不同命令）时跟随默认展开状态；同一工具的内容更新保持用户当前的展开状态
   const identity = `${tool.name}\u0000${tool.arg}`;
   useEffect(() => {
-    setOpen(Boolean(tool.open));
+    setOpen(Boolean(tool.open) && !autoCollapse);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [identity]);
   useEffect(() => {
-    if (tool.open) setOpen(true);
-  }, [tool.open]);
+    if (tool.open) setOpen(!autoCollapse);
+  }, [tool.open, autoCollapse]);
+  // 实时工具在出现回复文本时会被置为折叠（bash 运行中自动展开，但助手开始回复后收起）
+  useEffect(() => {
+    if (!tool.open && tool.status === "run") setOpen(false);
+  }, [tool.open, tool.status]);
+  // 开启「自动折叠」时无论运行中还是已结束的对话都收起，关闭后恢复默认展开行为
+  useEffect(() => {
+    if (autoCollapse) setOpen(false);
+  }, [autoCollapse]);
 
   const summary = toolSummary(tool);
   const hasBody = Boolean(tool.edit || tool.write || tool.body || (tool.images && tool.images.length > 0));
@@ -362,12 +419,12 @@ const ToolRow = memo(function ToolRow({ tool }: { tool: ToolPart }) {
 });
 
 /** pi 的 assistant thinking 块：思考流式输出中默认展开，思考结束后自动收起，也允许手动切换 */
-const ThinkingBlock = memo(function ThinkingBlock({ text, streaming = false }: { text: string; streaming?: boolean }) {
+const ThinkingBlock = memo(function ThinkingBlock({ text, streaming = false, autoCollapse = false }: { text: string; streaming?: boolean; autoCollapse?: boolean }) {
   const tr = useT();
-  const [open, setOpen] = useState(streaming);
+  const [open, setOpen] = useState(streaming && !autoCollapse);
   useEffect(() => {
-    setOpen(streaming);
-  }, [streaming]);
+    setOpen(streaming && !autoCollapse);
+  }, [streaming, autoCollapse]);
   return (
     <div className={`thinking ${open ? "open" : ""}`}>
       <button
@@ -382,6 +439,40 @@ const ThinkingBlock = memo(function ThinkingBlock({ text, streaming = false }: {
         <span className="thinking-len">{tr("{n} 字", { n: text.length })}</span>
       </button>
       {open && <div className="thinking-body">{text}</div>}
+    </div>
+  );
+});
+
+/** 轮次级过程组头：把一轮里多个思考过程与工具调用合并为一个折叠组 */
+const ProcessGroupHead = memo(function ProcessGroupHead({
+  summary,
+  collapsed,
+  onToggle,
+}: {
+  summary: RoundProcessSummary;
+  collapsed: boolean;
+  onToggle: () => void;
+}) {
+  const tr = useT();
+  const stats =
+    summary.thinking > 0 && summary.tools > 0
+      ? tr("思考 {t} · 工具 {m}", { t: summary.thinking, m: summary.tools })
+      : summary.thinking > 0
+        ? tr("{n} 次思考", { n: summary.thinking })
+        : tr("{n} 次工具", { n: summary.tools });
+  return (
+    <div className={`process-group ${collapsed ? "" : "open"}`}>
+      <button
+        type="button"
+        className="process-group-head"
+        aria-expanded={!collapsed}
+        onClick={onToggle}
+      >
+        <span className="arrow"><ChevronRightIcon size={12} /></span>
+        <BulbIcon size={12} />
+        <span>{tr("思考与工具")}</span>
+        <span className="process-group-stats">{stats}</span>
+      </button>
     </div>
   );
 });
@@ -460,7 +551,7 @@ interface RoundStats {
   cost: number;
   /** 本轮墙钟耗时（从用户消息到轮末，含工具执行） */
   durationSec: number | null;
-  /** 本轮模型生成耗时（各次请求解码耗时之和，不含工具执行与等待；缺失时回退为 durationSec） */
+  /** 本轮模型请求耗时（各次请求总耗时之和，含首字延迟，不含工具执行与等待；缺失时回退为 durationSec） */
   genSec: number | null;
   model: string | null;
   toolCalls: number;
@@ -563,9 +654,13 @@ function collectRoundStats(round: Message[]): RoundStats {
       s.cost += m.usage.cost?.total ?? 0;
       const out = m.usage.output ?? 0;
       if (out > 0) {
-        const gen = typeof m.decodeMs === "number" && m.decodeMs > 0
-          ? m.decodeMs
-          : typeof m.durationMs === "number" && m.durationMs > 0 ? m.durationMs : null;
+        // 用整次请求耗时（含首字延迟）而不是纯解码耗时：
+        // 短回复的首个流式 chunk 往往已包含多个 token，只算首 token 之后的解码窗口会严重高估速度
+        const gen = typeof m.durationMs === "number" && m.durationMs > 0
+          ? m.durationMs
+          : typeof m.ttftMs === "number" && typeof m.decodeMs === "number" && m.ttftMs + m.decodeMs > 0
+            ? m.ttftMs + m.decodeMs
+            : typeof m.decodeMs === "number" && m.decodeMs > 0 ? m.decodeMs : null;
         if (gen === null) genComplete = false;
         else {
           genMs += gen;
@@ -749,7 +844,7 @@ function formatModelError(raw: string): string {
 /** 本轮统计文本行（tokens/s、费用、耗时、工具次数、模型、状态徽标） */
 function RoundStats({ stats: s, showModel = true }: { stats: RoundStats; showModel?: boolean }) {
   const tr = useT();
-  // 生成速度：本轮累计输出 tokens ÷ 模型生成耗时（不含工具执行与等待）
+  // 生成速度：本轮累计输出 tokens ÷ 模型请求总耗时（含首字延迟，不含工具执行与等待）
   const tps = s.hasUsage && s.output > 0 && s.genSec !== null && s.genSec > 0 ? s.output / s.genSec : null;
   const fmtTps = (n: number) => (n >= 100 ? n.toFixed(0) : n.toFixed(1));
   const statTitle = [
@@ -790,12 +885,14 @@ function RoundFooter({
   meta,
   sessionFile,
   labels,
+  busy = false,
   onBranchAt,
   onLabelsChanged,
 }: {
   meta: RoundMeta;
   sessionFile: string | null;
   labels?: Record<string, string>;
+  busy?: boolean;
   onBranchAt?: (entryId: string) => void;
   onLabelsChanged?: () => void;
 }) {
@@ -836,19 +933,20 @@ function RoundFooter({
           <button
             type="button"
             className="round-branch-btn"
-            title={tr("从这一轮之后分叉为新会话，原会话保持不变")}
+            disabled={busy}
+            title={busy ? tr("对话进行中，结束后可用") : tr("从这一轮之后分叉为新会话，原会话保持不变")}
             onClick={() => onBranchAt(meta.branchEntryId!)}
           >
             <GitBranchIcon size={12} />
             <span>{tr("分支")}</span>
           </button>
         )}
-        {labelTargetId && sessionFile && onBranchAt && (
+        {labelTargetId && sessionFile && (
           <button
             type="button"
             className={`round-label-btn ${currentPiLabel ? "on" : ""}`}
-            title={currentPiLabel ? tr("当前标签：{name}（点击移除）", { name: currentPiLabel }) : tr("打标签（自动以本轮内容命名，写入会话标签并同步到顶部书签栏，再点一次移除）")}
-            disabled={savingLabel}
+            title={busy ? tr("对话进行中，结束后可用") : currentPiLabel ? tr("当前标签：{name}（点击移除）", { name: currentPiLabel }) : tr("打标签（自动以本轮内容命名，写入会话标签并同步到顶部书签栏，再点一次移除）")}
+            disabled={busy || savingLabel}
             onClick={() => void toggleLabel()}
           >
             <BookmarkIcon size={12} filled={Boolean(currentPiLabel)} />
@@ -893,6 +991,10 @@ interface MessageRowProps {
   sessionFile: string | null;
   labels?: Record<string, string>;
   bookmarked: boolean;
+  /** 是否自动折叠思考过程与 bash 工具卡 */
+  autoCollapse?: boolean;
+  /** 所属轮次过程组已折叠：隐藏思考过程与工具卡，仅保留文本回复 */
+  hideProcess?: boolean;
   onFork?: (entryId: string) => void;
   onBranchAt?: (entryId: string) => void;
   onLabelsChanged?: () => void;
@@ -915,6 +1017,8 @@ const MessageRow = memo(function MessageRow({
   onQuote,
   onToggleBookmark,
   msgIndex,
+  autoCollapse = false,
+  hideProcess = false,
 }: MessageRowProps & { msgIndex?: number }) {
   const tr = useT();
   const [copied, setCopied] = useState(false);
@@ -923,24 +1027,28 @@ const MessageRow = memo(function MessageRow({
   const copyText = actionable ? messageCopyText(m) : "";
   let body: React.ReactNode;
   if (m.kind === "user") {
-    body = <UserMessage text={m.text} images={m.images} entryId={m.entryId} pending={m.pending} onFork={onFork} />;
+    body = <UserMessage text={m.text} images={m.images} entryId={m.entryId} pending={m.pending} onFork={onFork} forkDisabled={sessionRunning} />;
   } else if (m.kind === "divider") {
     body = <EntryDivider label={m.label} detail={m.detail} tone={m.tone} />;
   } else {
     body = (
       <div className="assistant">
         {m.parts.map((part, partIndex) => {
+          if (hideProcess && part.kind !== "text") return null;
           if (part.kind === "text") return <Markdown key={partIndex} text={part.text} />;
-          if (part.kind === "thinking") return <ThinkingBlock key={partIndex} text={part.text} streaming={part.streaming} />;
-          return <ToolRow key={part.id ?? partIndex} tool={part} />;
+          if (part.kind === "thinking") return <ThinkingBlock key={partIndex} text={part.text} streaming={part.streaming} autoCollapse={autoCollapse} />;
+          return <ToolRow key={part.id ?? partIndex} tool={part} autoCollapse={autoCollapse} />;
         })}
       </div>
     );
   }
   const isEmptyAssistant = m.kind === "assistant" && m.parts.length === 0;
+  // 过程组折叠时，纯过程消息（没有文本回复）整条隐藏，但保留轮末统计与编辑文件卡片
+  const hasTextPart = m.kind === "assistant" && m.parts.some((p) => p.kind === "text" && p.text.trim());
+  const hideWhole = hideProcess && m.kind === "assistant" && !hasTextPart;
   return (
     <>
-      {!isEmptyAssistant && (
+      {!isEmptyAssistant && !hideWhole && (
         <div className="msg-wrap" data-entry-id={entryId} data-msg-idx={msgIndex}>
           {body}
           {actionable && (entryId || copyText) && (
@@ -985,7 +1093,7 @@ const MessageRow = memo(function MessageRow({
       )}
       {meta && meta.files.length > 0 && !sessionRunning && <EditedFilesSection files={meta.files} onOpenFile={onOpenFile} />}
       {meta && hasRoundFooter(meta) && (
-        <RoundFooter meta={meta} sessionFile={sessionFile && !sessionFile.startsWith("local-draft:") ? sessionFile : null} labels={labels} onBranchAt={onBranchAt} onLabelsChanged={onLabelsChanged} />
+        <RoundFooter meta={meta} sessionFile={sessionFile && !sessionFile.startsWith("local-draft:") ? sessionFile : null} labels={labels} busy={sessionRunning} onBranchAt={onBranchAt} onLabelsChanged={onLabelsChanged} />
       )}
     </>
   );
@@ -1007,6 +1115,11 @@ interface LiveStreamTailProps {
   onQuote?: (text: string) => void;
   onToggleBookmark: (entryId: string, name: string) => void;
   onContentGrow: () => void;
+  autoCollapse?: boolean;
+  /** 当前轮次过程组已折叠：隐藏实时思考与工具卡，只保留文本回复 */
+  hideLiveProcess?: boolean;
+  /** 实时文本回复刚出现时通知父组件折叠当前轮次过程组 */
+  onLiveReply?: () => void;
 }
 
 /** 唯一订阅流式 store 的组件：token 与工具输出到达时只重渲染消息流末尾，不触碰 App 与历史消息 */
@@ -1026,6 +1139,9 @@ const LiveStreamTail = memo(function LiveStreamTail({
   onQuote,
   onToggleBookmark,
   onContentGrow,
+  autoCollapse = false,
+  hideLiveProcess = false,
+  onLiveReply,
 }: LiveStreamTailProps) {
   const live = useStreamTurn(viewingHistory ? null : streamKey);
 
@@ -1033,16 +1149,27 @@ const LiveStreamTail = memo(function LiveStreamTail({
     onContentGrow();
   }, [live.text, live.thinking, live.tools, onContentGrow]);
 
+  // 实时文本回复首次出现时折叠当前轮次过程组（之后用户可手动展开）
+  const hasLiveReply = Boolean(live.text.trim());
+  const prevLiveReplyRef = useRef(false);
+  useEffect(() => {
+    if (hasLiveReply && !prevLiveReplyRef.current) onLiveReply?.();
+    prevLiveReplyRef.current = hasLiveReply;
+  }, [hasLiveReply, onLiveReply]);
+
   const lastPersistedText = lastPersisted?.kind === "assistant" ? lastPersisted.parts.map((p) => (p.kind === "text" ? p.text : "")).join("") : "";
   const lastPersistedThinking = lastPersisted?.kind === "assistant" ? lastPersisted.parts.map((p) => (p.kind === "thinking" ? p.text : "")).join("") : "";
   const liveDuplicate = Boolean(live.text || live.thinking) && lastPersisted?.kind === "assistant" && lastPersistedText.trim() === live.text.trim() && lastPersistedThinking.trim() === live.thinking.trim();
   const liveParts: Extract<Message, { kind: "assistant" }>["parts"] = [];
-  if (live.thinking) liveParts.push({ kind: "thinking", text: live.thinking, streaming: live.thinkingActive });
+  // 已出现回复文本或开启自动折叠：思考过程与实时工具卡（如 bash）自动折叠，让回复内容成为焦点
+  const replied = Boolean(live.text.trim()) || autoCollapse;
+  if (live.thinking && !hideLiveProcess) liveParts.push({ kind: "thinking", text: live.thinking, streaming: live.thinkingActive && !replied });
   if (live.text) liveParts.push({ kind: "text", text: live.text });
   const liveMessage: Message | null = !viewingHistory && liveParts.length > 0 && !liveDuplicate ? { kind: "assistant", key: "live-assistant", parts: liveParts } : null;
 
-  const visibleLiveTools = viewingHistory ? [] : live.tools.filter((t) => !t.id || !persistedToolIds.has(t.id));
-  const liveToolsMessage: Message | null = visibleLiveTools.length > 0 ? { kind: "assistant", key: "live-tools", parts: visibleLiveTools } : null;
+  const visibleLiveTools = hideLiveProcess || viewingHistory ? [] : live.tools.filter((t) => !t.id || !persistedToolIds.has(t.id));
+  const liveToolParts = replied ? visibleLiveTools.map((t) => (t.open ? { ...t, open: false } : t)) : visibleLiveTools;
+  const liveToolsMessage: Message | null = liveToolParts.length > 0 ? { kind: "assistant", key: "live-tools", parts: liveToolParts } : null;
   const before = liveMessage ? pendingOutgoing.filter((o) => o.createdAt <= live.startedAt) : pendingOutgoing;
   const after = liveMessage ? pendingOutgoing.filter((o) => o.createdAt > live.startedAt) : [];
 
@@ -1060,6 +1187,7 @@ const LiveStreamTail = memo(function LiveStreamTail({
       onOpenFile={onOpenFile}
       onQuote={onQuote}
       onToggleBookmark={onToggleBookmark}
+      autoCollapse={autoCollapse}
     />
   );
 
@@ -1068,6 +1196,7 @@ const LiveStreamTail = memo(function LiveStreamTail({
     sessionFile,
     labels,
     bookmarked: false,
+    autoCollapse,
     onFork,
     onBranchAt,
     onLabelsChanged,
@@ -1121,6 +1250,8 @@ interface ChatThreadProps {
   onQuote?: (text: string) => void;
   /** 外部请求滚动到指定消息（如侧栏全文搜索结果） */
   jumpTarget?: { entryId: string; tick: number } | null;
+  /** 是否自动折叠思考过程与 bash 工具卡 */
+  autoCollapse?: boolean;
 }
 
 function bookmarkStorageKey(sessionId: string) {
@@ -1198,6 +1329,7 @@ export function ChatThread({
   onOpenFile,
   onQuote,
   jumpTarget = null,
+  autoCollapse = false,
 }: ChatThreadProps) {
   const tr = useT();
   const lang = useLang();
@@ -1206,6 +1338,33 @@ export function ChatThread({
   const [atBottom, setAtBottom] = useState(true);
   const [localBookmarks, setLocalBookmarks] = useState<Record<string, string>>(() => loadBookmarks(sessionId));
   const [scrollTarget, setScrollTarget] = useState<string | null>(null);
+  // 每轮过程项（思考过程与工具调用）汇总：多个过程项合并为一个折叠组
+  const processInfo = useMemo(() => buildRoundProcess(messages), [messages]);
+  // 用户手动覆盖的轮次过程组折叠状态（key -> 是否折叠）；切换会话/自动折叠设置时重置
+  const [roundFold, setRoundFold] = useState<Record<string, boolean>>({});
+  useEffect(() => {
+    setRoundFold({});
+  }, [autoCollapse, sessionId]);
+  const toggleRoundProcess = useCallback(
+    (key: string) => {
+      setRoundFold((prev) => {
+        const summary = processInfo.byKey.get(key);
+        const current = isRoundProcessCollapsed(summary, autoCollapse, prev[key]);
+        return { ...prev, [key]: !current };
+      });
+    },
+    [processInfo, autoCollapse],
+  );
+  // 当前轮次（消息流最后一轮）的过程组折叠状态：同时作用于实时流式过程项
+  // 有尚未落盘的新用户消息时，实时过程属于新轮次（还没有持久化摘要），不沿用上一轮的折叠状态
+  const currentRound = pendingOutgoing.length > 0 ? undefined : processInfo.rounds[processInfo.rounds.length - 1];
+  const currentRoundCollapsed = currentRound
+    ? isRoundProcessCollapsed(currentRound, autoCollapse, roundFold[currentRound.key])
+    : autoCollapse;
+  const handleLiveReply = useCallback(() => {
+    if (!currentRound) return;
+    setRoundFold((prev) => (prev[currentRound.key] === true ? prev : { ...prev, [currentRound.key]: true }));
+  }, [currentRound]);
   /** 划选引用浮层：选中文本与其在 chat-wrap 内的定位 */
   const [selectionPopup, setSelectionPopup] = useState<{ text: string; top: number; left: number } | null>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -1538,6 +1697,14 @@ export function ChatThread({
           setWinState({ key: windowKey, start: Math.max(0, idx - 4), auto: false });
           return;
         }
+        if (idx >= 0) {
+          // 目标消息被轮次过程组折叠隐藏：先展开该轮再滚动
+          const rk = processInfo.roundKeyOf[idx];
+          if (rk && isRoundProcessCollapsed(processInfo.byKey.get(rk), autoCollapse, roundFold[rk])) {
+            setRoundFold((prev) => ({ ...prev, [rk]: false }));
+            return;
+          }
+        }
         setScrollTarget(null);
       }
       return;
@@ -1549,7 +1716,7 @@ export function ChatThread({
     node.classList.add("flash");
     window.setTimeout(() => node.classList.remove("flash"), 1800);
     setScrollTarget(null);
-  }, [scrollTarget, messages, windowStart, windowKey]);
+  }, [scrollTarget, messages, windowStart, windowKey, processInfo, autoCollapse, roundFold]);
 
   function jumpToBottom() {
     const el = scrollRef.current;
@@ -1686,6 +1853,8 @@ export function ChatThread({
     lastRoundMeta && hasRoundFooter(lastRoundMeta)
       ? lastRoundMeta
       : null;
+  // 每个轮次只渲染一次过程组头（放在该轮首条 assistant 消息之前）
+  const renderedRoundHeads = new Set<string>();
 
   return (
     <div className="chat-wrap" ref={wrapRef}>
@@ -1733,9 +1902,29 @@ export function ChatThread({
           )}
           {messages.slice(windowStart).map((m, offset) => {
             const index = windowStart + offset;
+            const roundKey = processInfo.roundKeyOf[index] ?? null;
+            const summary = roundKey ? processInfo.byKey.get(roundKey) : undefined;
+            const roundCollapsed = roundKey && summary
+              ? isRoundProcessCollapsed(summary, autoCollapse, roundFold[roundKey])
+              : false;
+            const showRoundHead = Boolean(
+              m.kind === "assistant" &&
+              roundKey &&
+              summary &&
+              summary.thinking + summary.tools > 0 &&
+              !renderedRoundHeads.has(roundKey),
+            );
+            if (showRoundHead && roundKey) renderedRoundHeads.add(roundKey);
             return (
+            <Fragment key={m.key ?? `${m.kind}-${index}`}>
+            {showRoundHead && roundKey && summary && (
+              <ProcessGroupHead
+                summary={summary}
+                collapsed={roundCollapsed}
+                onToggle={() => toggleRoundProcess(roundKey)}
+              />
+            )}
             <MessageRow
-              key={m.key ?? `${m.kind}-${index}`}
               msgIndex={index}
               m={m}
               meta={deferredMeta && index === messages.length - 1 ? undefined : roundMeta.get(index)}
@@ -1749,7 +1938,10 @@ export function ChatThread({
               onOpenFile={onOpenFile}
               onQuote={onQuote}
               onToggleBookmark={toggleBookmark}
+              autoCollapse={autoCollapse}
+              hideProcess={roundCollapsed}
             />
+            </Fragment>
             );
           })}
           <LiveStreamTail
@@ -1768,6 +1960,9 @@ export function ChatThread({
             onQuote={onQuote}
             onToggleBookmark={toggleBookmark}
             onContentGrow={handleContentGrow}
+            autoCollapse={autoCollapse}
+            hideLiveProcess={currentRoundCollapsed}
+            onLiveReply={handleLiveReply}
           />
           {(runStatus || deferredMeta) && (
             runStatus && deferredMeta && !deferredMeta.stats.errorMessage ? (
@@ -1783,6 +1978,7 @@ export function ChatThread({
                     meta={deferredMeta}
                     sessionFile={sessionFile && !sessionFile.startsWith("local-draft:") ? sessionFile : null}
                     labels={labels}
+                    busy={sessionRunning}
                     onBranchAt={onBranchAt}
                     onLabelsChanged={onLabelsChanged}
                   />

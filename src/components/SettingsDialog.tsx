@@ -70,6 +70,7 @@ interface SettingsDialogProps {
   /** 侧栏展开时的宽度，用于把弹窗对齐到会话内容列而非整个视口 */
   sidebarOffset?: number;
   codeWrap: boolean;
+  autoCollapse: boolean;
   theme: ThemePreference;
   fontSize: number;
   chatWidth: number;
@@ -508,6 +509,7 @@ export function SettingsDialog({
   sessionRunning,
   sidebarOffset = 0,
   codeWrap,
+  autoCollapse,
   theme,
   fontSize,
   chatWidth,
@@ -1010,6 +1012,7 @@ export function SettingsDialog({
     onApplyStation({
       defaultCwd: "",
       codeWrap: false,
+      autoCollapse: false,
       theme: "auto",
       fontSize: FONT_SIZE_DEFAULT,
       chatWidth: CHAT_WIDTH_DEFAULT,
@@ -1377,6 +1380,29 @@ export function SettingsDialog({
                   {tr("清空")}
                 </button>
               )}
+            </div>
+          </div>
+          <div className="set-field">
+            <div className="set-field-head">
+              <span className="set-field-label">{tr("自动折叠思考与工具")}</span>
+              <HintDot text={tr("开启后，每轮的思考过程与工具调用（如 bash）会合并折叠为一个「思考与工具」组；运行中和已结束的对话都默认收起，点击组头可随时展开。仅保存在当前浏览器。")} />
+            </div>
+            <div className="set-field-control">
+              <div className="set-switch-row">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={autoCollapse}
+                  aria-label={tr("自动折叠思考与工具")}
+                  className={`set-switch ${autoCollapse ? "on" : ""}`}
+                  onClick={() => {
+                    onApplyStation({ autoCollapse: !autoCollapse });
+                    setStationMsg(null);
+                  }}
+                >
+                  <span className="set-switch-knob" />
+                </button>
+              </div>
             </div>
           </div>
         </div>

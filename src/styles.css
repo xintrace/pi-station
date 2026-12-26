@@ -317,13 +317,35 @@ button:focus-visible, textarea:focus-visible {
   background: var(--bg-hover);
   border-radius: 10px;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 /* 乐观消息发送中：轻微淡显 + 行内 spinner，pi 接受后恢复正常 */
 .user-row.sending .user-msg { opacity: .72; }
+.user-msg-content { position: relative; }
+.user-msg-content.is-collapsed {
+  max-height: 240px;
+  overflow: hidden;
+}
+.user-msg-content.is-collapsed::after {
+  content: "";
+  position: absolute; left: 0; right: 0; bottom: 0; height: 64px;
+  background: linear-gradient(to bottom, transparent, var(--bg-hover));
+  pointer-events: none;
+}
+.msg-fold-btn {
+  display: inline-flex; align-items: center; gap: 3px;
+  margin-top: 4px; padding: 1px 0;
+  font-size: 12px; line-height: 1.5; color: var(--muted);
+  white-space: nowrap;
+}
+.msg-fold-btn:hover { color: var(--text); }
+.msg-fold-btn svg { flex: none; transition: transform .15s; }
+.msg-fold-btn[aria-expanded="true"] svg { transform: rotate(180deg); }
 .user-msg .msg-state { display: inline-flex; margin-left: 6px; vertical-align: -1px; }
 .user-msg .msg-state .spinner { margin-right: 0; }
 /* 引用到输入框的 ">" 前缀在用户气泡内渲染为引用块，而不是原样显示符号 */
-.user-msg .user-text { white-space: pre-wrap; }
+.user-msg .user-text { white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
 .user-msg .user-quote {
   margin: 0 0 6px;
   padding: 3px 10px;
@@ -332,6 +354,8 @@ button:focus-visible, textarea:focus-visible {
   background: var(--panel);
   color: var(--muted);
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .user-msg .user-quote:last-child { margin-bottom: 0; }
 
@@ -872,6 +896,35 @@ button:focus-visible, textarea:focus-visible {
 .file-line .n { width: 28px; flex: none; color: var(--faint); user-select: none; text-align: right; margin-right: 8px; }
 .file-line.add { background: var(--green-soft); color: var(--green); }
 .file-line.del { background: var(--red-soft); color: var(--red); }
+.file-line.find-hit { background: rgba(250, 204, 21, .16); }
+.file-line.find-current { background: var(--amber-soft); color: var(--text); }
+
+/* 文件查看器内查找 */
+.viewer-find {
+  display: flex; align-items: center; gap: 4px;
+  margin: 0 0 6px; padding: 3px 6px;
+  border: 1px solid var(--line); border-radius: 6px;
+  background: var(--bg);
+}
+.viewer-find-input {
+  flex: 1; min-width: 0; height: 22px; padding: 0 4px;
+  border: 0; background: transparent; color: var(--text);
+  font: 12px var(--sans); outline: none;
+}
+.viewer-find-count {
+  flex: none; font: 11px var(--mono); color: var(--faint);
+  white-space: nowrap;
+}
+.viewer-find-btn {
+  flex: none; width: 20px; height: 20px; border-radius: 4px;
+  display: grid; place-items: center; color: var(--muted);
+}
+.viewer-find-btn:hover:not(:disabled) { color: var(--text); background: var(--bg-hover); }
+.viewer-find-btn:disabled { opacity: .4; cursor: default; }
+.diff-row.find-hit { background: rgba(250, 204, 21, .16); }
+.diff-row.find-current { background: var(--amber-soft); color: var(--text); }
+::highlight(piweb-file-find) { background-color: rgba(250, 204, 21, .35); }
+::highlight(piweb-file-find-current) { background-color: rgba(245, 158, 11, .75); color: #1f2328; }
 
 /* 文件查看器 Diff 视图：行号 + +/- 标记 + 更明显的增删底色 */
 .diff-stats { display: inline-flex; align-items: center; gap: 5px; margin-left: auto; font: 11px var(--mono); }
@@ -1531,7 +1584,9 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
   transition: opacity .12s, background .12s;
 }
 .user-row:hover .user-fork-btn, .user-fork-btn:focus-visible { opacity: 1; }
-.user-fork-btn:hover { background: var(--bg-hover); color: var(--text); }
+.user-fork-btn:disabled { cursor: default; }
+.user-row:hover .user-fork-btn:disabled { opacity: .35; }
+.user-fork-btn:not(:disabled):hover { background: var(--bg-hover); color: var(--text); }
 .ctx-head-btns { display: inline-flex; gap: 2px; }
 
 /* ===== 会话右键 / ⋯ 菜单 ===== */
@@ -1612,6 +1667,19 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 /* 收起侧栏时给左上角展开按钮让位（.head.sb-closed 已统一处理） */
 
 /* ===== pi 会话条目：thinking / 压缩分隔 / 图片 ===== */
+/* 轮次级过程组：多个思考过程与工具调用合并折叠 */
+.process-group { margin: 2px 0; }
+.process-group-head {
+  display: inline-flex; align-items: center; gap: 5px;
+  font: 12px var(--mono); color: var(--muted);
+  padding: 1px 4px; margin-left: -4px; border-radius: 4px;
+}
+.process-group-head:hover { color: var(--text); background: var(--bg-hover); }
+.process-group-head .arrow { display: inline-flex; align-items: center; transition: transform .15s; }
+.process-group-head > svg { flex: none; color: var(--faint); }
+.process-group.open .arrow { transform: rotate(90deg); }
+.process-group-stats { color: var(--faint); font-size: 11px; }
+
 .thinking { margin: 2px 0; }
 .thinking-head {
   display: inline-flex; align-items: center; gap: 5px;
@@ -2194,7 +2262,8 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
   border: 1px solid transparent;
   transition: background .12s, color .12s, border-color .12s;
 }
-.round-branch-btn:hover { background: var(--subtle-bg); color: var(--text); border-color: var(--line); }
+.round-branch-btn:not(:disabled):hover { background: var(--subtle-bg); color: var(--text); border-color: var(--line); }
+.round-branch-btn:disabled, .round-label-btn:disabled { opacity: .45; cursor: default; }
 .msg-action.copied { color: var(--green); }
 .msg-action.msg-bookmark.on { color: var(--amber); }
 .msg-wrap.flash { animation: msg-flash 1.8s ease-out; border-radius: 8px; }
@@ -2292,8 +2361,9 @@ svg.file-type-icon.file-type-video { color: #c2185b; }
 .round-branch-btn { white-space: nowrap; flex: none; }
 .round-label-btn { display: inline-flex; flex: none; align-items: center; gap: 4px; max-width: 180px; white-space: nowrap; padding: 3px 5px; border-radius: 6px; font-size: 12px; color: var(--muted); border: 1px solid transparent; }
 .round-label-btn span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.round-label-btn:hover { background: var(--subtle-bg); color: var(--text); border-color: var(--line); }
+.round-label-btn:not(:disabled):hover { background: var(--subtle-bg); color: var(--text); border-color: var(--line); }
 .round-label-btn.on { color: var(--amber); background: var(--amber-soft); border-color: #f5deb3; }
+.round-label-btn.on:disabled { opacity: .6; }
 .round-stats { display: flex; flex: 1 1 max-content; min-width: 0; max-width: 100%; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-left: 4px; font: 12px/1.5 var(--sans); color: var(--muted); font-variant-numeric: tabular-nums; }
 .round-stat { white-space: nowrap; }
 .round-stat.model { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }

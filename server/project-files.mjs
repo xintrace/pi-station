@@ -1,4 +1,5 @@
 import { readdir } from "node:fs/promises";
+import { join } from "node:path";
 import { runGit } from "./git.mjs";
 
 // 项目文件列表（供输入框 @ 引用补全）：优先 git ls-files（遵守 .gitignore），非仓库回退目录遍历

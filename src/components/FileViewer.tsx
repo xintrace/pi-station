@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import hljs from "highlight.js/lib/common";
 import { fsFile, gitDiff } from "../api";
-import { DiffIcon, EyeIcon, FileIcon } from "./Icons";
+import { ArrowDownIcon, ArrowUpIcon, CloseIcon, DiffIcon, EyeIcon, FileIcon } from "./Icons";
 import { Markdown } from "../markdown";
 import { useT } from "../i18n";
 
@@ -176,20 +176,122 @@ function parseUnifiedDiff(diff: string): DiffRow[] {
   return rows;
 }
 
+/** 文件内查找：单次最多收集的匹配数，避免超大文件卡顿 */
+const FIND_MAX_MATCHES = 1000;
+const FIND_HL_ALL = "piweb-file-find";
+const FIND_HL_CURRENT = "piweb-file-find-current";
+
+interface HighlightRegistry {
+  set(name: string, highlight: unknown): void;
+  delete(name: string): void;
+}
+
+/** 单行高亮代码：html 由 highlightToLines 逐字符 escapeHtml 后生成，用 DOMParser 解析挂载避免直接写 innerHTML */
+const CodeLine = memo(function CodeLine({ html }: { html: string }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const doc = new DOMParser().parseFromString(`<body>${html}</body>`, "text/html");
+    const nodes = Array.from(doc.body.childNodes).map((n) => document.importNode(n, true));
+    el.replaceChildren(...nodes);
+  }, [html]);
+  return <span ref={ref} className="file-line-code" />;
+});
+
+/** 取 CSS Custom Highlight API（不支持的浏览器返回 null，降级为仅定位） */
+function highlightRegistry(): HighlightRegistry | null {
+  // SAFETY: CSS.highlights 是较新的标准 API，TS lib 尚未收录，运行时按 presence 判断
+  const css = (globalThis as unknown as { CSS?: { highlights?: HighlightRegistry } }).CSS;
+  return css?.highlights ?? null;
+}
+
+function createHighlight(ranges: Range[]): unknown | null {
+  // SAFETY: Highlight 构造器是较新的标准 API，TS lib 尚未收录，运行时先判断再使用
+  const Ctor = (globalThis as unknown as { Highlight?: new (...ranges: Range[]) => unknown }).Highlight;
+  if (!Ctor) return null;
+  try {
+    return new Ctor(...ranges);
+  } catch {
+    return null;
+  }
+}
+
+/** 在给定根节点的文本节点里找出所有匹配区间（不区分大小写） */
+function collectTextRanges(root: HTMLElement, needle: string): Range[] {
+  const lowerNeedle = needle.toLowerCase();
+  const ranges: Range[] = [];
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  let node = walker.nextNode();
+  while (node && ranges.length < FIND_MAX_MATCHES) {
+    const value = node.nodeValue ?? "";
+    const lower = value.toLowerCase();
+    let from = 0;
+    while (ranges.length < FIND_MAX_MATCHES) {
+      const idx = lower.indexOf(lowerNeedle, from);
+      if (idx < 0) break;
+      const range = document.createRange();
+      range.setStart(node, idx);
+      range.setEnd(node, idx + lowerNeedle.length);
+      ranges.push(range);
+      from = idx + lowerNeedle.length;
+    }
+    node = walker.nextNode();
+  }
+  return ranges;
+}
+
 export function FileViewer({ cwd, path }: { cwd: string; path: string }) {
   const tr = useT();
   const [text, setText] = useState<string | null>(null);
   const [binary, setBinary] = useState(false);
   const [diff, setDiff] = useState<string | null>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
   const [mode, setMode] = useState<"content" | "preview" | "diff">(() =>
     isMarkdownPath(path) ? "preview" : "content",
   );
   const isMarkdown = isMarkdownPath(path);
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState("");
+  const [findIndex, setFindIndex] = useState(0);
+  /** Markdown 预览模式的匹配区间（用 CSS Custom Highlight 高亮） */
+  const [previewMatches, setPreviewMatches] = useState<Range[]>([]);
+  const findInputRef = useRef<HTMLInputElement>(null);
 
-  // 切换文件时重置视图：Markdown 默认渲染预览，其它文件默认源码
+  // 切换文件时重置视图：Markdown 默认渲染预览，其它文件默认源码；同时关闭查找
   useEffect(() => {
     setMode(isMarkdownPath(path) ? "preview" : "content");
+    setFindOpen(false);
+    setFindQuery("");
+    setFindIndex(0);
+    setPreviewMatches([]);
   }, [path]);
+
+  // ⌘F / Ctrl+F：在文件查看器内查找（接管后侧栏会话搜索会让位）
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
+      if (e.key.toLowerCase() !== "f") return;
+      e.preventDefault();
+      setFindOpen(true);
+      const el = findInputRef.current;
+      if (el) {
+        el.focus();
+        el.select();
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, []);
+
+  // 查找框展开后自动聚焦并全选
+  useEffect(() => {
+    if (!findOpen) return;
+    const el = findInputRef.current;
+    el?.focus();
+    el?.select();
+  }, [findOpen]);
+
   const contentLines = useMemo(
     () => (text === null ? null : highlightToLines(text, path)),
     [text, path],
@@ -234,6 +336,138 @@ export function FileViewer({ cwd, path }: { cwd: string; path: string }) {
     return () => { alive = false; };
   }, [cwd, path, mode]);
 
+  const findNeedle = findQuery.trim();
+  const findLower = findNeedle.toLowerCase();
+
+  // 源码模式：基于原始文本逐行匹配（每个出现位置算一条，导航到所在行）
+  const contentMatches = useMemo(() => {
+    if (!findOpen || !findLower || mode !== "content" || text === null || binary) return [];
+    const out: number[] = [];
+    const lines = text.split("\n");
+    for (let i = 0; i < lines.length; i += 1) {
+      const lower = lines[i].toLowerCase();
+      let from = 0;
+      while (out.length < FIND_MAX_MATCHES) {
+        const idx = lower.indexOf(findLower, from);
+        if (idx < 0) break;
+        out.push(i + 1);
+        from = idx + findLower.length;
+      }
+      if (out.length >= FIND_MAX_MATCHES) break;
+    }
+    return out;
+  }, [findOpen, findLower, mode, text, binary]);
+
+  // Diff 模式：基于 diff 行文本匹配（记录行索引）
+  const diffMatches = useMemo(() => {
+    if (!findOpen || !findLower || mode !== "diff" || diffRows === null) return [];
+    const out: number[] = [];
+    for (let i = 0; i < diffRows.length; i += 1) {
+      const lower = diffRows[i].text.toLowerCase();
+      let from = 0;
+      while (out.length < FIND_MAX_MATCHES) {
+        const idx = lower.indexOf(findLower, from);
+        if (idx < 0) break;
+        out.push(i);
+        from = idx + findLower.length;
+      }
+      if (out.length >= FIND_MAX_MATCHES) break;
+    }
+    return out;
+  }, [findOpen, findLower, mode, diffRows]);
+
+  // Markdown 预览模式：在渲染后的文本节点里收集匹配区间
+  useEffect(() => {
+    if (mode !== "preview" || !findOpen || !findLower || text === null || binary) {
+      setPreviewMatches([]);
+      return;
+    }
+    const root = bodyRef.current;
+    setPreviewMatches(root ? collectTextRanges(root, findLower) : []);
+  }, [mode, findOpen, findLower, text, binary]);
+
+  // 预览模式：用 CSS Custom Highlight API 高亮全部匹配
+  useEffect(() => {
+    const registry = highlightRegistry();
+    if (!registry) return;
+    if (mode !== "preview" || !findOpen || previewMatches.length === 0) {
+      registry.delete(FIND_HL_ALL);
+      return;
+    }
+    const hl = createHighlight(previewMatches);
+    if (hl) registry.set(FIND_HL_ALL, hl);
+    return () => {
+      registry.delete(FIND_HL_ALL);
+    };
+  }, [mode, findOpen, previewMatches]);
+
+  // 卸载时清理高亮
+  useEffect(() => {
+    const registry = highlightRegistry();
+    return () => {
+      registry?.delete(FIND_HL_ALL);
+      registry?.delete(FIND_HL_CURRENT);
+    };
+  }, []);
+
+  const total = mode === "preview" ? previewMatches.length : mode === "diff" ? diffMatches.length : contentMatches.length;
+
+  // 搜索词/文件/视图变化时回到第一个匹配
+  useEffect(() => {
+    setFindIndex(0);
+  }, [findLower, mode, path, text, diff]);
+
+  const currentMatch = total > 0 ? Math.min(findIndex, total - 1) : 0;
+  const currentLine = mode === "content" && total > 0 ? contentMatches[currentMatch] : null;
+  const currentDiffRow = mode === "diff" && total > 0 ? diffMatches[currentMatch] : null;
+  const findLineSet = useMemo(() => new Set(contentMatches), [contentMatches]);
+  const findDiffSet = useMemo(() => new Set(diffMatches), [diffMatches]);
+
+  // 滚动到当前匹配
+  useEffect(() => {
+    if (!findOpen || total === 0) return;
+    const root = bodyRef.current;
+    if (!root) return;
+    if (mode === "content" && currentLine != null) {
+      root.querySelector(`.file-line[data-line="${currentLine}"]`)?.scrollIntoView({ block: "center" });
+    } else if (mode === "diff" && currentDiffRow != null) {
+      const rows = root.querySelectorAll(".diff-row");
+      (rows[currentDiffRow] as HTMLElement | undefined)?.scrollIntoView({ block: "center" });
+    } else if (mode === "preview") {
+      const range = previewMatches[currentMatch];
+      range?.startContainer.parentElement?.scrollIntoView({ block: "center" });
+    }
+  }, [findOpen, mode, total, currentMatch, currentLine, currentDiffRow, previewMatches, text, diff]);
+
+  // 预览模式：高亮当前匹配
+  useEffect(() => {
+    const registry = highlightRegistry();
+    if (!registry) return;
+    if (mode !== "preview" || !findOpen) {
+      registry.delete(FIND_HL_CURRENT);
+      return;
+    }
+    const range = previewMatches[currentMatch];
+    if (!range) {
+      registry.delete(FIND_HL_CURRENT);
+      return;
+    }
+    const hl = createHighlight([range]);
+    if (hl) registry.set(FIND_HL_CURRENT, hl);
+  }, [mode, findOpen, previewMatches, currentMatch]);
+
+  function stepFind(delta: number) {
+    if (total === 0) return;
+    setFindIndex((i) => (Math.min(i, total - 1) + delta + total) % total);
+  }
+
+  function closeFind() {
+    setFindOpen(false);
+    setFindQuery("");
+    setFindIndex(0);
+    setPreviewMatches([]);
+  }
+
   return (
     <div className="viewer">
       <div className="viewer-head">
@@ -262,7 +496,62 @@ export function FileViewer({ cwd, path }: { cwd: string; path: string }) {
           </span>
         )}
       </div>
-      <div className={`viewer-body ${mode === "preview" ? "viewer-markdown" : ""}`}>
+      {findOpen && (
+        <div className="viewer-find">
+          <input
+            ref={findInputRef}
+            className="viewer-find-input"
+            value={findQuery}
+            onChange={(e) => setFindQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                stepFind(e.shiftKey ? -1 : 1);
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                closeFind();
+              }
+            }}
+            placeholder={tr("在文件中查找…")}
+            aria-label={tr("在文件中查找")}
+            spellCheck={false}
+          />
+          <span className="viewer-find-count">
+            {findNeedle ? (total > 0 ? `${currentMatch + 1} / ${total}` : tr("无匹配")) : ""}
+          </span>
+          <button
+            type="button"
+            className="viewer-find-btn"
+            disabled={total === 0}
+            onClick={() => stepFind(-1)}
+            aria-label={tr("上一个匹配")}
+            title={tr("上一个匹配（Shift+Enter）")}
+          >
+            <ArrowUpIcon size={12} />
+          </button>
+          <button
+            type="button"
+            className="viewer-find-btn"
+            disabled={total === 0}
+            onClick={() => stepFind(1)}
+            aria-label={tr("下一个匹配")}
+            title={tr("下一个匹配（Enter）")}
+          >
+            <ArrowDownIcon size={12} />
+          </button>
+          <button
+            type="button"
+            className="viewer-find-btn"
+            onClick={closeFind}
+            aria-label={tr("关闭查找")}
+            title={tr("关闭查找（Esc）")}
+          >
+            <CloseIcon size={12} />
+          </button>
+        </div>
+      )}
+      <div ref={bodyRef} className={`viewer-body ${mode === "preview" ? "viewer-markdown" : ""}`}>
         {mode === "preview" &&
           (binary ? (
             <div className="empty">{tr("二进制文件，未预览")}</div>
@@ -278,9 +567,13 @@ export function FileViewer({ cwd, path }: { cwd: string; path: string }) {
             <div className="empty">{tr("加载中…")}</div>
           ) : (
             contentLines?.map((line, i) => (
-              <div key={i} className="file-line">
+              <div
+                key={i}
+                className={`file-line ${findLineSet.has(i + 1) ? "find-hit" : ""} ${currentLine === i + 1 ? "find-current" : ""}`}
+                data-line={i + 1}
+              >
                 <span className="n">{i + 1}</span>
-                <span className="file-line-code" dangerouslySetInnerHTML={{ __html: line }} />
+                <CodeLine html={line} />
               </div>
             ))
           ))}
@@ -291,14 +584,15 @@ export function FileViewer({ cwd, path }: { cwd: string; path: string }) {
             <div className="empty">{tr("该文件无差异")}</div>
           ) : (
             diffRows?.map((row, i) => {
+              const cls = `${findDiffSet.has(i) ? "find-hit" : ""} ${currentDiffRow === i ? "find-current" : ""}`;
               if (row.kind === "hunk") {
-                return <div key={i} className="diff-row hunk">{row.text}</div>;
+                return <div key={i} className={`diff-row hunk ${cls}`}>{row.text}</div>;
               }
               if (row.kind === "meta") {
-                return <div key={i} className="diff-row meta">{row.text}</div>;
+                return <div key={i} className={`diff-row meta ${cls}`}>{row.text}</div>;
               }
               return (
-                <div key={i} className={`diff-row ${row.kind}`}>
+                <div key={i} className={`diff-row ${row.kind} ${cls}`}>
                   <span className="diff-ln old">{row.oldNo ?? ""}</span>
                   <span className="diff-ln new">{row.newNo ?? ""}</span>
                   <span className="diff-sign">{row.sign}</span>

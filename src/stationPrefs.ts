@@ -34,6 +34,7 @@ export interface StationPrefsPatch {
   defaultCwd?: string;
   savedDirs?: string[];
   codeWrap?: boolean;
+  autoCollapse?: boolean;
   theme?: ThemePreference;
   fontSize?: number;
   chatWidth?: number;
@@ -43,6 +44,7 @@ export const STATION_KEYS = {
   sbWidth: "pi-station:sb-width",
   sbCollapsed: "pi-station:sb-collapsed",
   codeWrap: "pi-station:code-wrap",
+  autoCollapse: "pi-station:auto-collapse",
   defaultCwd: "pi-station:default-cwd",
   savedDirs: "pi-station:saved-dirs",
   collapsedProjects: "pi-station:collapsed-projects",
@@ -158,6 +160,11 @@ export function loadSidebarCollapsed(): boolean {
 
 export function loadCodeWrap(): boolean {
   return readPref(STATION_KEYS.codeWrap) === "1";
+}
+
+/** 是否自动折叠思考过程与 bash 工具卡（运行中与已结束的对话都折叠） */
+export function loadAutoCollapse(): boolean {
+  return readPref(STATION_KEYS.autoCollapse) === "1";
 }
 
 export function clampFontSize(value: number): number {

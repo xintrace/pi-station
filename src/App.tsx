@@ -142,6 +142,7 @@ export function App() {
     setSbOpen,
     codeWrap,
     setCodeWrap,
+    autoCollapse,
     savedDirs,
     setSavedDirs,
     defaultCwd,
@@ -3117,8 +3118,8 @@ export function App() {
             pendingOutgoing={visibleOutgoing}
             lastPersisted={lastPersisted}
             persistedToolIds={persistedToolIds}
-            onFork={!onDraft && !streaming && !bashRun ? (id) => startEditResend(id) : undefined}
-            onBranchAt={!onDraft && !streaming && !bashRun ? (id) => void branchAtEntry(id) : undefined}
+            onFork={!onDraft ? (id) => startEditResend(id) : undefined}
+            onBranchAt={!onDraft ? (id) => void branchAtEntry(id) : undefined}
             sessionFile={current?.file ?? null}
             onLabelsChanged={() => setReloadTick((v) => v + 1)}
             pinSignal={pinSignal}
@@ -3131,6 +3132,7 @@ export function App() {
             cwd={current?.cwd ?? null}
             onQuote={quoteToInput}
             jumpTarget={activeJumpTarget}
+            autoCollapse={autoCollapse}
             onOpenFile={(path) => {
               if (current) openEditedFile(current, path);
             }}
@@ -3358,6 +3360,7 @@ export function App() {
             sessionRunning={streaming || pendingSend || Boolean(bashRun)}
             sidebarOffset={isMobile ? 0 : sbOpen ? sbWidth : 0}
             codeWrap={codeWrap}
+            autoCollapse={autoCollapse}
             theme={theme}
             fontSize={fontSize}
             chatWidth={chatWidth}
