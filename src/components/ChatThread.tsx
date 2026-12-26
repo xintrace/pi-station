@@ -27,7 +27,7 @@ import {
 } from "./Icons";
 import { FileTypeIcon } from "./FileTypeIcon";
 import { useLang, useT } from "../i18n";
-import { buildOutline, formatOutlineTime } from "../outline";
+import { buildOutline, formatOutlineTime, splitOutlineRail } from "../outline";
 import { loadRailLocked, saveRailLocked } from "../stationPrefs";
 import { replaceSessionRefsWithTokens, splitSessionRefs } from "../sessionRefs";
 import { buildRoundProcess, isRoundProcessCollapsed, type RoundProcessSummary } from "../roundProcess";
@@ -1309,11 +1309,12 @@ export function ChatThread({
   const railCloseTimer = useRef<number | null>(null);
   const [railHeight, setRailHeight] = useState(0);
   const outline = useMemo(() => buildOutline(messages), [messages]);
-  const railItems = useMemo(
-    () => outline.filter((item) => item.entryId && railTops[item.entryId] !== undefined),
+  // 菜单列出完整会话大纲（未加载进窗口的条目点击后自动扩窗跳转）；导航线只定位已渲染条目
+  const { navigable: railItems, located: renderedRailItems } = useMemo(
+    () => splitOutlineRail(outline, railTops),
     [outline, railTops],
   );
-  const hasRail = railItems.length > 0;
+  const hasRail = renderedRailItems.length > 0;
   // 跟踪导航线容器高度，用于按像素距离合并过密的节点
   useEffect(() => {
     if (!hasRail) {
@@ -1336,10 +1337,10 @@ export function ChatThread({
   const railClusters = useMemo(() => {
     // 底部为锁定按钮预留空间，避免最后一个节点被按钮遮挡
     const maxPct = railHeight > 0 ? Math.min(98, Math.max(2, 100 - (36 / railHeight) * 100)) : 98;
-    const placed = railItems
+    const placed = renderedRailItems
       .map((item) => ({
         item,
-        pct: Math.min(maxPct, Math.max(2, railTops[item.entryId ?? ""] ?? 50)),
+        pct: Math.min(maxPct, Math.max(2, railTops[item.entryId] ?? 50)),
       }))
       .sort((a, b) => a.pct - b.pct);
     const minGapPct = railHeight > 0 ? (12 / railHeight) * 100 : 0;
@@ -1361,10 +1362,10 @@ export function ChatThread({
         pct: cluster.pct,
         item,
         count: cluster.items.length,
-        active: cluster.items.some((i) => i.entryId !== null && i.entryId === activeOutlineId),
+        active: cluster.items.some((i) => i.entryId === activeOutlineId),
       };
     });
-  }, [railItems, railTops, railHeight, activeOutlineId]);
+  }, [renderedRailItems, railTops, railHeight, activeOutlineId]);
   const railExpanded = !railLocked && (railHover || railFocus);
   const toggleRailLock = () => {
     const next = !railLocked;
@@ -1970,20 +1971,33 @@ export function ChatThread({
                   <span className="rail-menu-title">{tr("会话导航")}</span>
                   <span className="rail-menu-count">{railItems.length}</span>
                 </div>
+                {windowStart > 0 && (
+                  <button
+                    type="button"
+                    className="rail-menu-earlier"
+                    onClick={(e) => {
+                      loadEarlierMessages();
+                      if (e.detail > 0) e.currentTarget.blur();
+                    }}
+                  >
+                    {tr("加载更早的消息（还有 {n} 条）", { n: windowStart })}
+                  </button>
+                )}
                 <div className="rail-menu-list" ref={railListRef}>
                   {railItems.map((item) => {
                     const id = item.entryId;
                     const active = id === activeOutlineId;
                     const focused = item.key === hoverRailKey;
                     const time = formatOutlineTime(item.timestamp, lang);
+                    const loaded = id in railTops;
                     return (
                       <button
                         key={item.key}
                         type="button"
-                        className={`rail-menu-item ${item.role}${focused || (!hoverRailKey && active) ? " active" : ""}`}
-                        data-rail-entry={id ?? undefined}
+                        className={`rail-menu-item ${item.role}${focused || (!hoverRailKey && active) ? " active" : ""}${loaded ? "" : " unloaded"}`}
+                        data-rail-entry={id}
                         onClick={(e) => {
-                          if (id) setScrollTarget(id);
+                          setScrollTarget(id);
                           if (e.detail > 0) e.currentTarget.blur();
                         }}
                       >

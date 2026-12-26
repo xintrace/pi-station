@@ -431,7 +431,11 @@ export function Composer({
 
   let placeholder: string;
   if (disabled && disabledPlaceholder) placeholder = disabledPlaceholder;
-  else if (running) placeholder = tr(compact ? "正在运行，发送将排队…" : "正在运行，Enter 排队发送…");
+  else if (running)
+    placeholder =
+      queueMode === "steer"
+        ? tr(compact ? "正在运行，发送将打断并引导…" : "正在运行，Enter 打断并引导…")
+        : tr(compact ? "正在运行，发送将排队…" : "正在运行，Enter 排队发送…");
   else if (value.startsWith("!")) placeholder = tr(compact ? "输入要执行的 shell 命令…" : "输入要执行的 shell 命令（Enter 执行，Shift+Enter 换行，结果写入会话）");
   else if (isNew) placeholder = tr(compact ? "输入消息或任务…" : "输入消息或任务；可粘贴图片、上传文件、@ 引用文件、# 引用会话、/ 命令、! 执行 shell");
   else placeholder = tr(compact ? "继续追问…" : "继续追问；可粘贴图片、上传文件、@ 引用文件、# 引用会话、/ 命令、! 执行 shell");
@@ -879,7 +883,7 @@ export function Composer({
               type="button"
               className="hint-btn with-icon"
               onClick={onToggleQueueMode}
-              title={tr("运行中发送消息的处理方式：引导 = 在当前轮工具调用后插入；后续 = 等本轮完全结束后执行")}
+              title={tr("运行中发送消息的处理方式：引导 = 立即打断当前轮并发送；后续 = 等本轮完全结束后执行")}
             >
               {queueMode === "steer" ? <ArrowUpIcon size={12} /> : <ArrowDownIcon size={12} />}
               <span className="hint-btn-value">{queueMode === "steer" ? tr("引导") : tr("follow-up 后续")}</span>

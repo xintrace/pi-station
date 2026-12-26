@@ -216,7 +216,8 @@ export function ContextMeter({
     () => cu?.contextWindow ?? initialWindow ?? lookupWindowFromCache(modelLabel) ?? null,
     [cu?.contextWindow, initialWindow, modelLabel],
   );
-  const tokens = cu?.tokens !== undefined ? cu.tokens : initialTokens;
+  // pi 在压缩后、下一次 assistant 响应前会返回 tokens: null，此时回退到服务端按 JSONL 估算的大小
+  const tokens = cu?.tokens ?? initialTokens;
   // 会话累计用量：优先 RPC 的 get_session_stats（含消息/工具数），否则用 JSONL 聚合值
   const usage: UsageTotals | null = stats
     ? {

@@ -70,6 +70,19 @@ export function buildOutline(messages: Message[]): OutlineItem[] {
   return items;
 }
 
+/**
+ * 拆分会话导航数据：菜单列出完整会话中可跳转的条目（含尚未加载进渲染窗口的）；
+ * 导航线只使用已渲染进 DOM（有 railTops 定位）的条目。
+ */
+export function splitOutlineRail(
+  items: OutlineItem[],
+  railTops: Record<string, number>,
+): { navigable: (OutlineItem & { entryId: string })[]; located: (OutlineItem & { entryId: string })[] } {
+  const navigable = items.filter((item): item is OutlineItem & { entryId: string } => Boolean(item.entryId));
+  const located = navigable.filter((item) => item.entryId in railTops);
+  return { navigable, located };
+}
+
 /** 按文本片段筛选导航条目（不区分大小写） */
 export function filterOutline(items: OutlineItem[], query: string): OutlineItem[] {
   const q = query.trim().toLowerCase();

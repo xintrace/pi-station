@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildOutline, filterOutline, formatOutlineTime } from "../src/outline.ts";
+import { buildOutline, filterOutline, formatOutlineTime, splitOutlineRail } from "../src/outline.ts";
 
 test("buildOutline 只收集用户消息与助手文本回复", () => {
   const messages = [
@@ -63,6 +63,22 @@ test("buildOutline 忽略纯工具调用与纯思考的助手消息", () => {
   assert.equal(items[0].role, "assistant");
   assert.equal(items[0].preview, "最终回复");
   assert.equal(items[0].entryId, null);
+});
+
+test("splitOutlineRail 菜单保留未加载条目，导航线只取已渲染定位的条目", () => {
+  const messages = [
+    { kind: "user", key: "u1", entryId: "u1", text: "更早的消息" },
+    { kind: "user", key: "u2", entryId: "u2", text: "已加载的消息" },
+    { kind: "assistant", key: "a1", parts: [{ kind: "text", text: "无 entryId 的实时消息" }] },
+    { kind: "assistant", key: "a2", entryId: "a2", parts: [{ kind: "text", text: "已加载的回复" }] },
+  ];
+  const items = buildOutline(messages);
+  const { navigable, located } = splitOutlineRail(items, { u2: 62, a2: 78 });
+  // 完整菜单：包含尚未加载进窗口的 u1，过滤掉无 entryId 的实时消息
+  assert.deepEqual(navigable.map((i) => i.entryId), ["u1", "u2", "a2"]);
+  // 导航线：只包含 railTops 里有定位的条目
+  assert.deepEqual(located.map((i) => i.entryId), ["u2", "a2"]);
+  assert.deepEqual(splitOutlineRail(items, {}).located, []);
 });
 
 test("filterOutline 不区分大小写匹配预览文本", () => {

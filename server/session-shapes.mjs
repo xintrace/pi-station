@@ -36,13 +36,66 @@ function computeUsageTotals(chain) {
   return totals;
 }
 
-// 与服务端 get_session_stats 一致的口径：最后一条有效 assistant 的 usage + 其后消息的估算
+// 与 pi 的 messages.ts 保持一致：压缩摘要会以带前后缀的 user 消息注入上下文
+const COMPACTION_SUMMARY_PREFIX = "The conversation history before this point was compacted into the following summary:\n\n<summary>\n";
+const COMPACTION_SUMMARY_SUFFIX = "\n</summary>";
+
+// 单条会话条目进入上下文时的 tokens 估算（约 4 字符/token，图片按固定字符数计）
+function estimateEntryTokens(e) {
+  if (!e) return 0;
+  if (e.type === "message") {
+    const m = e.message;
+    if (!m || m.role === "system") return 0;
+    return Math.ceil(estimateMessageChars(m) / 4);
+  }
+  if (e.type === "custom_message") {
+    const c = e.content;
+    if (typeof c === "string") return Math.ceil(c.length / 4);
+    if (Array.isArray(c)) {
+      let n = 0;
+      for (const b of c) {
+        if (b?.type === "text" && b.text) n += b.text.length;
+        else if (b?.type === "image") n += 4800;
+      }
+      return Math.ceil(n / 4);
+    }
+    return 0;
+  }
+  if (e.type === "branch_summary") {
+    return typeof e.summary === "string" ? Math.ceil((e.summary.length + 120) / 4) : 0;
+  }
+  return 0;
+}
+
+// 压缩后的有效上下文估算：最新 compaction 摘要 + 从 firstKeptEntryId 起保留的条目 + 压缩之后的新条目
+function estimateCompactedTokens(chain, compactionIdx) {
+  const comp = chain[compactionIdx];
+  const summary = typeof comp?.summary === "string" ? comp.summary : "";
+  let total = Math.ceil((COMPACTION_SUMMARY_PREFIX.length + summary.length + COMPACTION_SUMMARY_SUFFIX.length) / 4);
+  if (comp?.firstKeptEntryId) {
+    const keptStart = chain.findIndex((e) => e.id === comp.firstKeptEntryId);
+    if (keptStart >= 0 && keptStart < compactionIdx) {
+      for (let i = keptStart; i < compactionIdx; i += 1) total += estimateEntryTokens(chain[i]);
+    }
+  }
+  for (let i = compactionIdx + 1; i < chain.length; i += 1) total += estimateEntryTokens(chain[i]);
+  return total;
+}
+
+// 与服务端 get_session_stats 一致的口径：最后一条有效 assistant 的 usage + 其后消息的估算；
+// 压缩/上下文编辑之后还没有新的 assistant usage 时，按当前有效上下文估算（而不是返回空）
 function computeContextTokens(chain) {
   let lastUsageIdx = -1;
   let lastUsageTokens = 0;
   let lastInvalidatingIdx = -1;
+  let lastCompactionIdx = -1;
   chain.forEach((e, i) => {
-    if (e.type === "compaction" || e.type === "context_edit") {
+    if (e.type === "compaction") {
+      lastInvalidatingIdx = i;
+      lastCompactionIdx = i;
+      return;
+    }
+    if (e.type === "context_edit") {
       lastInvalidatingIdx = i;
       return;
     }
@@ -53,25 +106,20 @@ function computeContextTokens(chain) {
       if (t > 0) { lastUsageIdx = i; lastUsageTokens = t; }
     }
   });
-  if (lastUsageIdx === -1 || lastUsageIdx < lastInvalidatingIdx) {
-    // 没有可用 usage（全新会话或刚 compaction 完）
-    if (lastInvalidatingIdx >= 0) return null;
-    let sum = 0;
-    for (const e of chain) {
-      if (e.type === "message" && e.message && e.message.role !== "system") {
-        sum += Math.ceil(estimateMessageChars(e.message) / 4);
-      }
+  if (lastUsageIdx > lastInvalidatingIdx) {
+    let trailing = 0;
+    for (let i = lastUsageIdx + 1; i < chain.length; i += 1) {
+      trailing += estimateEntryTokens(chain[i]);
     }
-    return sum;
+    return lastUsageTokens + trailing;
   }
-  let trailing = 0;
-  for (let i = lastUsageIdx + 1; i < chain.length; i += 1) {
-    const e = chain[i];
-    if (e.type === "message" && e.message && e.message.role !== "system") {
-      trailing += Math.ceil(estimateMessageChars(e.message) / 4);
-    }
+  // 没有可用 usage（全新会话或刚 compaction 完）：按当前有效上下文估算
+  if (lastCompactionIdx >= 0) return estimateCompactedTokens(chain, lastCompactionIdx);
+  let sum = 0;
+  for (const e of chain) {
+    sum += estimateEntryTokens(e);
   }
-  return lastUsageTokens + trailing;
+  return sum;
 }
 
 function userMessagePreview(msg) {

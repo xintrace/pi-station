@@ -108,3 +108,51 @@ test("增量解析：同 inode 覆写前部内容（size 增大）时哈希校�
   const cached = await parser.parseSessionFile(file);
   assert.equal(cached, after);
 });
+
+test("contextTokens 估算：压缩后尚未产生新 usage 时按摘要 + 保留消息估算，而不是返回 null", async (t) => {
+  const asst = (id, parentId, text, totalTokens) => ({
+    ...msg(id, parentId, "assistant", text),
+    message: {
+      role: "assistant",
+      content: [{ type: "text", text }],
+      stopReason: "stop",
+      usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens },
+    },
+  });
+  const lines = [
+    JSON.stringify({ type: "session", id: "sess-c", cwd: "/tmp/p" }),
+    JSON.stringify(msg(sid(1), null, "user", "旧消息")),
+    JSON.stringify(asst(sid(2), sid(1), "旧回复", 5000)),
+    JSON.stringify(msg(sid(3), sid(2), "user", "保留的消息")),
+    JSON.stringify(asst(sid(4), sid(3), "保留的回复", 6000)),
+    JSON.stringify({
+      type: "compaction",
+      id: sid(5),
+      parentId: sid(4),
+      timestamp: "2026-12-26T13:22:55.000Z",
+      summary: "S".repeat(400),
+      tokensBefore: 7000,
+      firstKeptEntryId: sid(3),
+    }),
+  ];
+  const file = await makeFixture(t, lines);
+  const parser = createSessionParser();
+  const v1 = await parser.parseSessionFile(file);
+
+  // 摘要前后缀 + 400 字符摘要 ≈ 129 tokens，再加保留的两条短消息各 1 token
+  const summaryTokens = Math.ceil((96 + 400 + 11) / 4);
+  assert.ok(v1.contextTokens != null, "压缩后不应为空");
+  assert.ok(v1.contextTokens >= summaryTokens, "应包含压缩摘要估算");
+  assert.ok(v1.contextTokens < 1000, "不应沿用压缩前的旧 usage");
+  assert.notEqual(v1.contextTokens, 6000);
+
+  // 压缩后追加用户消息：先按估算增加，不沿用压缩前 usage
+  await appendFile(file, JSON.stringify(msg(sid(6), sid(5), "user", "压缩后的新提问")) + "\n");
+  const v2 = await parser.parseSessionFile(file);
+  assert.ok(v2.contextTokens > v1.contextTokens);
+
+  // 压缩后出现新 assistant usage：改用真实 usage + 其后消息估算
+  await appendFile(file, JSON.stringify(asst(sid(7), sid(6), "新回复", 2000)) + "\n");
+  const v3 = await parser.parseSessionFile(file);
+  assert.equal(v3.contextTokens, 2000);
+});
