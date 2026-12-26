@@ -4,10 +4,10 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>pi web — 在浏览器里，接着 pi 的对话</title>
-<meta name="description" content="pi web：pi coding agent 的本地 Web 客户端。直接读取 ~/.pi/agent/sessions 的 JSONL，通过 pi --mode rpc 驱动对话；仅监听本机，一条命令启动。" />
+<meta name="description" content="pi web：pi coding agent 的本地 Web 客户端。直接读取 ~/.pi/agent/sessions 的 JSONL，通过 pi --mode rpc 驱动对话；默认仅监听本机，一条命令启动，可选 Radius 远程访问与只读围观分享。" />
 <link rel="canonical" href="https://xintrace.github.io/piweb/" />
 <meta property="og:title" content="pi web — 在浏览器里，接着 pi 的对话" />
-<meta property="og:description" content="pi coding agent 的本地 Web 客户端。本地优先，一条命令启动。" />
+<meta property="og:description" content="pi coding agent 的本地 Web 客户端。本地优先、一条命令启动，可选手机远程控制与只读围观链接。" />
 <meta property="og:url" content="https://xintrace.github.io/piweb/" />
 <meta property="og:image" content="https://xintrace.github.io/piweb/og.png" />
 <meta property="og:image:width" content="1200" />
@@ -15,7 +15,7 @@
 <meta property="og:type" content="website" />
 <meta name="twitter:card" content="summary_large_image" />
 <meta name="twitter:title" content="pi web — 在浏览器里，接着 pi 的对话" />
-<meta name="twitter:description" content="pi coding agent 的本地 Web 客户端。本地优先，一条命令启动。" />
+<meta name="twitter:description" content="pi coding agent 的本地 Web 客户端。本地优先、一条命令启动，可选手机远程控制与只读围观链接。" />
 <meta name="twitter:image" content="https://xintrace.github.io/piweb/og.png" />
 <meta name="color-scheme" content="light" />
 <link rel="icon" href="favicon.ico" sizes="any" />
@@ -343,6 +343,32 @@ html[lang="en"] .outro p { letter-spacing: -0.015em; }
 .foot-links a { transition: color 0.18s ease; }
 .foot-links a:hover { color: var(--accent); }
 
+
+/* ---------- remote section & permission table ---------- */
+.remote { padding-bottom: clamp(64px, 8vw, 96px); }
+.remote .rule-top { border-top: 1px solid var(--line); padding-top: clamp(46px, 6vw, 64px); }
+.rgrid { display: grid; grid-template-columns: 0.84fr 1.16fr; gap: clamp(40px, 7vw, 96px); align-items: start; }
+.rhead h2 { margin: 0 0 16px; font-family: var(--serif); font-weight: 500; font-size: clamp(28px, 3.2vw, 42px); line-height: 1.32; letter-spacing: -0.01em; color: var(--ink); }
+.rhead p { margin: 0; max-width: 44ch; font-size: 14.5px; line-height: 1.85; color: var(--muted); }
+html[lang="en"] .rhead h2 { font-family: var(--serif-en); letter-spacing: -0.015em; line-height: 1.2; }
+.rtable-wrap { margin-top: clamp(38px, 5vw, 52px); border-top: 1px solid var(--line); }
+.rtable { width: 100%; border-collapse: collapse; font-size: 13px; line-height: 1.65; text-align: left; }
+.rtable th {
+  font-family: var(--mono); font-size: 10.5px; font-weight: 400; letter-spacing: 0.08em;
+  color: var(--faint); text-transform: uppercase; padding: 12px 16px 12px 0;
+  border-bottom: 1px solid var(--line); white-space: nowrap;
+}
+.rtable td { padding: 14px 16px 14px 0; border-bottom: 1px solid var(--line-2); vertical-align: top; color: var(--ink-2); }
+.rtable td:first-child { color: var(--ink); font-weight: 500; white-space: nowrap; padding-right: 24px; }
+.rtable td code { font-size: 11.5px; }
+@media (max-width: 900px) {
+  .rgrid { grid-template-columns: 1fr; gap: 34px; }
+}
+@media (max-width: 600px) {
+  .rtable td:first-child { white-space: normal; min-width: 96px; }
+  .rtable { font-size: 12.5px; }
+}
+
 /* ---------- motion ---------- */
 @keyframes rise {
   from { opacity: 0; transform: translateY(16px); }
@@ -378,8 +404,8 @@ html[lang="en"] .outro p { letter-spacing: -0.015em; }
   html { scroll-padding-top: 76px; }
   .nav-in { height: 58px; }
   .brand { font-size: 21px; }
-  .nav-links { gap: 16px; }
-  .nav-links a { font-size: 12.5px; }
+  .nav-links { gap: 12px; }
+  .nav-links a { font-size: 12px; }
   .hero h1 { line-height: 1.2; }
   .lede { font-size: 15px; line-height: 1.85; margin-bottom: 30px; }
   .cta { gap: 16px; }
@@ -402,6 +428,7 @@ html[lang="en"] .outro p { letter-spacing: -0.015em; }
     <a class="brand" href="#top" aria-label="pi web 首页"><i aria-hidden="true"></i>pi web</a>
     <nav class="nav-links" aria-label="主导航">
       <a href="#features" data-i18n="nav.features">功能</a>
+      <a href="#remote" data-i18n="nav.remote">远程</a>
       <a href="#install" data-i18n="nav.install">安装</a>
       <a class="gh" href="https://github.com/xintrace/piweb" target="_blank" rel="noopener">GitHub<span aria-hidden="true">↗</span></a>
       <button type="button" class="lang" id="lang" aria-label="切换语言 / Switch language">
@@ -419,7 +446,7 @@ html[lang="en"] .outro p { letter-spacing: -0.015em; }
         <h1 data-i18n="hero.h1">在浏览器里，<br />接着 <em>pi</em> 的对话。</h1>
         <p class="lede" data-i18n="hero.lede">
           pi web 直接读取 <code>~/.pi/agent/sessions</code> 里的 JSONL，通过
-          <code>pi --mode rpc</code> 驱动对话。会话、工具调用、Git diff 与终端，都收在一页安静的窗口里。
+          <code>pi --mode rpc</code> 驱动对话。会话、工具调用、Git diff 与终端，都收在一页安静的窗口里。需要时可选开启 Radius 隧道，用手机接着控制，或发一条只读链接给朋友围观。
         </p>
         <div class="cta">
           <button type="button" class="cmd" data-copy="npx @xintrace/piweb" data-i18n-title="cmd.title" title="点击复制">
@@ -431,7 +458,7 @@ html[lang="en"] .outro p { letter-spacing: -0.015em; }
             在 GitHub 上看 <span class="arr" aria-hidden="true">↗</span>
           </a>
         </div>
-        <p class="meta" data-i18n="hero.meta">Node.js ≥ 20.11 · 需要 pi CLI · MIT 开源 · 仅监听 127.0.0.1:30142</p>
+        <p class="meta" data-i18n="hero.meta">Node.js ≥ 20.11 · 需要 pi CLI · MIT 开源 · 默认仅监听 127.0.0.1:30142</p>
       </div>
 
       <figure class="shot">
@@ -467,17 +494,91 @@ html[lang="en"] .outro p { letter-spacing: -0.015em; }
               <span class="fnum">02</span>
               <div>
                 <h3 data-i18n="feat.2.title">一页做完</h3>
-                <p data-i18n="feat.2.body">消息、行级 edit diff、文件树、Git diff 与内嵌终端。⌘K 命令面板，键盘不离手。</p>
+                <p data-i18n="feat.2.body">消息、行级 edit diff、文件树、Git diff 与保活不断线的内嵌终端。⌘K 命令面板，键盘不离手。</p>
               </div>
             </div>
             <div class="fitem">
               <span class="fnum">03</span>
               <div>
-                <h3 data-i18n="feat.3.title">只在本机</h3>
-                <p data-i18n="feat.3.body">只监听 127.0.0.1，校验 Origin / Host；无账号、无遥测，与 pi CLI 共用同一份配置。</p>
+                <h3 data-i18n="feat.3.title">默认只在本机</h3>
+                <p data-i18n="feat.3.body">默认只监听 127.0.0.1，校验 Origin / Host；不登录、不连云、无遥测，与 pi CLI 共用同一份配置。</p>
               </div>
             </div>
           </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+
+  <section class="remote" id="remote">
+    <div class="container">
+      <div class="rule-top reveal">
+        <div class="rgrid">
+          <div class="rhead">
+            <p class="kicker" data-i18n="rem.kicker">可选远程 · 基于 Radius</p>
+            <h2 data-i18n="rem.h2">不在电脑前，<br />也能接着聊。</h2>
+            <p data-i18n="rem.p">默认零登录、零云端连接。需要远程时在「设置 → 远程」登录一次 Radius，主动建立出站加密隧道，无需公网 IP；退出登录即回到纯本地模式。</p>
+          </div>
+          <div class="flist">
+            <div class="fitem">
+              <span class="fnum">01</span>
+              <div>
+                <h3 data-i18n="rem.1.title">手机扫码，接管这台电脑</h3>
+                <p data-i18n="rem.1.body">登录二维码每 40 秒自动换新，用手机自带相机扫码即以机主身份登录（12 小时有效）。在手机上发消息、看 diff、跑终端，跟在电脑前一样。</p>
+              </div>
+            </div>
+            <div class="fitem">
+              <span class="fnum">02</span>
+              <div>
+                <h3 data-i18n="rem.2.title">终端不怕刷新和断网</h3>
+                <p data-i18n="rem.2.body">关闭浏览器、切换会话或隧道重连都不会杀掉 shell。后端 PTY 默认保活 30 分钟，重连自动重放屏幕快照，接着上一条命令继续。</p>
+              </div>
+            </div>
+            <div class="fitem">
+              <span class="fnum">03</span>
+              <div>
+                <h3 data-i18n="rem.3.title">给朋友发一条只读围观链接</h3>
+                <p data-i18n="rem.3.body">只分享指定会话的实时对话与工具输出。独立围观页加服务端硬沙箱，对方不能发言或开终端；有效期、实时观看人数和一键撤销都由你掌控。</p>
+              </div>
+            </div>
+            <div class="fitem">
+              <span class="fnum">04</span>
+              <div>
+                <h3 data-i18n="rem.4.title">也能去控制别人的电脑</h3>
+                <p data-i18n="rem.4.body">别人把机器共享给你的 Radius 账号后，在「共享给我的设备」点一下即可打开对方的工作台，所有命令都在对方机器上执行。</p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="rtable-wrap">
+          <table class="rtable">
+            <thead>
+              <tr>
+                <th data-i18n="rem.th1">访问方式</th>
+                <th data-i18n="rem.th2">能做什么</th>
+                <th data-i18n="rem.th3">边界与前提</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td data-i18n="rem.r1a">本机浏览器</td>
+                <td data-i18n="rem.r1b">完整功能：会话、diff、文件、终端与全部设置</td>
+                <td data-i18n="rem.r1c">默认仅绑定 127.0.0.1，不联网</td>
+              </tr>
+              <tr>
+                <td data-i18n="rem.r2a">你的设备扫码</td>
+                <td data-i18n="rem.r2b">机主完整权限（含终端），登录态 12 小时</td>
+                <td data-i18n="rem.r2c">仅给自己的设备扫；票据 60s 内有效，二维码自动刷新</td>
+              </tr>
+              <tr>
+                <td data-i18n="rem.r3a">只读围观链接</td>
+                <td data-i18n="rem.r3b">实时观看指定会话的输出、thinking 与工具进度</td>
+                <td data-i18n="rem.r3c">服务端强制只读；公网打开需先过 Radius 网关白名单</td>
+              </tr>
+            </tbody>
+          </table>
         </div>
       </div>
     </div>
@@ -530,13 +631,14 @@ html[lang="en"] .outro p { letter-spacing: -0.015em; }
   const I18N = {
     zh: {
       "nav.features": "功能",
+      "nav.remote": "远程",
       "nav.install": "安装",
       "hero.kicker": "pi coding agent · 本地 Web 客户端",
       "hero.h1": "在浏览器里，<br />接着 <em>pi</em> 的对话。",
       "hero.lede":
-        'pi web 直接读取 <code>~/.pi/agent/sessions</code> 里的 JSONL，通过 <code>pi --mode rpc</code> 驱动对话。会话、工具调用、Git diff 与终端，都收在一页安静的窗口里。',
+        'pi web 直接读取 <code>~/.pi/agent/sessions</code> 里的 JSONL，通过 <code>pi --mode rpc</code> 驱动对话。会话、工具调用、Git diff 与终端，都收在一页安静的窗口里。需要时可选开启 Radius 隧道，用手机接着控制，或发一条只读链接给朋友围观。',
       "cta.github": '在 GitHub 上看 <span class="arr" aria-hidden="true">↗</span>',
-      "hero.meta": "Node.js ≥ 20.11 · 需要 pi CLI · MIT 开源 · 仅监听 127.0.0.1:30142",
+      "hero.meta": "Node.js ≥ 20.11 · 需要 pi CLI · MIT 开源 · 默认仅监听 127.0.0.1:30142",
       "shot.cap":
         '<span><b>Fig. 01</b>pi web 工作台 —— 会话、消息与 Git diff，都在一页里。</span><span>演示数据</span>',
       "feat.kicker": "少即是多",
@@ -545,9 +647,32 @@ html[lang="en"] .outro p { letter-spacing: -0.015em; }
       "feat.1.body":
         '直接读取 <code>~/.pi/agent/sessions</code> 的 JSONL：会话树、分支、书签、thinking 与工具调用，原样呈现。',
       "feat.2.title": "一页做完",
-      "feat.2.body": "消息、行级 edit diff、文件树、Git diff 与内嵌终端。⌘K 命令面板，键盘不离手。",
-      "feat.3.title": "只在本机",
-      "feat.3.body": "只监听 127.0.0.1，校验 Origin / Host；无账号、无遥测，与 pi CLI 共用同一份配置。",
+      "feat.2.body": "消息、行级 edit diff、文件树、Git diff 与保活不断线的内嵌终端。⌘K 命令面板，键盘不离手。",
+      "feat.3.title": "默认只在本机",
+      "feat.3.body": "默认只监听 127.0.0.1，校验 Origin / Host；不登录、不连云、无遥测，与 pi CLI 共用同一份配置。",
+      "rem.kicker": "可选远程 · 基于 Radius",
+      "rem.h2": "不在电脑前，<br />也能接着聊。",
+      "rem.p": "默认零登录、零云端连接。需要远程时在「设置 → 远程」登录一次 Radius，主动建立出站加密隧道，无需公网 IP；退出登录即回到纯本地模式。",
+      "rem.1.title": "手机扫码，接管这台电脑",
+      "rem.1.body": "登录二维码每 40 秒自动换新，用手机自带相机扫码即以机主身份登录（12 小时有效）。在手机上发消息、看 diff、跑终端，跟在电脑前一样。",
+      "rem.2.title": "终端不怕刷新和断网",
+      "rem.2.body": "关闭浏览器、切换会话或隧道重连都不会杀掉 shell。后端 PTY 默认保活 30 分钟，重连自动重放屏幕快照，接着上一条命令继续。",
+      "rem.3.title": "给朋友发一条只读围观链接",
+      "rem.3.body": "只分享指定会话的实时对话与工具输出。独立围观页加服务端硬沙箱，对方不能发言或开终端；有效期、实时观看人数和一键撤销都由你掌控。",
+      "rem.4.title": "也能去控制别人的电脑",
+      "rem.4.body": "别人把机器共享给你的 Radius 账号后，在「共享给我的设备」点一下即可打开对方的工作台，所有命令都在对方机器上执行。",
+      "rem.th1": "访问方式",
+      "rem.th2": "能做什么",
+      "rem.th3": "边界与前提",
+      "rem.r1a": "本机浏览器",
+      "rem.r1b": "完整功能：会话、diff、文件、终端与全部设置",
+      "rem.r1c": "默认仅绑定 127.0.0.1，不联网",
+      "rem.r2a": "你的设备扫码",
+      "rem.r2b": "机主完整权限（含终端），登录态 12 小时",
+      "rem.r2c": "仅给自己的设备扫；票据 60s 内有效，二维码自动刷新",
+      "rem.r3a": "只读围观链接",
+      "rem.r3b": "实时观看指定会话的输出、thinking 与工具进度",
+      "rem.r3c": "服务端强制只读；公网打开需先过 Radius 网关白名单",
       "install.kicker": "开始使用",
       "install.h2": "一条命令，<br />打开就能用。",
       "install.p": "不用数据库，也不用登录。运行后在浏览器打开 127.0.0.1:30142 —— 你的会话已经在那里。",
@@ -561,13 +686,14 @@ html[lang="en"] .outro p { letter-spacing: -0.015em; }
     },
     en: {
       "nav.features": "Features",
+      "nav.remote": "Remote",
       "nav.install": "Install",
       "hero.kicker": "pi coding agent · local web client",
       "hero.h1": "Continue your <em>pi</em><br />conversation in the browser.",
       "hero.lede":
-        'pi web reads the JSONL files under <code>~/.pi/agent/sessions</code> directly, and drives conversations through <code>pi --mode rpc</code>. Sessions, tool calls, git diffs and a terminal — all in one quiet window.',
+        'pi web reads the JSONL files under <code>~/.pi/agent/sessions</code> directly, and drives conversations through <code>pi --mode rpc</code>. Sessions, tool calls, git diffs and a terminal — all in one quiet window. When you want, turn on an optional Radius tunnel to control it from your phone or share a read-only live link.',
       "cta.github": 'View it on GitHub <span class="arr" aria-hidden="true">↗</span>',
-      "hero.meta": "Node.js ≥ 20.11 · requires the pi CLI · MIT licensed · binds 127.0.0.1:30142 only",
+      "hero.meta": "Node.js ≥ 20.11 · requires the pi CLI · MIT licensed · binds 127.0.0.1:30142 by default",
       "shot.cap":
         '<span><b>Fig. 01</b>The pi web workbench — sessions, messages and git diffs on one page.</span><span>Demo data</span>',
       "feat.kicker": "Less is more",
@@ -577,10 +703,33 @@ html[lang="en"] .outro p { letter-spacing: -0.015em; }
         'Reads the JSONL under <code>~/.pi/agent/sessions</code> as-is: session tree, branches, bookmarks, thinking and tool calls.',
       "feat.2.title": "One page, done",
       "feat.2.body":
-        "Messages, line-level edit diffs, file tree, git diff and an embedded terminal. A ⌘K palette, so your hands stay on the keyboard.",
-      "feat.3.title": "Local only",
+        "Messages, line-level edit diffs, file tree, git diff and an embedded terminal that survives disconnects. A ⌘K palette, so your hands stay on the keyboard.",
+      "feat.3.title": "Local by default",
       "feat.3.body":
-        "Binds 127.0.0.1 only, validates Origin / Host; no accounts, no telemetry, and the same config as the pi CLI.",
+        "Binds 127.0.0.1 by default, validates Origin / Host; no sign-in, no cloud calls, no telemetry, and the same config as the pi CLI.",
+      "rem.kicker": "Optional remote · Radius",
+      "rem.h2": "Away from your desk,<br />still in the loop.",
+      "rem.p": "Zero sign-in and zero cloud connections by default. When you need remote access, sign in to Radius once in Settings → Remote for an outbound encrypted tunnel — no public IP required. Sign out to return to local-only mode.",
+      "rem.1.title": "Scan a QR, drive from your phone",
+      "rem.1.body": "The sign-in QR refreshes every 40 seconds; scan with your phone's native Camera to sign in as owner for 12 hours. Send prompts, inspect diffs and run terminals on the go.",
+      "rem.2.title": "Terminals survive refreshes & drops",
+      "rem.2.body": "Closing the browser, switching sessions or reconnecting the tunnel never kills your shell. PTYs stay alive for 30 minutes by default and replay a screen snapshot on reconnect.",
+      "rem.3.title": "Send friends a read-only watch link",
+      "rem.3.body": "Share just one session's live conversation and tool output. A standalone viewer page plus a server-enforced sandbox means no prompts and no terminal — with TTL, live viewer counts and one-click revoke.",
+      "rem.4.title": "Control machines shared with you",
+      "rem.4.body": "When someone shares their machine with your Radius account, open their workbench from Devices shared with me — every command runs on their machine.",
+      "rem.th1": "Access method",
+      "rem.th2": "What you can do",
+      "rem.th3": "Limits & prerequisites",
+      "rem.r1a": "Local browser",
+      "rem.r1b": "Full access: sessions, diffs, files, terminal and all settings",
+      "rem.r1c": "Binds 127.0.0.1 only by default, no network exposure",
+      "rem.r2a": "Your devices via QR",
+      "rem.r2b": "Full owner access including terminal, valid 12 hours",
+      "rem.r2c": "Only for your own devices; tickets last ~60s, QR auto-refreshes",
+      "rem.r3a": "Read-only watch link",
+      "rem.r3b": "Watch one session's live text, thinking and tool progress",
+      "rem.r3c": "Strictly read-only server-side; public URL requires Radius gateway allowlist",
       "install.kicker": "Get started",
       "install.h2": "One command,<br />then just open it.",
       "install.p":
@@ -599,7 +748,7 @@ html[lang="en"] .outro p { letter-spacing: -0.015em; }
   const metaDesc = document.querySelector('meta[name="description"]');
   const DESC_ZH = metaDesc ? metaDesc.content : "";
   const DESC_EN =
-    "pi web: a local web client for the pi coding agent. Reads the JSONL under ~/.pi/agent/sessions and drives conversations via pi --mode rpc. Binds to localhost only — one command to start.";
+    "pi web: a local web client for the pi coding agent. Reads ~/.pi/agent/sessions JSONL and drives conversations via pi --mode rpc. Local-only by default, with optional Radius remote access and read-only watch links.";
 
   let lang = "zh";
 
