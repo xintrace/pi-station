@@ -982,7 +982,14 @@ const server = createServer(async (req, res) => {
     return;
   }
 
-  if (path === "/api/health") return json(res, 200, { ok: true, sessionsRoot: SESSIONS_ROOT });
+  if (path === "/api/health") {
+    return json(res, 200, {
+      ok: true,
+      sessionsRoot: SESSIONS_ROOT,
+      homeDir: homedir(),
+      defaultCwd: process.cwd(),
+    });
+  }
 
   if (path === "/api/pi-status" && req.method === "GET") {
     try {

@@ -43,6 +43,7 @@ import { ContextPanel } from "./components/ContextPanel";
 import { ModelMenu } from "./components/ModelMenu";
 import { VersionStatus } from "./components/VersionStatus";
 import { PiMissingBanner } from "./components/PiMissingBanner";
+import { EmptySessions } from "./components/EmptySessions";
 import { BranchPicker, DirPicker } from "./components/DirBranchPicker";
 import { CommandPalette, type PaletteAction } from "./components/CommandPalette";
 import { ErrorBoundary } from "./components/ErrorBoundary";
@@ -351,6 +352,12 @@ export function App() {
   const [rpcError, setRpcError] = useState<string | null>(null);
   // pi CLI 可用性：未安装时在聊天区顶部展示安装引导
   const [piStatus, setPiStatus] = useState<PiStatus | null>(null);
+  // 服务端目录信息：空态展示会话保存路径，并在未配置默认目录时提供新建会话的兜底 cwd
+  const [serverInfo, setServerInfo] = useState<{ sessionsRoot: string | null; homeDir: string | null; defaultCwd: string | null }>({
+    sessionsRoot: null,
+    homeDir: null,
+    defaultCwd: null,
+  });
   const [piChecking, setPiChecking] = useState(false);
   const piCheckingRef = useRef(false);
   const [reloadTick, setReloadTick] = useState(0);
@@ -500,6 +507,25 @@ export function App() {
       );
       setOnboardingOpen(needsOnboarding);
     });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  // 读取服务端会话目录与默认工作目录信息（用于空会话引导）
+  useEffect(() => {
+    let alive = true;
+    fetch("/api/health", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!alive || !data) return;
+        setServerInfo({
+          sessionsRoot: typeof data.sessionsRoot === "string" ? data.sessionsRoot : null,
+          homeDir: typeof data.homeDir === "string" ? data.homeDir : null,
+          defaultCwd: typeof data.defaultCwd === "string" ? data.defaultCwd : null,
+        });
+      })
+      .catch(() => {});
     return () => {
       alive = false;
     };
@@ -1557,6 +1583,30 @@ export function App() {
       if (!hit || hit.running === busy) return list;
       return list.map((t) => (t.id === id ? { ...t, running: busy } : t));
     });
+  }
+
+  /** 空会话引导里的「新建会话」：本地无可用目录时回退到服务端进程工作目录 */
+  async function handleEmptyNewSession() {
+    const localCwd = defaultCwd || current?.cwd || null;
+    if (localCwd) {
+      newSession(localCwd);
+      if (isMobile) setSbOpen(false);
+      return;
+    }
+    let fallback = serverInfo.defaultCwd;
+    if (!fallback) {
+      try {
+        const res = await fetch("/api/health", { cache: "no-store" });
+        const data = res.ok ? await res.json() : null;
+        if (typeof data?.defaultCwd === "string") fallback = data.defaultCwd;
+      } catch {
+        // ignore
+      }
+    }
+    if (fallback) {
+      newSession(fallback);
+      if (isMobile) setSbOpen(false);
+    }
   }
 
   function newSession(cwd?: string | null) {
@@ -3101,8 +3151,16 @@ export function App() {
           <PiMissingBanner status={piStatus} checking={piChecking} onRecheck={() => void recheckPi()} />
         )}
         {(error || rpcError) && <div className="placeholder">{error ?? tr("RPC 错误：{error}", { error: String(rpcError) })}</div>}
-        {!error && !rpcError && !current && (
-          <div className="placeholder">{sessions.length === 0 ? tr("没有找到会话，先在终端里运行 pi。") : tr("从左侧选择一个会话")}</div>
+        {!error && !rpcError && !current && sessions.length === 0 && (
+          <EmptySessions
+            piStatus={piStatus}
+            sessionsRoot={serverInfo.sessionsRoot}
+            homeDir={serverInfo.homeDir}
+            onNewSession={() => void handleEmptyNewSession()}
+          />
+        )}
+        {!error && !rpcError && !current && sessions.length > 0 && (
+          <div className="placeholder">{tr("从左侧选择一个会话")}</div>
         )}
         {current && messages.length === 0 && !streaming && !bashRun && !compacting && (
           <div className={`placeholder ${onDraft ? "placeholder-draft" : ""}`}>

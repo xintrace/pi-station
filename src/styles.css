@@ -738,6 +738,50 @@ button:focus-visible, textarea:focus-visible {
   justify-content: center;
   gap: 14px;
 }
+.empty-sessions {
+  width: min(560px, 100%);
+  max-height: 100%;
+  overflow-y: auto;
+  text-align: left;
+  padding: 22px 24px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+  color: var(--muted);
+}
+.empty-sessions-title { margin: 0 0 6px; font-size: 15px; font-weight: 600; color: var(--text); }
+.empty-sessions-desc { margin: 0 0 16px; font-size: 13px; line-height: 1.6; }
+.empty-sessions-options { display: flex; flex-direction: column; gap: 12px; }
+.empty-sessions-option {
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+.empty-sessions-option-head { color: var(--text); font-size: 12.5px; }
+.empty-sessions-option p { margin: 0; font-size: 12px; line-height: 1.6; }
+.empty-sessions-option .btn { margin-top: 2px; min-height: 28px; padding: 4px 12px; }
+.empty-sessions-cmd { width: 100%; min-width: 0; box-sizing: border-box; }
+.empty-sessions-path {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 14px;
+  font-size: 11px;
+  color: var(--faint);
+  flex-wrap: wrap;
+}
+.empty-sessions-path code {
+  font: 11px var(--mono);
+  color: var(--muted);
+  background: var(--bg-hover);
+  padding: 2px 6px;
+  border-radius: 4px;
+  overflow-wrap: anywhere;
+}
 .version-status {
   display: flex;
   align-items: center;

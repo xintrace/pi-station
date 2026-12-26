@@ -102,6 +102,18 @@ test("server: 安全校验、ETag 与崩溃兜底", async (t) => {
 
   assert.ok(await waitHealthy(), "服务应在 5 秒内启动");
 
+  await t.test("/api/health 返回会话目录、主目录与默认 cwd", async () => {
+    const res = await fetch(`${BASE}/api/health`);
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.ok, true);
+    assert.equal(body.sessionsRoot, sessionsRoot);
+    assert.equal(typeof body.homeDir, "string");
+    assert.ok(body.homeDir.length > 0);
+    assert.equal(typeof body.defaultCwd, "string");
+    assert.ok(body.defaultCwd.length > 0);
+  });
+
   await t.test("非法 URL 编码返回 400 且进程不崩溃", async () => {
     const res = await fetch(`${BASE}/%E0%A4%A`);
     assert.equal(res.status, 400);

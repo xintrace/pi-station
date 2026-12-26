@@ -179,6 +179,17 @@ export function queueMatchesOutgoing(queueText: string, outgoingText: string): b
  * 排队卡片是待投递消息的权威展示（可排序/编辑/删除/立即发送），这类消息不应同时出现在消息流里。
  * 同文本按出现次数一一对应，保留尚未进入队列的乐观消息。
  */
+/** 把会话目录中的用户主目录前缀缩成 `~`，便于展示（自定义路径保持原样） */
+export function formatSessionsPath(sessionsRoot: string, homeDir: string | null): string {
+  if (!sessionsRoot) return "";
+  if (!homeDir) return sessionsRoot;
+  const home = homeDir.replace(/\/+$/, "");
+  if (!home) return sessionsRoot;
+  if (sessionsRoot === home) return "~";
+  if (sessionsRoot.startsWith(`${home}/`)) return `~${sessionsRoot.slice(home.length)}`;
+  return sessionsRoot;
+}
+
 export function queuedOutgoingIds(outgoing: { id: string; text: string }[], queue: QueueEntry[]): Set<string> {
   const ids = new Set<string>();
   if (queue.length === 0 || outgoing.length === 0) return ids;
