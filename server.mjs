@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { createServer } from "node:http";
-import { readFile, readdir, stat, writeFile, mkdir, unlink, open, rm } from "node:fs/promises";
+import { readFile, readdir, stat, writeFile, mkdir, unlink, open, rm, utimes } from "node:fs/promises";
 import { existsSync, readFileSync, watch } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve, extname, dirname, basename, isAbsolute, sep, relative } from "node:path";
@@ -193,6 +193,119 @@ async function modelContextWindow(modelKey) {
 
 async function parseSessionFile(file) {
   return sessionParser.parseSessionFile(file);
+}
+
+/**
+ * 仅修改会话元数据（如标题）时恢复文件 mtime，避免会话因此被当成最新活跃会话而跳到列表最前。
+ * 会话排序按文件 mtime，重命名/重新生成标题不应改变排序位置。
+ */
+async function restoreSessionMtime(file, prevStat) {
+  if (!prevStat) return;
+  try {
+    await utimes(file, prevStat.atime, prevStat.mtime);
+  } catch {}
+}
+
+// ===== 会话标题重新生成 =====
+
+const TITLE_SYSTEM_PROMPT =
+  "Generate a concise title for a coding-agent chat session. Return only the title, with no quotes or punctuation wrapper. Use the same language as the conversation.";
+
+/** 清理模型返回的标题：取首行、去前缀/引号、限制长度，与 pi 的 session-naming 保持一致 */
+function cleanGeneratedTitle(value) {
+  const title = String(value ?? "")
+    .split("\n", 1)[0]
+    .replace(/^\s*(title|session title|标题|会话标题)\s*[:：]\s*/i, "")
+    .replace(/^\s*["'`“”‘’《》【】]+|[\s"'`“”‘’《》【】]+$/g, "")
+    .replace(/[\u0000-\u001f\u007f]/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 60)
+    .trim();
+  return title || null;
+}
+
+/** 从会话条目提取用于生成标题的对话摘要：首条用户消息 + 最近若干条消息 */
+function collectTitleTranscript(entries) {
+  const parts = [];
+  for (const e of entries) {
+    if (e.type !== "message" || !e.message) continue;
+    const role = e.message.role;
+    if (role === "user") {
+      const text = userMessagePreview(e.message);
+      if (text) parts.push({ role: "user", text: text.slice(0, 1500) });
+    } else if (role === "assistant") {
+      const text = (Array.isArray(e.message.content) ? e.message.content : [])
+        .filter((b) => b?.type === "text" && typeof b.text === "string")
+        .map((b) => b.text)
+        .join("")
+        .trim();
+      if (text) parts.push({ role: "assistant", text: text.slice(0, 600) });
+    }
+  }
+  if (parts.length === 0) return "";
+  const firstUser = parts.find((p) => p.role === "user");
+  const picked = [];
+  if (firstUser) picked.push(firstUser);
+  for (const p of parts.slice(-6)) {
+    if (p === firstUser) continue;
+    if (picked.some((x) => x.role === p.role && x.text === p.text)) continue;
+    picked.push(p);
+  }
+  let transcript = "";
+  for (const p of picked) {
+    const line = `${p.role}: ${p.text}\n`;
+    if (transcript.length + line.length > 5000) {
+      transcript += line.slice(0, Math.max(0, 5000 - transcript.length));
+      break;
+    }
+    transcript += line;
+  }
+  return transcript.trim();
+}
+
+/** 读取 pi session-naming 配置（config.json + 环境变量覆盖），用于标题生成的模型与预算 */
+async function readSessionNamingConfig() {
+  let fileCfg = {};
+  try {
+    fileCfg = JSON.parse(await readFile(join(AGENT_DIR, "session-naming", "config.json"), "utf8"));
+  } catch {}
+  let envCfg = {};
+  try {
+    if (process.env.PI_WEB_SESSION_NAMING) envCfg = JSON.parse(process.env.PI_WEB_SESSION_NAMING);
+  } catch {}
+  const cfg = { ...(isPlainObject(fileCfg) ? fileCfg : {}), ...(isPlainObject(envCfg) ? envCfg : {}) };
+  return {
+    model: typeof cfg.model === "string" && /^[^/\s]+\/\S+$/.test(cfg.model) ? cfg.model : null,
+    maxTokens: Number.isInteger(cfg.maxTokens) && cfg.maxTokens > 0 ? Math.min(cfg.maxTokens, 256) : 24,
+    timeoutMs: Number.isInteger(cfg.timeoutMs) && cfg.timeoutMs > 0 ? Math.min(cfg.timeoutMs, 60_000) : 10_000,
+  };
+}
+
+/** 选择生成标题使用的模型：session-naming 配置 -> 会话当前模型 -> pi 默认模型 -> 第一个可用模型 */
+async function pickTitleModel(sessionModel, namingConfig) {
+  const models = (await modelsConfigService.getAvailableModels()).filter(
+    (m) => m && typeof m.provider === "string" && typeof m.id === "string" && !isModelDisabled(m.provider, m.id),
+  );
+  if (models.length === 0) return null;
+  const findModel = (key) => {
+    if (typeof key !== "string" || !key) return null;
+    const slash = key.indexOf("/");
+    if (slash <= 0) return null;
+    const provider = key.slice(0, slash);
+    const id = key.slice(slash + 1);
+    return models.find((m) => m.provider === provider && m.id === id) ?? null;
+  };
+  const configured = findModel(namingConfig?.model);
+  if (configured) return configured;
+  const current = findModel(sessionModel);
+  if (current) return current;
+  try {
+    const settings = JSON.parse(await readFile(join(AGENT_DIR, "settings.json"), "utf8"));
+    const fallback = findModel(`${settings?.defaultProvider}/${settings?.defaultModel}`);
+    if (fallback) return fallback;
+  } catch {}
+  return models[0];
 }
 
 // 归档状态存 piweb 自己的 JSON 文件（沿用 pi-station-* 文件名以兼容已有数据），不改 pi 的 session 文件
@@ -591,6 +704,58 @@ const server = createServer(async (req, res) => {
       return json(res, 200, { ok: true, deleted, failed });
     } catch (e) {
       return json(res, 500, { error: String(e) });
+    }
+  }
+
+  // 重新生成会话标题：读取会话内容调用模型生成短标题，并写回 pi 的 session name
+  if (path === "/api/sessions/generate-title" && req.method === "POST") {
+    try {
+      const body = await readJsonBody(req);
+      const file = String(body.file ?? "");
+      if (!file) return json(res, 400, { error: "file required" });
+      const root = await realpathSafe(SESSIONS_ROOT);
+      const target = await realpathSafe(file);
+      if (!isWithin(root, target) || !target.endsWith(".jsonl")) return json(res, 403, { error: "forbidden" });
+      if (!existsSync(target)) return json(res, 404, { error: "session not found" });
+      const detail = await parseSessionFile(target);
+      let transcript = collectTitleTranscript(detail.entries ?? []);
+      if (!transcript) transcript = collectTitleTranscript(detail.allEntries ?? []);
+      if (!transcript) return json(res, 400, { error: "会话内容为空，无法生成标题" });
+      const namingConfig = await readSessionNamingConfig();
+      const picked = await pickTitleModel(detail.model, namingConfig);
+      if (!picked) return json(res, 400, { error: "没有可用的模型，请先在设置中启用模型" });
+      const raw = await modelsConfigService.completeText({
+        provider: picked.provider,
+        modelId: picked.id,
+        systemPrompt: TITLE_SYSTEM_PROMPT,
+        prompt: `Create a concise title (2-6 words, same language as the conversation) for this conversation:\n\n${transcript}`,
+        maxTokens: namingConfig.maxTokens,
+        timeoutMs: namingConfig.timeoutMs,
+      });
+      const name = cleanGeneratedTitle(raw);
+      if (!name) return json(res, 502, { error: "模型返回了空标题" });
+      const prevStat = await stat(target).catch(() => null);
+      let saved = false;
+      const cwd = typeof detail.cwd === "string" ? detail.cwd : "";
+      if (cwd) {
+        try {
+          const rec = await rpcSend(cwd, target, { id: `title-${Date.now()}`, type: "set_session_name", name });
+          if (rec?.success !== false) saved = true;
+        } catch {
+          // pi 不可用时退回直接写会话文件
+        }
+      }
+      if (!saved) {
+        const SessionManager = await loadSessionManager();
+        const sm = SessionManager.open(target);
+        sm.appendSessionInfo(name);
+      }
+      await restoreSessionMtime(target, prevStat);
+      broadcastSessionList();
+      return json(res, 200, { ok: true, name });
+    } catch (e) {
+      const status = Number.isInteger(e?.statusCode) && e.statusCode >= 400 && e.statusCode < 600 ? e.statusCode : 500;
+      return json(res, status, { error: String(e?.message ?? e) });
     }
   }
 
@@ -2167,7 +2332,12 @@ async function handleRequest(req, res, url, path) {
     try {
       const body = await readJsonBody(req, RPC_BODY_MAX_BYTES);
       if (!body.cwd || !body.command) return json(res, 400, { error: "cwd and command required" });
+      const isRename = body.command?.type === "set_session_name";
+      const prevStat = isRename && typeof body.sessionFile === "string" && body.sessionFile.endsWith(".jsonl")
+        ? await stat(body.sessionFile).catch(() => null)
+        : null;
       const rec = await rpcSend(body.cwd, body.sessionFile, body.command);
+      if (prevStat) await restoreSessionMtime(body.sessionFile, prevStat);
       if (body.command?.type === "get_available_models" && Array.isArray(rec?.data?.models)) {
         const models = rec.data.models.filter(
           (m) => !(m && typeof m.provider === "string" && typeof m.id === "string" && isModelDisabled(m.provider, m.id)),

@@ -525,6 +525,44 @@ export function createModelsConfigService({ agentDir, piBin = "pi" }) {
       .join("");
   }
 
+  // ===== 一次性文本生成（会话标题等轻量请求）=====
+
+  async function completeText({ provider, modelId, systemPrompt, prompt, maxTokens = 32, timeoutMs = 15_000, thinkingLevel }) {
+    const providerId = typeof provider === "string" ? provider.trim() : "";
+    const id = typeof modelId === "string" ? modelId.trim() : "";
+    if (!providerId || !id) throw httpError(400, "provider and modelId are required");
+    if (typeof prompt !== "string" || !prompt.trim()) throw httpError(400, "prompt is required");
+    const runtime = await refreshedRuntime();
+    const model = runtime.getModel(providerId, id);
+    if (!model) throw httpError(404, `Model not found: ${providerId}/${id}`);
+    if (!runtime.getProviderAuthStatus(providerId).configured) {
+      throw httpError(400, `No API key found for "${providerId}"`);
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(new Error("Text generation timed out")), timeoutMs);
+    try {
+      const message = await runtime.completeSimple(model, {
+        ...(systemPrompt ? { systemPrompt } : {}),
+        messages: [{ role: "user", content: prompt, timestamp: Date.now() }],
+      }, {
+        sessionId: randomUUID(),
+        maxTokens,
+        ...(thinkingLevel && thinkingLevel !== "off" ? { reasoning: thinkingLevel } : {}),
+        timeoutMs,
+        maxRetries: 0,
+        cacheRetention: "none",
+        disableContinuation: true,
+        signal: controller.signal,
+      });
+      if (message.stopReason === "error" || message.stopReason === "aborted") {
+        throw httpError(502, message.errorMessage ?? (controller.signal.aborted ? "Text generation timed out" : "Model returned an error"));
+      }
+      return assistantText(message);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   // ===== /api/models-config/catalog =====
 
   let catalogCache = { at: 0, value: null, inFlight: null };
@@ -1151,6 +1189,8 @@ export function createModelsConfigService({ agentDir, piBin = "pi" }) {
     writeModelsConfig,
     discoverModels,
     testModel,
+    completeText,
+    getAvailableModels,
     queryCatalog,
     listAuthProviders,
     getAuthStatus,

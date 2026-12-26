@@ -245,6 +245,24 @@ button:focus-visible, textarea:focus-visible {
 }
 .main-tab-new:hover:not(:disabled) { background: var(--bg-hover); color: var(--text); }
 .main-tab-new:disabled { opacity: .45; cursor: default; }
+.head-regen-btn {
+  flex: none; align-self: center; width: 24px; height: 24px; margin-left: 2px;
+  display: inline-flex; align-items: center; justify-content: center;
+  border-radius: 6px; color: var(--muted);
+}
+.head-regen-btn:hover:not(:disabled) { color: var(--text); }
+.head-regen-btn:hover:not(:disabled) svg { animation: wand-sparkle 1.2s ease-in-out infinite; }
+.head-regen-btn:disabled { cursor: progress; }
+.head-regen-btn.busy svg { animation: wand-wave .8s ease-in-out infinite; }
+@keyframes wand-sparkle {
+  0%, 100% { transform: rotate(0deg) scale(1); }
+  40% { transform: rotate(-14deg) scale(1.12); }
+  70% { transform: rotate(8deg) scale(1.05); }
+}
+@keyframes wand-wave {
+  0%, 100% { transform: rotate(-12deg) scale(1.05); }
+  50% { transform: rotate(12deg) scale(1.18); }
+}
 .main-chat-layer { display: none; flex: 1; min-height: 0; flex-direction: column; }
 .main-chat-layer.active { display: flex; }
 
@@ -892,10 +910,25 @@ button:focus-visible, textarea:focus-visible {
   padding: 1px 6px; color: var(--text); background: var(--panel);
   min-width: 180px;
 }
+.toasts {
+  position: absolute; top: 44px; left: 50%; transform: translateX(-50%);
+  z-index: 60; width: min(calc(100% - 24px), 560px);
+  display: flex; flex-direction: column; align-items: center; gap: 6px;
+  pointer-events: none;
+}
 .notice {
-  max-width: var(--chat-max-width, 1040px); margin: 0 auto; padding: 2px 32px 6px;
   display: flex; align-items: center; gap: 6px;
-  font: 11px var(--mono); color: var(--green);
+  max-width: 100%; padding: 6px 12px; border-radius: 8px;
+  background: var(--panel); border: 1px solid var(--line);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, .12);
+  font: 12px/1.5 var(--sans); color: var(--green);
+  pointer-events: auto;
+  animation: toast-in .16s ease-out;
+}
+.notice span { min-width: 0; overflow-wrap: anywhere; }
+@keyframes toast-in {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: translateY(0); }
 }
 .notice svg { flex: none; }
 .notice-action {
@@ -1311,15 +1344,15 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 .sb-archived-top .sb-archived-head { flex: 1; min-width: 0; }
 .sb-archived-manage {
   flex: none; padding: 3px 6px; border-radius: 5px;
-  font-size: 11px; color: var(--muted);
+  font-family: var(--sans); font-size: 11px; color: var(--muted);
 }
 .sb-archived-manage:hover { background: var(--bg-hover); color: var(--text); }
 .sb-archived-head {
   display: flex; align-items: center; gap: 4px;
-  padding: 4px 8px; font-size: 11px; color: var(--muted); border-radius: 5px;
+  padding: 4px 8px; font-family: var(--sans); font-size: 11px; color: var(--muted); border-radius: 5px;
 }
 .sb-archived-head:hover { background: var(--bg-hover); color: var(--text); }
-.sb-archived-count { margin-left: auto; font: 11px var(--mono); color: var(--faint); }
+.sb-archived-count { margin-left: auto; font-family: var(--sans); font-size: 11px; color: var(--faint); }
 .sb-archived-list { flex: 1 1 auto; overflow-y: auto; min-height: 0; margin-top: 2px; }
 .sb-archived-empty { padding: 4px 10px; font-size: 11px; color: var(--faint); }
 /* 归档筛选：项目名融入头部标题 + 清除按钮 */
@@ -1372,7 +1405,7 @@ input::placeholder, textarea::placeholder { color: var(--faint); }
 .sb-settings {
   display: flex; align-items: center; gap: 8px; width: 100%;
   padding: 5px 8px; border-radius: 6px;
-  font-size: 12px; color: var(--muted);
+  font-family: var(--sans); font-size: 12px; color: var(--muted);
   transition: background .1s, color .1s;
 }
 .sb-settings:hover { background: var(--bg-hover); color: var(--text); }
@@ -3761,7 +3794,7 @@ body.code-wrap .code-block pre code { white-space: pre-wrap; overflow-wrap: anyw
 
   .stream { padding: 14px 14px 24px; gap: 14px; }
   .chat-toolbar { padding: 8px 14px 0; }
-  .notice { padding: 2px 14px 6px; }
+  .toasts { top: calc(52px + env(safe-area-inset-top, 0px)); }
   .user-msg { max-width: 92%; }
   .user-images img, .tool-images img { max-width: min(220px, 100%); }
   .msg-rail { width: 18px; }

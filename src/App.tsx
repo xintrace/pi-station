@@ -3,6 +3,7 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState, type CSSPropertie
 import {
   expandFileRefs,
   expandSessionReferences,
+  generateSessionTitle,
   gitCheckout,
   deleteSessions,
   setSessionArchived,
@@ -37,7 +38,7 @@ import { ChatThread, type BranchView, type RunStatusKind } from "./components/Ch
 import { Composer, formatFileSize, type AttachedFile, type AttachedImage, type AttachedQuote, type QueueItem } from "./components/Composer";
 import { ContextMeter } from "./components/ContextMeter";
 import { ExtStatusBar } from "./components/ExtStatusBar";
-import { AlertIcon, BulbIcon, CloseIcon, GitBranchIcon, InfoIcon, ModelIcon, PanelLeftIcon, PanelRightIcon, RefreshIcon } from "./components/Icons";
+import { AlertIcon, BulbIcon, CloseIcon, GitBranchIcon, InfoIcon, ModelIcon, PanelLeftIcon, PanelRightIcon, RefreshIcon, WandSparklesIcon } from "./components/Icons";
 import { ContextPanel } from "./components/ContextPanel";
 import { ModelMenu } from "./components/ModelMenu";
 import { VersionStatus } from "./components/VersionStatus";
@@ -402,6 +403,8 @@ export function App() {
   const [thinkingLevel, setThinkingLevel] = useState<string>("");
   const [renaming, setRenaming] = useState(false);
   const [renameValue, setRenameValue] = useState("");
+  /** 正在重新生成标题的会话 id（用于标题旁按钮的旋转状态） */
+  const [titleRegeneratingId, setTitleRegeneratingId] = useState<string | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
   /** 扩展状态按会话分组缓存，key 为会话文件（草稿为 host 占位 key），切换会话不丢失 */
   const [extStatusMap, setExtStatusMap] = useState<Record<string, Record<string, string>>>({});
@@ -449,6 +452,8 @@ export function App() {
   };
   const pickedOnce = useRef(false);
   const activeRef = useRef<SessionSummary | null>(null);
+  /** 正在重新生成标题的会话 id，防止重复点击重复请求 */
+  const titleGeneratingRef = useRef<Set<string>>(new Set());
   const sessionsRef = useRef<SessionSummary[]>([]);
   sessionsRef.current = sessions;
   const draftsRef = useRef<SessionSummary[]>([]);
@@ -1303,6 +1308,24 @@ export function App() {
     }
     setRenameValue(s.name ?? "");
     setRenaming(true);
+  }
+
+  async function regenerateSessionTitle(s: SessionSummary) {
+    if (!s.cwd || isDraftId(s.id) || !s.file.endsWith(".jsonl")) return;
+    if (titleGeneratingRef.current.has(s.id)) return;
+    titleGeneratingRef.current.add(s.id);
+    setTitleRegeneratingId(s.id);
+    notify(tr("正在重新生成标题…"));
+    try {
+      const { name } = await generateSessionTitle(s.file);
+      notify(tr("已重新生成标题：{name}", { name }));
+      setReloadTick((v) => v + 1);
+    } catch (e) {
+      notify(tr("生成标题失败：{error}", { error: e instanceof Error ? e.message : String(e) }), "error");
+    } finally {
+      titleGeneratingRef.current.delete(s.id);
+      setTitleRegeneratingId((cur) => (cur === s.id ? null : cur));
+    }
   }
 
   async function exportSessionItem(s: SessionSummary) {
@@ -2896,6 +2919,7 @@ export function App() {
             onArchiveSessions={archiveSessions}
             onDeleteSessions={(list) => void deleteSessionItems(list)}
             onRenameSession={renameSessionItem}
+            onRegenerateTitle={(s) => void regenerateSessionTitle(s)}
             onExportSession={(s) => void exportSessionItem(s)}
             onExportMarkdown={(s) => void exportMarkdownSession(s)}
             onExportJson={(s) => void exportJsonSession(s)}
@@ -3025,6 +3049,18 @@ export function App() {
               );
             })}
           </div>
+          {!renaming && !onDraft && current?.cwd && current.file.endsWith(".jsonl") && (
+            <button
+              type="button"
+              className={`head-regen-btn ${titleRegeneratingId === current.id ? "busy" : ""}`}
+              aria-label={tr("重新生成标题")}
+              title={tr("重新生成标题")}
+              disabled={titleRegeneratingId === current.id}
+              onClick={() => void regenerateSessionTitle(current)}
+            >
+              <WandSparklesIcon size={14} />
+            </button>
+          )}
           <button
             type="button"
             className="main-tab-new"
@@ -3037,30 +3073,33 @@ export function App() {
           </button>
         </header>
 
+        <div className="toasts" role="status" aria-live="polite">
+          {toasts.map((t) => (
+            <div key={t.id} className={`notice ${t.type}`}>
+              {t.type === "error" || t.type === "warning" ? <AlertIcon size={14} /> : <InfoIcon size={14} />}
+              <span>{t.message}</span>
+              {t.actionLabel && (
+                <button
+                  type="button"
+                  className="notice-action"
+                  onClick={() => {
+                    const fn = t.onAction;
+                    dismissToast(t.id);
+                    fn?.();
+                  }}
+                >
+                  {t.actionLabel}
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
+
         <div className={`main-chat-layer ${activeSideTabId ? "" : "active"}`} aria-hidden={Boolean(activeSideTabId)} inert={Boolean(activeSideTabId)}>
         {piStatus && !piStatus.available && (
           <PiMissingBanner status={piStatus} checking={piChecking} onRecheck={() => void recheckPi()} />
         )}
         {(error || rpcError) && <div className="placeholder">{error ?? tr("RPC 错误：{error}", { error: String(rpcError) })}</div>}
-        {toasts.map((t) => (
-          <div key={t.id} className={`notice ${t.type}`}>
-            {t.type === "error" || t.type === "warning" ? <AlertIcon size={14} /> : <InfoIcon size={14} />}
-            <span>{t.message}</span>
-            {t.actionLabel && (
-              <button
-                type="button"
-                className="notice-action"
-                onClick={() => {
-                  const fn = t.onAction;
-                  dismissToast(t.id);
-                  fn?.();
-                }}
-              >
-                {t.actionLabel}
-              </button>
-            )}
-          </div>
-        ))}
         {!error && !rpcError && !current && (
           <div className="placeholder">{sessions.length === 0 ? tr("没有找到会话，先在终端里运行 pi。") : tr("从左侧选择一个会话")}</div>
         )}

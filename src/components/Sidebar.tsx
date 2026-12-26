@@ -23,6 +23,7 @@ import {
   SearchIcon,
   SettingsIcon,
   TrashIcon,
+  WandSparklesIcon,
 } from "./Icons";
 import { useT } from "../i18n";
 import { SideLoading } from "./SideLoading";
@@ -42,6 +43,7 @@ interface SidebarProps {
   onArchiveSessions: (sessions: SessionSummary[]) => void;
   onDeleteSessions: (sessions: SessionSummary[]) => void;
   onRenameSession: (session: SessionSummary) => void;
+  onRegenerateTitle: (session: SessionSummary) => void;
   onExportSession: (session: SessionSummary) => void;
   onExportMarkdown: (session: SessionSummary) => void;
   onExportJson: (session: SessionSummary) => void;
@@ -138,6 +140,7 @@ export function Sidebar({
   onArchiveSessions,
   onDeleteSessions,
   onRenameSession,
+  onRegenerateTitle,
   onExportSession,
   onExportMarkdown,
   onExportJson,
@@ -1131,6 +1134,19 @@ export function Sidebar({
             >
               <PencilIcon size={14} />
               {tr("重命名")}
+            </button>
+            <button
+              type="button"
+              className="ctx-menu-item"
+              role="menuitem"
+              onClick={() => {
+                const s = menu.s;
+                closeMenu();
+                onRegenerateTitle(s);
+              }}
+            >
+              <WandSparklesIcon size={14} />
+              {tr("重新生成标题")}
             </button>
             <button
               type="button"

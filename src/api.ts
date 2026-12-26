@@ -477,6 +477,17 @@ export async function setSessionLabel(file: string, targetId: string, label: str
   if (!r.ok) throw new Error(translateServerError(body.error ?? "") || `set label ${r.status}`);
 }
 
+/** 根据会话内容调用模型重新生成标题，并写回 pi 的 session name */
+export async function generateSessionTitle(file: string): Promise<{ name: string }> {
+  const res = await fetch("/api/sessions/generate-title", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ file }),
+  });
+  if (!res.ok) throw await responseError(res, `generate title ${res.status}`);
+  return (await res.json()) as { name: string };
+}
+
 export async function gitDiff(cwd: string, path: string): Promise<string> {
   const r = await fetch(`/api/git/diff?${new URLSearchParams({ cwd, path })}`, { cache: "no-store" });
   if (!r.ok) throw new Error(`git diff ${r.status}`);

@@ -56,6 +56,7 @@ import {
   SquareTerminal,
   Trash2,
   TriangleAlert,
+  WandSparkles,
   Wrench,
   X,
   Zap,
@@ -115,6 +116,7 @@ export const GitBranchIcon = wrap(GitBranch);
 export const ArchiveIcon = wrap(Archive);
 export const RestoreIcon = wrap(RotateCcw);
 export const RefreshIcon = wrap(RefreshCw);
+export const WandSparklesIcon = wrap(WandSparkles);
 export const PencilIcon = wrap(Pencil);
 export const CopyIcon = wrap(Copy);
 export const TrashIcon = wrap(Trash2);
