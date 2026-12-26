@@ -1,6 +1,6 @@
 {
   "name": "@xintrace/piweb",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
   "description": "piweb — a lightweight, light-themed local web client for the pi coding agent",
   "license": "MIT",
