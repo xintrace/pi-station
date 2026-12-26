@@ -13,8 +13,11 @@ interface TerminalPaneProps {
 type ConnStatus = "idle" | "connecting" | "connected" | "exited" | "error";
 
 type ServerMsg =
-  | { type: "ready"; id: string; cwd: string; shell: string; cols: number; rows: number }
+  | { type: "ready"; id: string; cwd: string; shell: string; cols: number; rows: number; reconnected?: boolean; exited?: boolean; exitCode?: number | null }
   | { type: "data"; data: string }
+  | { type: "snapshot"; data: string; cols: number; rows: number }
+  | { type: "resize"; cols: number; rows: number }
+  | { type: "missing"; id?: string; message?: string }
   | { type: "exit"; exitCode?: number; signal?: number }
   | { type: "reset" }
   | { type: "error"; message: string };
@@ -35,13 +38,13 @@ const TERM_THEME_LIGHT = {
   cyan: "#1b7c83",
   white: "#6e7781",
   brightBlack: "#57606a",
-  brightRed: "#a40e26",
-  brightGreen: "#1a7f37",
-  brightYellow: "#633c01",
-  brightBlue: "#218bff",
-  brightMagenta: "#a475f9",
-  brightCyan: "#3192aa",
-  brightWhite: "#8c959f",
+  brightRed: "#fa5252",
+  brightGreen: "#37b24d",
+  brightYellow: "#f59f00",
+  brightBlue: "#1c7ed6",
+  brightMagenta: "#ae3ec9",
+  brightCyan: "#0ca678",
+  brightWhite: "#868e96",
 };
 
 const TERM_THEME_DARK = {
@@ -65,7 +68,7 @@ const TERM_THEME_DARK = {
   brightGreen: "#86efac",
   brightYellow: "#fcd34d",
   brightBlue: "#93c5fd",
-  brightMagenta: "#e2c6ff",
+  brightMagenta: "#d2a8ff",
   brightCyan: "#7ee8f0",
   brightWhite: "#f0f6fc",
 };
@@ -73,6 +76,8 @@ const TERM_THEME_DARK = {
 function currentTermTheme() {
   return document.documentElement.dataset.theme === "dark" ? TERM_THEME_DARK : TERM_THEME_LIGHT;
 }
+
+const RECONNECT_DELAYS_MS = [1000, 2000, 4000, 8000, 15000];
 
 export function TerminalPane({ cwd, active }: TerminalPaneProps) {
   const tr = useT();
@@ -82,32 +87,224 @@ export function TerminalPane({ cwd, active }: TerminalPaneProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
-  const cleanupRef = useRef<(() => void) | null>(null);
-  const startedRef = useRef(false);
+  const wsRef = useRef<WebSocket | null>(null);
+  const termIdRef = useRef<string | null>(null);
+  const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reconnectAttemptRef = useRef(0);
+  const sessionGenRef = useRef(0);
+  const disposedSessionRef = useRef(false);
+  const restartOnConnectRef = useRef(false);
+  const hasConnectedOnceRef = useRef(false);
+  const fatalRef = useRef(false);
 
   const [status, setStatus] = useState<ConnStatus>("idle");
   const [exitCode, setExitCode] = useState<number | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [connectSeq, setConnectSeq] = useState(0);
 
-  function dispose() {
-    cleanupRef.current?.();
-    cleanupRef.current = null;
-    startedRef.current = false;
+  function clearReconnectTimer() {
+    if (reconnectTimerRef.current) {
+      clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+  }
+
+  // 关闭当前 socket（可选关闭整个 xterm 会话），不通知后端杀 PTY（后端有断线保活期）
+  function closeSocket() {
+    const ws = wsRef.current;
+    wsRef.current = null;
+    if (!ws) return;
+    (ws as WebSocket & { __closedByUs?: boolean }).__closedByUs = true;
+    try {
+      ws.close();
+    } catch (e) {
+      void e;
+    }
+  }
+
+  function teardownSession() {
+    sessionGenRef.current += 1;
+    disposedSessionRef.current = true;
+    clearReconnectTimer();
+    closeSocket();
+    const term = termRef.current;
+    termRef.current = null;
+    fitRef.current = null;
+    if (term) {
+      try {
+        term.dispose();
+      } catch (e) {
+      void e;
+    }
+    }
+    if (hostRef.current) hostRef.current.innerHTML = "";
+  }
+
+  function scheduleReconnect(targetCwd: string, gen: number) {
+    if (disposedSessionRef.current || sessionGenRef.current !== gen) return;
+    clearReconnectTimer();
+    const idx = Math.min(reconnectAttemptRef.current, RECONNECT_DELAYS_MS.length - 1);
+    const delay = RECONNECT_DELAYS_MS[idx];
+    reconnectAttemptRef.current += 1;
+    setStatus("connecting");
+    setErrorMsg(null);
+    reconnectTimerRef.current = setTimeout(() => {
+      reconnectTimerRef.current = null;
+      if (disposedSessionRef.current || sessionGenRef.current !== gen) return;
+      openSocket(targetCwd, gen);
+    }, delay);
+  }
+
+  function openSocket(targetCwd: string, gen: number) {
+    if (disposedSessionRef.current || sessionGenRef.current !== gen) return;
+    const term = termRef.current;
+    const fit = fitRef.current;
+    if (!term || !fit) return;
+
+    closeSocket();
+    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+    const params = new URLSearchParams({
+      cwd: targetCwd,
+      cols: String(term.cols),
+      rows: String(term.rows),
+    });
+    const resumeId = termIdRef.current;
+    if (resumeId) {
+      params.set("id", resumeId);
+      params.set("strict", "1");
+    }
+    const ws = new WebSocket(`${proto}//${window.location.host}/api/terminal?${params.toString()}`);
+    wsRef.current = ws;
+
+    const send = (payload: unknown) => {
+      if (ws.readyState === WebSocket.OPEN) {
+        try {
+          ws.send(JSON.stringify(payload));
+        } catch (e) {
+      void e;
+    }
+      }
+    };
+
+    ws.onmessage = (ev: MessageEvent) => {
+      if (sessionGenRef.current !== gen || wsRef.current !== ws || typeof ev.data !== "string") return;
+      let msg: ServerMsg;
+      try {
+        msg = JSON.parse(ev.data) as ServerMsg;
+      } catch {
+        return;
+      }
+      if (msg.type === "ready") {
+        termIdRef.current = msg.id;
+        reconnectAttemptRef.current = 0;
+        hasConnectedOnceRef.current = true;
+        try {
+          sessionStorage.setItem(`piweb.termId.${targetCwd}`, msg.id);
+        } catch (e) {
+      void e;
+    }
+        setExitCode(msg.exitCode ?? null);
+        setErrorMsg(null);
+        setStatus(msg.exited ? "exited" : "connected");
+        if (
+          Number.isFinite(msg.cols) &&
+          Number.isFinite(msg.rows) &&
+          (term.cols !== msg.cols || term.rows !== msg.rows)
+        ) {
+          try {
+            term.resize(msg.cols, msg.rows);
+          } catch (e) {
+      void e;
+    }
+        }
+        if (restartOnConnectRef.current || !msg.reconnected) {
+          // 主动重启 或 全新 PTY 时清掉旧画面
+          term.reset();
+        }
+        if (restartOnConnectRef.current) {
+          restartOnConnectRef.current = false;
+          send({ type: "restart", cols: term.cols, rows: term.rows });
+          return;
+        }
+        term.focus();
+      } else if (msg.type === "snapshot") {
+        term.reset();
+        term.write(msg.data);
+      } else if (msg.type === "data") {
+        term.write(msg.data);
+      } else if (msg.type === "resize") {
+        if (term.cols !== msg.cols || term.rows !== msg.rows) {
+          try {
+            term.resize(msg.cols, msg.rows);
+          } catch (e) {
+      void e;
+    }
+        }
+      } else if (msg.type === "missing") {
+        fatalRef.current = true;
+        termIdRef.current = null;
+        try {
+          sessionStorage.removeItem(`piweb.termId.${targetCwd}`);
+        } catch (e) {
+      void e;
+    }
+        clearReconnectTimer();
+        setStatus("exited");
+        setExitCode(null);
+        setErrorMsg(trRef.current("原终端已结束或已被回收，点击「重启」新建终端"));
+      } else if (msg.type === "reset") {
+        term.reset();
+        setStatus("connecting");
+        setExitCode(null);
+        setErrorMsg(null);
+      } else if (msg.type === "exit") {
+        clearReconnectTimer();
+        setStatus("exited");
+        setExitCode(typeof msg.exitCode === "number" ? msg.exitCode : null);
+        term.write(`\r\n\x1b[90m[${trRef.current("进程已退出")}${typeof msg.exitCode === "number" ? ` (${msg.exitCode})` : ""}]\x1b[0m\r\n`);
+      } else if (msg.type === "error") {
+        setStatus("error");
+        setErrorMsg(msg.message);
+      }
+    };
+    ws.onerror = () => {
+      // 具体错误展示交给随后的 onclose / error 消息处理，避免误标终态
+    };
+    ws.onclose = () => {
+      const closedByUs = Boolean((ws as WebSocket & { __closedByUs?: boolean }).__closedByUs) || wsRef.current !== ws;
+      if (closedByUs || sessionGenRef.current !== gen || disposedSessionRef.current) return;
+      if (wsRef.current === ws) wsRef.current = null;
+      // 非「原终端已回收」终态才自动重连保活中的 PTY
+      if (!fatalRef.current) {
+        scheduleReconnect(targetCwd, gen);
+      }
+    };
   }
 
   function start(targetCwd: string) {
+    teardownSession();
+    disposedSessionRef.current = false;
+    const gen = sessionGenRef.current;
     const host = hostRef.current;
-    if (!host) {
-      startedRef.current = false;
-      return;
-    }
+    if (!host) return;
     host.innerHTML = "";
+    reconnectAttemptRef.current = 0;
+    hasConnectedOnceRef.current = false;
+    restartOnConnectRef.current = false;
+    fatalRef.current = false;
+
+    // 当前标签页内刷新页面时，尝试找回该目录之前的保活终端
+    let savedId: string | null = null;
+    try {
+      savedId = sessionStorage.getItem(`piweb.termId.${targetCwd}`);
+    } catch (e) {
+      void e;
+    }
+    termIdRef.current = savedId;
 
     const term = new Terminal({
       cursorBlink: true,
       fontSize: 12,
-      fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+      fontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
       lineHeight: 1.35,
       scrollback: 5000,
       theme: currentTermTheme(),
@@ -119,122 +316,42 @@ export function TerminalPane({ cwd, active }: TerminalPaneProps) {
     fitRef.current = fit;
     try {
       fit.fit();
-    } catch {
-      // 面板不可见时忽略
+    } catch (e) {
+      void e;
     }
+
+    term.onData((data) => {
+      const ws = wsRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        try {
+          ws.send(JSON.stringify({ type: "input", data }));
+        } catch (e) {
+      void e;
+    }
+      }
+    });
+    term.onResize(({ cols, rows }) => {
+      const ws = wsRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        try {
+          ws.send(JSON.stringify({ type: "resize", cols, rows }));
+        } catch (e) {
+      void e;
+    }
+      }
+    });
 
     setStatus("connecting");
     setExitCode(null);
     setErrorMsg(null);
-
-    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const params = new URLSearchParams({
-      cwd: targetCwd,
-      cols: String(term.cols),
-      rows: String(term.rows),
-    });
-    const ws = new WebSocket(`${proto}//${window.location.host}/api/terminal?${params.toString()}`);
-    let closedByUs = false;
-
-    const send = (payload: unknown) => {
-      if (ws.readyState === WebSocket.OPEN) {
-        try {
-          ws.send(JSON.stringify(payload));
-        } catch {
-          // 忽略发送失败
-        }
-      }
-    };
-
-    const inputDisposable = term.onData((data) => send({ type: "input", data }));
-    const resizeDisposable = term.onResize(({ cols, rows }) => send({ type: "resize", cols, rows }));
-
-    ws.onmessage = (ev: MessageEvent) => {
-      if (closedByUs || typeof ev.data !== "string") return;
-      let msg: ServerMsg;
-      try {
-        msg = JSON.parse(ev.data) as ServerMsg;
-      } catch {
-        return;
-      }
-      if (msg.type === "ready") {
-        setStatus("connected");
-        if (
-          Number.isFinite(msg.cols) &&
-          Number.isFinite(msg.rows) &&
-          (term.cols !== msg.cols || term.rows !== msg.rows)
-        ) {
-          try {
-            term.resize(msg.cols, msg.rows);
-          } catch {
-            // 忽略
-          }
-        }
-        term.focus();
-      } else if (msg.type === "data") {
-        term.write(msg.data);
-      } else if (msg.type === "reset") {
-        term.reset();
-        setStatus("connecting");
-        setExitCode(null);
-        setErrorMsg(null);
-      } else if (msg.type === "exit") {
-        setStatus("exited");
-        setExitCode(typeof msg.exitCode === "number" ? msg.exitCode : null);
-        const code = typeof msg.exitCode === "number" ? ` (${msg.exitCode})` : "";
-        term.write(`\r\n\x1b[90m[${trRef.current("进程已退出")}${code}]\x1b[0m\r\n`);
-      } else if (msg.type === "error") {
-        setStatus("error");
-        setErrorMsg(msg.message);
-      }
-    };
-    ws.onerror = () => {
-      if (closedByUs) return;
-      setStatus((prev) => (prev === "exited" ? prev : "error"));
-      setErrorMsg((prev) => prev ?? trRef.current("终端连接失败"));
-    };
-    ws.onclose = () => {
-      if (closedByUs) return;
-      setStatus((prev) => {
-        if (prev === "exited" || prev === "error") return prev;
-        setErrorMsg(trRef.current("连接已断开"));
-        return "error";
-      });
-    };
-
-    cleanupRef.current = () => {
-      closedByUs = true;
-      send({ type: "kill" });
-      try {
-        ws.close();
-      } catch {
-        // 忽略
-      }
-      try {
-        inputDisposable.dispose();
-      } catch {
-        // 忽略
-      }
-      try {
-        resizeDisposable.dispose();
-      } catch {
-        // 忽略
-      }
-      try {
-        term.dispose();
-      } catch {
-        // 忽略
-      }
-      host.innerHTML = "";
-      if (termRef.current === term) termRef.current = null;
-      if (fitRef.current === fit) fitRef.current = null;
-    };
+    openSocket(targetCwd, gen);
   }
 
-  // 切换会话目录时销毁旧终端；切到其它页签时保持连接
+  // 切换会话目录时断开本地连接（后端 PTY 进入保活期保留，不主动杀）；切到其它页签时保持连接
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 会话生命周期仅随 cwd 变化重置
   useEffect(() => {
     return () => {
-      dispose();
+      teardownSession();
       setStatus("idle");
       setExitCode(null);
       setErrorMsg(null);
@@ -250,24 +367,24 @@ export function TerminalPane({ cwd, active }: TerminalPaneProps) {
     return () => window.removeEventListener(THEME_CHANGE_EVENT, sync);
   }, []);
 
-  // 首次切到终端页签时再创建 PTY，避免为每个会话启动 shell
+  // 首次切到终端页签时才创建 PTY，避免为每个会话启动 shell
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 仅在激活状态或 cwd 变化时启动/聚焦
   useEffect(() => {
     if (!active || !cwd) return;
-    if (!startedRef.current) {
-      startedRef.current = true;
+    if (!termRef.current) {
       start(cwd);
       return;
     }
     const raf = requestAnimationFrame(() => {
       try {
         fitRef.current?.fit();
-      } catch {
-        // 忽略
-      }
+      } catch (e) {
+      void e;
+    }
       termRef.current?.focus();
     });
     return () => cancelAnimationFrame(raf);
-  }, [active, cwd, connectSeq]);
+  }, [active, cwd]);
 
   // 面板宽度或窗口变化时重新适配终端尺寸
   useEffect(() => {
@@ -281,9 +398,9 @@ export function TerminalPane({ cwd, active }: TerminalPaneProps) {
         if (host.clientWidth < 20 || host.clientHeight < 20) return;
         try {
           fitRef.current?.fit();
-        } catch {
-          // 忽略
-        }
+        } catch (e) {
+      void e;
+    }
       });
     });
     ro.observe(host);
@@ -295,8 +412,23 @@ export function TerminalPane({ cwd, active }: TerminalPaneProps) {
 
   function restart() {
     if (!cwd) return;
-    dispose();
-    setConnectSeq((n) => n + 1);
+    fatalRef.current = false;
+    setErrorMsg(null);
+    if (termRef.current && wsRef.current?.readyState === WebSocket.OPEN) {
+      clearReconnectTimer();
+      wsRef.current.send(JSON.stringify({ type: "restart", cols: termRef.current.cols, rows: termRef.current.rows }));
+      return;
+    }
+    restartOnConnectRef.current = true;
+    clearReconnectTimer();
+    setStatus("connecting");
+    setErrorMsg(null);
+    setExitCode(null);
+    if (!termRef.current) {
+      start(cwd);
+      return;
+    }
+    openSocket(cwd, sessionGenRef.current);
   }
 
   function clearScreen() {
@@ -310,7 +442,7 @@ export function TerminalPane({ cwd, active }: TerminalPaneProps) {
     status === "connected"
       ? tr("已连接")
       : status === "connecting"
-        ? tr("正在连接…")
+        ? (hasConnectedOnceRef.current && !errorMsg ? tr("连接断开，正在重连…") : tr("正在连接…"))
         : status === "exited"
           ? tr("进程已退出")
           : status === "error"
@@ -321,7 +453,7 @@ export function TerminalPane({ cwd, active }: TerminalPaneProps) {
     status === "error"
       ? (errorMsg ?? statusLabel)
       : status === "exited"
-        ? tr("已退出 {code}", { code: exitCode ?? "" })
+        ? (errorMsg ?? tr("已退出 {code}", { code: exitCode ?? "" }))
         : statusLabel;
 
   return (
@@ -358,9 +490,7 @@ export function TerminalPane({ cwd, active }: TerminalPaneProps) {
       <div className="term-body">
         <div ref={hostRef} className="term-host" />
         {!cwd && (
-          <div className="empty term-empty">
-            <div>{tr("未选择会话")}</div>
-          </div>
+          <div className="empty">{tr("选择一个会话后可在此打开终端")}</div>
         )}
       </div>
     </div>

@@ -175,3 +175,75 @@ export interface SessionDetail extends SessionSummary {
   /** 目标条目 id -> pi 的 label 文本（由 pi 的 /label 写入） */
   labels?: Record<string, string>;
 }
+
+export interface RemoteUserInfo {
+  name: string;
+  email: string;
+  principal: string;
+  organization: string;
+  organizationName: string;
+}
+
+export interface RemoteSharedUser {
+  uid: string;
+  name: string;
+}
+
+export interface RemoteLoginState {
+  active: boolean;
+  method: "browser" | "device" | null;
+  userCode: string | null;
+  verificationUri: string | null;
+  verificationUriComplete: string | null;
+  authUrl: string | null;
+  error: string | null;
+}
+
+export interface RemoteSnapshot {
+  gateway: string;
+  signedIn: boolean;
+  user: RemoteUserInfo | null;
+  principalId: string | null;
+  sharedUsers: RemoteSharedUser[];
+  remote: {
+    on: boolean;
+    status: "off" | "connecting" | "online" | "offline";
+    problem: string | null;
+    origin: string | null;
+    shellUrl: string | null;
+    serverId: string;
+  };
+  login: RemoteLoginState;
+}
+
+export interface RemoteDeviceItem {
+  server: string;
+  name: string;
+  organization: string;
+  organizationName: string;
+  status: "online" | "offline" | "unknown";
+  shared: boolean;
+}
+
+export interface RemoteOrgMember {
+  uid: string;
+  name: string;
+  email: string;
+}
+
+export interface WatchInfoPayload {
+  missing: boolean;
+  title: string;
+  model: string | null;
+  expiresAt: number;
+  running: boolean;
+  entries: RawEntry[];
+}
+
+export interface WatchLinkItem {
+  id: string;
+  sessionFile: string;
+  createdAt: number;
+  expiresAt: number;
+  viewers: number;
+}

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { SessionDetail, SessionSummary } from "./types";
+import type { RemoteDeviceItem, RemoteOrgMember, RemoteSnapshot, SessionDetail, SessionSummary, WatchInfoPayload, WatchLinkItem } from "./types";
 import { translateServerError } from "./i18n";
 import { applySessionDelta, type SessionDelta } from "./sessionListDelta";
 
@@ -43,23 +43,34 @@ async function responseError(res: Response, fallback: string): Promise<ApiError>
 export function useSessions() {
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [error, setError] = useState<string | null>(null);
+  // 首次拿到完整会话快照（HTTP 或 SSE sessions 事件）后才为 true，避免把初始 [] 当成「没有会话」闪引导页
+  const [loaded, setLoaded] = useState(false);
 
   useEffect(() => {
     let alive = true;
 
     fetchJson<SessionSummary[]>("/api/sessions")
       .then((list) => {
-        if (alive) setSessions(list);
+        if (alive) {
+          setSessions(list);
+          setLoaded(true);
+        }
       })
       .catch((e: unknown) => {
-        if (alive) setError(String(e));
+        if (alive) {
+          setError(String(e));
+          setLoaded(true);
+        }
       });
 
     const es = new EventSource("/api/events");
     es.addEventListener("sessions", (ev) => {
       try {
         const list = JSON.parse((ev as MessageEvent).data) as SessionSummary[];
-        if (alive) setSessions(list);
+        if (alive) {
+          setSessions(list);
+          setLoaded(true);
+        }
       } catch {
         // 忽略畸形事件，下一次快照会覆盖
       }
@@ -82,7 +93,7 @@ export function useSessions() {
     };
   }, []);
 
-  return { sessions, error };
+  return { sessions, error, loaded };
 }
 
 // 会话详情缓存：切回看过的会话时先用缓存立即渲染，再带 ETag 后台静默刷新，
@@ -1448,4 +1459,90 @@ export async function testMcpServer(config: Record<string, unknown>, cwd?: strin
     throw new Error(data.error || `HTTP ${res.status}`);
   }
   return (await res.json()) as McpTestResult;
+}
+
+// ===== Radius 远程连接（账号、隧道开关、共享名单、共享设备） =====
+
+async function remoteRequest<T>(path: string, method = "GET", body?: unknown): Promise<T> {
+  const res = await fetch(path, {
+    method,
+    cache: "no-store",
+    ...(method !== "GET"
+      ? { headers: { "content-type": "application/json" }, body: JSON.stringify(body ?? {}) }
+      : {}),
+  });
+  if (!res.ok) throw await responseError(res, `HTTP ${res.status}`);
+  return (await res.json()) as T;
+}
+
+export function fetchRemoteStatus(): Promise<RemoteSnapshot> {
+  return remoteRequest<RemoteSnapshot>("/api/remote/status");
+}
+
+export function startRemoteLogin(method: "browser" | "device"): Promise<RemoteSnapshot> {
+  return remoteRequest<RemoteSnapshot>(`/api/remote/login/${method}`, "POST");
+}
+
+export function cancelRemoteLogin(): Promise<RemoteSnapshot> {
+  return remoteRequest<RemoteSnapshot>("/api/remote/login/cancel", "POST");
+}
+
+export function logoutRadius(): Promise<RemoteSnapshot> {
+  return remoteRequest<RemoteSnapshot>("/api/remote/logout", "POST");
+}
+
+export function setRemoteEnabled(on: boolean): Promise<RemoteSnapshot> {
+  return remoteRequest<RemoteSnapshot>("/api/remote/toggle", "POST", { on });
+}
+
+export function addRemoteShare(input: { text?: string; uid?: string; name?: string }): Promise<RemoteSnapshot> {
+  return remoteRequest<RemoteSnapshot>("/api/remote/shares", "POST", { action: "add", ...input });
+}
+
+export function removeRemoteShare(uid: string): Promise<RemoteSnapshot> {
+  return remoteRequest<RemoteSnapshot>("/api/remote/shares", "POST", { action: "remove", uid });
+}
+
+export function fetchRemoteOrgMembers(): Promise<{ members: RemoteOrgMember[] }> {
+  return remoteRequest<{ members: RemoteOrgMember[] }>("/api/remote/org-members");
+}
+
+export function fetchRemoteDevices(): Promise<{ devices: RemoteDeviceItem[] }> {
+  return remoteRequest<{ devices: RemoteDeviceItem[] }>("/api/remote/devices");
+}
+
+export function openRemoteDevice(input: { organization: string; server: string }): Promise<{ url: string }> {
+  return remoteRequest<{ url: string }>("/api/remote/devices/open", "POST", input);
+}
+
+export function createWatchShareLink(input: { sessionFile: string; ttlSeconds: number }): Promise<{ id: string; token: string; urlPath: string; expiresAt: number }> {
+  return remoteRequest("/api/watch-share/create", "POST", input);
+}
+
+export function fetchWatchShareLinks(): Promise<{ links: WatchLinkItem[] }> {
+  return remoteRequest("/api/watch-share/list");
+}
+
+export function revokeWatchShareLink(id: string): Promise<{ ok: boolean }> {
+  return remoteRequest("/api/watch-share/revoke", "POST", { id });
+}
+
+export async function redeemWatchToken(token: string): Promise<{ info: WatchInfoPayload; ticket: string }> {
+  const res = await fetch("/api/watch/redeem", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ token }),
+  });
+  if (!res.ok) throw await responseError(res, `HTTP ${res.status}`);
+  return (await res.json()) as { info: WatchInfoPayload; ticket: string };
+}
+
+export async function fetchWatchInfo(ticket: string): Promise<WatchInfoPayload> {
+  const res = await fetch("/api/watch/info", {
+    cache: "no-store",
+    headers: { "x-piweb-watch": ticket },
+  });
+  if (!res.ok) throw await responseError(res, `HTTP ${res.status}`);
+  const data = (await res.json()) as { info: WatchInfoPayload };
+  return data.info;
 }

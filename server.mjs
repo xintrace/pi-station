@@ -7,7 +7,7 @@ import { join, resolve, extname, dirname, basename, isAbsolute, sep, relative } 
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { pathToFileURL, fileURLToPath } from "node:url";
-import { attachTerminal } from "./server/terminal.mjs";
+import { attachTerminal, listTerminals } from "./server/terminal.mjs";
 import { isWithin, normalizeCwd, realpathSafe, writeTextAtomic, writeTextAtomicUnlocked, withFileLock } from "./server/paths.mjs";
 import { createSkillInstaller } from "./server/skills-install.mjs";
 import { testMcpServerConfig } from "./server/mcp-test.mjs";
@@ -19,6 +19,8 @@ import { listProjectFiles, rankProjectFiles } from "./server/project-files.mjs";
 import { createProviderService } from "./server/providers.mjs";
 import { createModelsConfigService } from "./server/models-config.mjs";
 import { createSseChannel, createDeltaCoalescer, diffSessionList } from "./server/sse-stream.mjs";
+import { createRadiusRemote } from "./server/radius-remote.mjs";
+import { createWatchShare } from "./server/watch-share.mjs";
 import {
   json,
   jsonWithEtag,
@@ -1071,8 +1073,60 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
   });
 }
 
+// Radius 远程访问（默认关闭，未登录时不发起任何外部连接）
+const remoteManager = createRadiusRemote({
+  agentDir: AGENT_DIR,
+  getPort: () => {
+    const addr = server.address();
+    return addr && typeof addr === "object" ? addr.port : undefined;
+  },
+  openBrowserFn: openBrowser,
+});
+
+// 会话级只读围观链接（带 cookie 沙箱与按会话隔离的 SSE）
+const watchShare = createWatchShare({
+  agentDir: AGENT_DIR,
+  buildInfo: async (link) => {
+    const s = await findSessionDetailSource(link.sessionFile);
+    if (!s) {
+      return { missing: true, title: link.label || "会话不存在或已被删除", expiresAt: link.expiresAt, entries: [], running: false, model: null };
+    }
+    const stripImg = (entry) => {
+      if (!entry || typeof entry !== "object") return entry;
+      const next = { ...entry };
+      if (Array.isArray(next.message?.content)) {
+        next.message = { ...next.message, content: next.message.content.filter((b) => b?.type !== "image") };
+      } else if (Array.isArray(next.content)) {
+        next.content = next.content.filter((b) => b?.type !== "image");
+      }
+      return next;
+    };
+    const host = [...new Set(rpcHosts.values())].find((h) => h.sessionFile === s.file);
+    return {
+      missing: false,
+      title: s.title || s.name || "分享的会话",
+      model: s.model || null,
+      expiresAt: link.expiresAt,
+      running: Boolean(liveSessions.has(s.file) || host?.running),
+      entries: s.entries.map((e) => stripImg(slimEntry(e, "", lookupMessageTiming))),
+    };
+  },
+  fetchLive: (link) => {
+    const host = [...new Set(rpcHosts.values())].find((h) => h.sessionFile === link.sessionFile);
+    const live = liveTurns.get(link.sessionFile);
+    return {
+      running: Boolean(host?.running || liveSessions.has(link.sessionFile)),
+      live: live
+        ? { running: Boolean(live.running), text: live.text || "", thinking: live.thinking || "", thinkingActive: Boolean(live.thinkingActive) }
+        : null,
+    };
+  },
+});
+
 server.listen(PORT, HOST, () => {
   writePidRecordSync(resolveAgentDir(), { port: PORT, host: HOST, version: STATION_VERSION });
+  void remoteManager.init().catch((err) => console.warn(`[piweb remote] init failed: ${err?.message || err}`));
+  void watchShare.init().catch((err) => console.warn(`[piweb watch] init failed: ${err?.message || err}`));
   const displayHost = HOST === "0.0.0.0" || HOST === "::" ? "127.0.0.1" : HOST;
   const url = `http://${displayHost}:${PORT}`;
   console.log(`[piweb] ${url}  sessions=${SESSIONS_ROOT}`);
@@ -1176,6 +1230,11 @@ function resetLiveTurn(sessionFile, startedAt = Date.now()) {
 function emitRpc(event, payload) {
   const frame = `event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`;
   rpcChannel.broadcast(frame);
+  try {
+    watchShare.notifyRpcEvent(payload);
+  } catch {
+    // 围观推送失败不影响主会话广播
+  }
 }
 
 /** 回放所有存活 host 的扩展状态，避免刷新页面或重连后提示条消失 */
@@ -2321,7 +2380,141 @@ async function describePackagesScope(file) {
 // RPC 路由（放在静态文件之前）
 const origHandler = server.listeners("request")[0];
 server.removeAllListeners("request");
+
+async function handleRemoteApi(req, res, path) {
+  if (!remoteManager.isOwnerRequest(req)) {
+    return json(res, 403, { error: "远程管理仅对设备所有者开放", code: "REMOTE_OWNER_ONLY" });
+  }
+  try {
+    if (path === "/api/remote/status" && req.method === "GET") {
+      return json(res, 200, remoteManager.getSnapshot());
+    }
+    if (path === "/api/remote/diagnostics" && req.method === "GET") {
+      return json(res, 200, remoteManager.getDiagnostics());
+    }
+    if (path === "/api/remote/events" && req.method === "GET") {
+      remoteManager.registerEvents(res, req);
+      return;
+    }
+    if (req.method === "POST") {
+      if (path === "/api/remote/login/browser") {
+        remoteManager.startBrowserLogin();
+        return json(res, 200, remoteManager.getSnapshot());
+      }
+      if (path === "/api/remote/login/device") {
+        remoteManager.startDeviceLogin();
+        return json(res, 200, remoteManager.getSnapshot());
+      }
+      if (path === "/api/remote/login/cancel") {
+        return json(res, 200, remoteManager.cancelLogin());
+      }
+      if (path === "/api/remote/logout") {
+        return json(res, 200, await remoteManager.logout());
+      }
+      if (path === "/api/remote/toggle") {
+        const body = await readJsonBody(req, 16 * 1024);
+        return json(res, 200, await remoteManager.setRemote(Boolean(body?.on)));
+      }
+      if (path === "/api/remote/shares") {
+        const body = await readJsonBody(req, 16 * 1024);
+        if (body?.action === "add") return json(res, 200, await remoteManager.addShare(body));
+        if (body?.action === "remove") return json(res, 200, await remoteManager.removeShare(String(body?.uid ?? "")));
+        return json(res, 400, { error: "action 必须为 add 或 remove" });
+      }
+      if (path === "/api/remote/devices/open") {
+        const body = await readJsonBody(req, 16 * 1024);
+        return json(res, 200, await remoteManager.openDevice(body));
+      }
+    }
+    if (path === "/api/remote/org-members" && req.method === "GET") {
+      return json(res, 200, { members: await remoteManager.listOrgMembers() });
+    }
+    if (path === "/api/remote/devices" && req.method === "GET") {
+      return json(res, 200, { devices: await remoteManager.listDevices() });
+    }
+    return json(res, 404, { error: "not found" });
+  } catch (e) {
+    const status = e?.statusCode ?? 500;
+    const code = typeof e?.code === "string" && !/^[A-Z]{2,}$/.test(e.code) ? e.code : undefined;
+    const explicitCode = e?.code === "PI_SHELL_NOT_ENABLED" ? e.code : code;
+    return json(res, status, { error: String(e?.message ?? e), ...(explicitCode ? { code: explicitCode } : {}) });
+  }
+}
+
+async function handleWatchPublicApi(req, res, url, path) {
+  try {
+    if (path === "/api/watch/redeem" && req.method === "POST") {
+      const body = await readJsonBody(req, 16 * 1024);
+      const token = typeof body?.token === "string" ? body.token : "";
+      if (!token) return json(res, 400, { error: "缺少围观 token" });
+      const isHttps = req.headers["x-forwarded-proto"] === "https" || String(req.headers.origin || "").startsWith("https:");
+      const out = await watchShare.redeem(token, isHttps);
+      if (!out) return json(res, 401, { error: "围观链接无效、已撤销或已过期", code: "WATCH_INVALID" });
+      return json(res, 200, { ok: true, info: out.info, ticket: out.ticket }, { headers: { "set-cookie": out.setCookie, "referrer-policy": "no-referrer" } });
+    }
+    if (path === "/api/watch/info" && req.method === "GET") {
+      const info = await watchShare.getInfo(req, url.searchParams.get("ticket"));
+      if (!info) return json(res, 401, { error: "围观凭证已失效", code: "WATCH_REAUTH" });
+      return json(res, 200, { info });
+    }
+    if (path === "/api/watch/events" && req.method === "GET") {
+      const ok = watchShare.openEvents(req, res, url.searchParams.get("ticket"));
+      if (!ok) return json(res, 401, { error: "围观凭证已失效", code: "WATCH_REAUTH" });
+      return;
+    }
+    return json(res, 404, { error: "not found" });
+  } catch (e) {
+    return json(res, e?.statusCode ?? 500, { error: String(e?.message ?? e) });
+  }
+}
+
+async function handleWatchAdminApi(req, res, path) {
+  if (!remoteManager.isOwnerRequest(req)) {
+    return json(res, 403, { error: "仅设备所有者可管理围观链接" });
+  }
+  try {
+    if (path === "/api/watch-share/create" && req.method === "POST") {
+      const body = await readJsonBody(req, 16 * 1024);
+      const rawFile = typeof body?.sessionFile === "string" ? body.sessionFile : "";
+      // findSessionDetailSource 会校验路径必须位于 sessions 目录内，防止指向任意文件
+      const s = rawFile ? await findSessionDetailSource(rawFile).catch(() => null) : null;
+      if (!s) return json(res, 404, { error: "会话不存在或不在会话目录内" });
+      const created = await watchShare.createLink({ sessionFile: s.file, ttlSeconds: body?.ttlSeconds, label: s.title || s.name || "" });
+      return json(res, 200, { id: created.id, token: created.token, urlPath: `/watch/${created.token}`, expiresAt: created.expiresAt });
+    }
+    if (path === "/api/watch-share/list" && req.method === "GET") {
+      return json(res, 200, { links: watchShare.listLinks() });
+    }
+    if (path === "/api/watch-share/revoke" && req.method === "POST") {
+      const body = await readJsonBody(req, 16 * 1024);
+      await watchShare.revokeLink(String(body?.id || ""));
+      return json(res, 200, { ok: true });
+    }
+    return json(res, 404, { error: "not found" });
+  } catch (e) {
+    return json(res, e?.statusCode ?? 500, { error: String(e?.message ?? e) });
+  }
+}
+
+function isWatchSandboxed(req, url) {
+  const relayKind = remoteManager.relayPrincipalKind(req);
+  const nonOwnerRelay = relayKind !== null && relayKind !== "owner";
+  return watchShare.hasWatchCredential(req, url) || nonOwnerRelay;
+}
+
 async function handleRequest(req, res, url, path) {
+  if (path === "/api/watch" || path.startsWith("/api/watch/")) {
+    return handleWatchPublicApi(req, res, url, path);
+  }
+  if (path === "/api/watch-share" || path.startsWith("/api/watch-share/")) {
+    return handleWatchAdminApi(req, res, path);
+  }
+  if (path === "/api/terminal/list" && req.method === "GET") {
+    return json(res, 200, { terminals: listTerminals(url.searchParams.get("cwd") || undefined) });
+  }
+  if (path === "/api/remote" || path.startsWith("/api/remote/")) {
+    return handleRemoteApi(req, res, path);
+  }
   if (path === "/api/rpc/events" && req.method === "GET") {
     res.writeHead(200, {
       "content-type": "text/event-stream; charset=utf-8",
@@ -3544,6 +3737,10 @@ server.on("request", async (req, res) => {
   if (path.startsWith("/api/") && !requestOriginAllowed(req, HOST)) {
     return json(res, 403, { error: "forbidden origin" });
   }
+  // 围观 cookie / 非 owner 中继身份沙箱：除 /api/watch/* 外的所有 API 一律拒绝（含 RPC 指令、终端、配置、其它会话）
+  if (isWatchSandboxed(req, url) && path.startsWith("/api/") && !path.startsWith("/api/watch/")) {
+    return json(res, 403, { error: "只读围观身份无权访问该接口", code: "WATCH_ONLY" });
+  }
   try {
     await handleRequest(req, res, url, path);
   } catch (e) {
@@ -3553,4 +3750,10 @@ server.on("request", async (req, res) => {
 });
 
 // 右侧面板终端（PTY over WebSocket）
-attachTerminal(server, HOST);
+attachTerminal(server, HOST, {
+  isForbidden: (req) => {
+    let u = null;
+    try { u = new URL(req.url || "/", `http://${req.headers.host || "127.0.0.1"}`); } catch (e) { void e; }
+    return isWatchSandboxed(req, u);
+  },
+});

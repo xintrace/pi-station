@@ -11,12 +11,14 @@ import {
   Bookmark,
   Check,
   ChevronDown,
+  Cloud,
   ChevronLeft,
   ChevronRight,
   Copy,
   Cpu,
   Download,
   Ellipsis,
+  ExternalLink,
   Eye,
   File,
   FileAudio,
@@ -31,6 +33,7 @@ import {
   Gauge,
   GitBranch,
   GitCompare,
+  Globe,
   Hash,
   Info,
   LayoutTemplate,
@@ -38,6 +41,7 @@ import {
   List,
   Lock,
   LockOpen,
+  LogOut,
   type LucideIcon,
   MessageSquare,
   MessageSquarePlus,
@@ -52,11 +56,13 @@ import {
   RotateCcw,
   Search,
   Settings,
+  ShieldCheck,
   Shrink,
   Square,
   SquareTerminal,
   Trash2,
   TriangleAlert,
+  Users,
   WandSparkles,
   Wrench,
   X,
@@ -133,6 +139,12 @@ export const SearchIcon = wrap(Search);
 export const MoreIcon = wrap(Ellipsis);
 export const SettingsIcon = wrap(Settings);
 export const CloseIcon = wrap(X);
+export const CloudIcon = wrap(Cloud);
+export const GlobeIcon = wrap(Globe);
+export const ExternalLinkIcon = wrap(ExternalLink);
+export const LogOutIcon = wrap(LogOut);
+export const ShieldIcon = wrap(ShieldCheck);
+export const UsersIcon = wrap(Users);
 export const ChevronDownIcon = wrap(ChevronDown);
 export const ChevronLeftIcon = wrap(ChevronLeft);
 export const ChevronRightIcon = wrap(ChevronRight);

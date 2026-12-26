@@ -22,12 +22,12 @@ import {
   PlusIcon,
   RestoreIcon,
   SearchIcon,
-  SettingsIcon,
   TrashIcon,
   WandSparklesIcon,
 } from "./Icons";
 import { useT } from "../i18n";
 import { SideLoading } from "./SideLoading";
+import { AccountFooter } from "./AccountFooter";
 
 interface SidebarProps {
   sessions: SessionSummary[];
@@ -50,7 +50,9 @@ interface SidebarProps {
   onExportJson: (session: SessionSummary) => void;
   onCloneSession: (session: SessionSummary) => void;
   onCollapse?: () => void;
-  onOpenSettings?: () => void;
+  onOpenSettings?: (tab?: "general" | "remote") => void;
+  /** 首次会话快照尚未返回时为 true，避免初次加载闪「暂无会话」 */
+  sessionsLoading?: boolean;
   /** 后台运行完成、尚未打开的会话文件（侧栏绿点提示） */
   doneFiles?: Set<string>;
   /** 点击全文搜索结果：打开会话并跳到对应条目 */
@@ -148,6 +150,7 @@ export function Sidebar({
   onCloneSession,
   onCollapse,
   onOpenSettings,
+  sessionsLoading = false,
   doneFiles,
   onJumpToMatch,
 }: SidebarProps) {
@@ -892,7 +895,8 @@ export function Sidebar({
             </div>
           );
         })}
-        {activeSessions.length === 0 && !kw && <div className="repo">{tr("暂无会话")}</div>}
+        {activeSessions.length === 0 && !kw && !sessionsLoading && <div className="repo">{tr("暂无会话")}</div>}
+        {activeSessions.length === 0 && !kw && sessionsLoading && <div className="repo">{tr("加载中…")}</div>}
         {kw && groups.size === 0 && filteredArchived.length === 0 && (
           <div className="repo">{tr("没有匹配的会话")}</div>
         )}
@@ -1284,19 +1288,7 @@ export function Sidebar({
         </div>
         );
       })()}
-      {onOpenSettings && (
-        <div className="sb-foot">
-          <button
-            type="button"
-            className="sb-settings"
-            title={tr("设置 (⌘,)")}
-            onClick={onOpenSettings}
-          >
-            <SettingsIcon size={14} />
-            <span>{tr("设置")}</span>
-          </button>
-        </div>
-      )}
+      {onOpenSettings && <AccountFooter onOpenSettings={onOpenSettings} />}
     </aside>
   );
 }

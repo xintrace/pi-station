@@ -118,7 +118,7 @@ function isMobileViewport(): boolean {
   return window.matchMedia(MOBILE_QUERY).matches;
 }
 
-const SETTINGS_TABS: readonly SettingsTab[] = ["general", "models", "agents", "mcp", "skills", "plugins"];
+const SETTINGS_TABS: readonly SettingsTab[] = ["general", "models", "agents", "mcp", "skills", "plugins", "remote"];
 
 /** 解析 `/settings[/tab]` 独立页面 URL；不是设置路径时返回 null */
 function parseSettingsPath(pathname: string): SettingsTab | null {
@@ -135,7 +135,7 @@ function settingsPathFor(tab: SettingsTab): string {
 
 export function App() {
   const tr = useT();
-  const { sessions, error } = useSessions();
+  const { sessions, error, loaded: sessionsLoaded } = useSessions();
   const {
     sbWidth,
     setSbWidth,
@@ -2450,6 +2450,11 @@ export function App() {
     const nextOutgoing = [...outgoingRef.current, optimistic];
     outgoingRef.current = nextOutgoing;
     setOutgoing(nextOutgoing);
+    // 引导模式 = 立即打断当前轮并发送；pi 原生 steer 只在工具调用之间插入，
+    // 模型长时间流式输出时会一直排队，这里改为先中断再把其余排队消息放回队列
+    const steerInterrupt = streaming && queueMode === "steer";
+    let steerInterrupted = false;
+    let priorQueue: { text: string; kind: "steer" | "followUp" }[] = [];
     setPinSignal((v) => v + 1);
     setInput("", cur.id);
     setImagesFor(cur.id, []);
@@ -2510,6 +2515,29 @@ export function App() {
       if (st.thinkingLevel) setThinkingLevel(String(st.thinkingLevel));
       await ensureHostOnFile(cwdToUse, targetFile, cur.file.endsWith(".jsonl") ? cur.file : targetFile);
 
+      if (steerInterrupt) {
+        steerInterrupted = true;
+        queueBusyRef.current = true;
+        try {
+          const data = await rpcClearQueue(cwdToUse, targetFile);
+          priorQueue = [
+            ...data.steering.map((text) => ({ text, kind: "steer" as const })),
+            ...data.followUp.map((text) => ({ text, kind: "followUp" as const })),
+          ];
+        } catch {
+          // 清空旧队列失败不阻断打断
+        }
+        try {
+          if (bashRunRef.current) {
+            await rpcCommand(cwdToUse, targetFile, { id: `abash-${Date.now()}`, type: "abort_bash" }).catch(() => null);
+          }
+          await rpcAbort(cwdToUse, targetFile);
+        } catch {
+          // 中断失败仍尝试发送，由 pi 的 prompt 校验兜底
+        }
+        if (activeRef.current?.id === cur.id) applyQueue([]);
+      }
+
       const res = await rpcCommand(cwdToUse, targetFile, {
         id: `prompt-${Date.now()}`,
         type: "prompt",
@@ -2523,7 +2551,7 @@ export function App() {
               })),
             }
           : {}),
-        ...(streaming ? { streamingBehavior: queueMode === "steer" ? "steer" : "followUp" } : {}),
+        ...(streaming && !steerInterrupt ? { streamingBehavior: queueMode === "steer" ? "steer" : "followUp" } : {}),
       });
       setPendingSend(false);
       if (res.success === false) {
@@ -2532,16 +2560,48 @@ export function App() {
         setEditCut(null);
         setInput((prev) => (prev.trim() ? prev : t), cur.id);
         restoreAttachments();
+        if (steerInterrupt) {
+          queueBusyRef.current = false;
+          queueMuteUntilRef.current = Date.now() + 120;
+        }
+        if (priorQueue.length > 0) {
+          const restoreTexts = priorQueue.map((item) => item.text);
+          setInput((prev) => (prev.trim() ? `${prev}\n${restoreTexts.join("\n")}` : restoreTexts.join("\n")), cur.id);
+        }
       } else {
         markOutgoing(outgoingId, "sent");
-        // prompt 被 pi 作为 steer/followUp 排队接收时，queue_update 可能先于响应到达；
-        // 响应后若本地队列已包含这条消息，立刻撤下乐观副本，只由排队卡片展示
-        if ((res.data as { disposition?: string } | undefined)?.disposition === "queued") {
+        if (steerInterrupt) {
+          // 新消息发出后，再把其余排队消息按原顺序放回 pi 队列
+          const requeuedSteering: string[] = [];
+          const requeuedFollowUp: string[] = [];
+          for (const item of priorQueue) {
+            const queued = await rpcQueueMessage(cwdToUse, targetFile, item.text, item.kind).catch(() => null);
+            if (!queued || queued.success === false) {
+              setInput((prev) => (prev.trim() ? `${prev}\n${item.text}` : item.text), cur.id);
+            } else if (item.kind === "steer") {
+              requeuedSteering.push(item.text);
+            } else {
+              requeuedFollowUp.push(item.text);
+            }
+          }
+          // 重新入队的 queue_update 可能在静默窗口内被丢弃，主动同步一次本地队列
+          if (activeRef.current?.id === cur.id) {
+            applyQueue(reconcileQueue([], requeuedSteering, requeuedFollowUp));
+          }
+          queueBusyRef.current = false;
+          queueMuteUntilRef.current = Date.now() + 120;
+        } else if ((res.data as { disposition?: string } | undefined)?.disposition === "queued") {
+          // prompt 被 pi 作为 steer/followUp 排队接收时，queue_update 可能先于响应到达；
+          // 响应后若本地队列已包含这条消息，立刻撤下乐观副本，只由排队卡片展示
           const queuedIds = queuedOutgoingIds([optimistic], queueRef.current);
           if (queuedIds.size > 0) setOutgoing((prev) => prev.filter((o) => !queuedIds.has(o.id)));
         }
       }
     } catch (e) {
+      if (steerInterrupted) {
+        queueBusyRef.current = false;
+        queueMuteUntilRef.current = Date.now() + 120;
+      }
       removeOutgoing(outgoingId);
       reportErr(e);
       setEditCut(null);
@@ -2550,6 +2610,10 @@ export function App() {
       setPendingSend(false);
       setInput((prev) => (prev.trim() ? prev : t), cur.id);
       restoreAttachments();
+      if (priorQueue.length > 0) {
+        const restoreTexts = priorQueue.map((item) => item.text);
+        setInput((prev) => (prev.trim() ? `${prev}\n${restoreTexts.join("\n")}` : restoreTexts.join("\n")), cur.id);
+      }
     }
   }
 
@@ -2976,8 +3040,9 @@ export function App() {
             onExportJson={(s) => void exportJsonSession(s)}
             onCloneSession={(s) => void cloneCurrentSession(s)}
             onCollapse={() => setSbOpen(false)}
-            onOpenSettings={() => {
-              openSettings();
+            sessionsLoading={!sessionsLoaded}
+            onOpenSettings={(tab) => {
+              openSettings(tab);
               if (isMobile) setSbOpen(false);
             }}
             onJumpToMatch={(file, entryId) => {
@@ -3151,7 +3216,10 @@ export function App() {
           <PiMissingBanner status={piStatus} checking={piChecking} onRecheck={() => void recheckPi()} />
         )}
         {(error || rpcError) && <div className="placeholder">{error ?? tr("RPC 错误：{error}", { error: String(rpcError) })}</div>}
-        {!error && !rpcError && !current && sessions.length === 0 && (
+        {!error && !rpcError && !current && sessions.length === 0 && !sessionsLoaded && (
+          <div className="placeholder">{tr("加载中…")}</div>
+        )}
+        {!error && !rpcError && !current && sessions.length === 0 && sessionsLoaded && (
           <EmptySessions
             piStatus={piStatus}
             sessionsRoot={serverInfo.sessionsRoot}

@@ -20,6 +20,7 @@ import {
   CheckIcon,
   ChevronLeftIcon,
   CloseIcon,
+  GlobeIcon,
   LayoutIcon,
   McpIcon,
   ModelIcon,
@@ -30,6 +31,7 @@ import {
 } from "./Icons";
 import { ManagePanels, type ManageTabKey } from "./ManagePanels";
 import { ModelsConfig } from "./ModelsConfig";
+import { RemoteSettings } from "./RemoteSettings";
 import { askConfirm } from "./ConfirmHost";
 import { ConfigDetailNavigationContext, type ConfigDetailNavigation } from "./SettingsUi";
 import { SettingSelect, type SettingOption } from "./SettingSelect";
@@ -84,7 +86,7 @@ interface SettingsDialogProps {
   onClose: () => void;
 }
 
-type Tab = "general" | ManageTabKey;
+type Tab = "general" | ManageTabKey | "remote";
 export type SettingsTab = Tab;
 
 const MANAGE_TAB_KEYS: string[] = ["models", "agents", "mcp", "skills", "plugins"];
@@ -289,6 +291,7 @@ const NAV_ITEMS: NavItem[] = [
   { key: "mcp", label: "MCP", icon: McpIcon },
   { key: "skills", label: "技能", icon: SkillIcon },
   { key: "plugins", label: "插件", icon: PluginIcon },
+  { key: "remote", label: "远程", icon: GlobeIcon },
 ];
 
 function isObj(v: unknown): v is Record<string, unknown> {
@@ -572,6 +575,7 @@ export function SettingsDialog({
   const isManageTab = isManageTabKey(tab);
   const isModelLibTab = tab === "models";
   const isConfigTab = tab === "general";
+  const isRemoteTab = tab === "remote";
 
   const manageNotify = useCallback((msg: string) => {
     setStatus(msg);
@@ -1626,6 +1630,8 @@ export function SettingsDialog({
         </div>
       </div>
     );
+  } else if (isRemoteTab) {
+    body = <RemoteSettings initialSessionFile={activeSession?.file ?? null} />;
   } else if (isManageTabKey(tab)) {
     if (manageLoading && !manageData) {
       bodyPlaceholder = true;
@@ -1754,7 +1760,7 @@ export function SettingsDialog({
           {status && !error && <div className="set-status" role="status"><CheckIcon size={14} />{status}</div>}
         </div>
 
-        {!isModelLibTab && (
+        {!isModelLibTab && !isRemoteTab && (
         <div className="set-foot">
           {isManageTab && !isModelLibTab && (
             <>
