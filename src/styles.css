@@ -187,7 +187,7 @@ button:focus-visible, textarea:focus-visible {
   border-radius: 4px 4px 0 0; color: var(--muted);
 }
 .main-tab:hover { background: var(--bg-hover); color: var(--text); }
-.main-tab.active { color: var(--text); border-bottom-color: var(--blue); }
+.main-tab.active { color: var(--text); }
 .main-tab-main:first-child .main-tab-select { padding-left: 12px; }
 /* 没有子对话标签时，主标签占满标签栏可用宽度，不因固定 max-width 提前省略标题 */
 .main-tabs > .main-tab:only-child { max-width: 100%; }
