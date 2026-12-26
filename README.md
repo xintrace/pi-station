@@ -146,6 +146,8 @@ Open via the sidebar **Settings** button or `⌘,` / `Ctrl+,`. The dialog suppor
 
 ### Remote Access & Radius Account (Optional)
 
+![piweb Remote settings panel with QR sign-in and watch sharing](https://xintrace.github.io/piweb/screenshots/remote-panel.webp)
+
 piweb runs in **pure local mode by default**: it binds `127.0.0.1:30142`, never contacts any cloud, never shows login prompts, and works identically to a local-only install until you opt in to Radius.
 
 - **Account footer menu (bottom-left sidebar)**:

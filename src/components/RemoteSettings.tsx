@@ -433,7 +433,7 @@ export function RemoteSettings({ initialSessionFile = null }: RemoteSettingsProp
                 </button>
                 <a className="btn" href={remote.origin} target="_blank" rel="noopener noreferrer">{tr("打开")}</a>
               </div>
-              <p className="rmc-hint">未登录授权的设备直接打开此地址会被网关拦截（401），请让其他设备用下方的登录二维码扫码进入。</p>
+              <p className="rmc-hint">{tr("未登录授权的设备直接打开此地址会被网关拦截（401），请让其他设备用下方的登录二维码扫码进入。")}</p>
             </div>
           )}
 
@@ -565,7 +565,7 @@ export function RemoteSettings({ initialSessionFile = null }: RemoteSettingsProp
                     </div>
                     <div className="rmc-hint">{tr("有效至 {time}", { time: new Date(item.expiresAt).toLocaleString() })}</div>
                   </div>
-                  <button type="button" className="btn" disabled={watchBusy} onClick={() => void handleRevokeWatch(item.id)}>{tr("撤销")}</button>
+                  <button type="button" className="btn" disabled={watchBusy} onClick={() => void handleRevokeWatch(item.id)}>{tr("撤销此链接")}</button>
                 </div>
               );
             })}

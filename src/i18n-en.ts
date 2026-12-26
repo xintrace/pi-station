@@ -1649,4 +1649,6 @@ export const EN: Record<string, string> = {
   "或粘贴用户 ID / 分享名片": "Or paste user ID / invite card",
   "粘贴对方的 usr_… ID": "Paste their usr_… ID",
   "点「连接并控制」在新标签页打开对方的 piweb，所有命令都在对方机器上执行。": "Clicking Connect opens their piweb in a new tab; all commands run on their machine.",
+  "未登录授权的设备直接打开此地址会被网关拦截（401），请让其他设备用下方的登录二维码扫码进入。": "Devices without sign-in are blocked by the gateway (401) when opening this URL. Have them scan the sign-in QR code below instead.",
+  "撤销此链接": "Revoke",
 };

@@ -361,8 +361,39 @@ html[lang="en"] .rhead h2 { font-family: var(--serif-en); letter-spacing: -0.015
 .rtable td { padding: 14px 16px 14px 0; border-bottom: 1px solid var(--line-2); vertical-align: top; color: var(--ink-2); }
 .rtable td:first-child { color: var(--ink); font-weight: 500; white-space: nowrap; padding-right: 24px; }
 .rtable td code { font-size: 11.5px; }
+.rgal { margin-top: clamp(40px, 5vw, 56px); display: flex; flex-direction: column; gap: clamp(30px, 4.2vw, 44px); }
+.gpair { display: grid; gap: clamp(26px, 4vw, 44px); align-items: start; }
+.gpair.a { grid-template-columns: 1.35fr 1fr; }
+.gpair.b { grid-template-columns: 1.85fr 1fr; }
+.gcard { margin: 0; }
+.gframe {
+  background: #fff; border: 1px solid rgba(70, 55, 35, 0.14); border-radius: 12px; overflow: hidden;
+  box-shadow: 0 28px 56px -38px rgba(50, 38, 18, 0.38), 0 8px 18px -14px rgba(50, 38, 18, 0.18);
+}
+.gframe a { display: block; }
+.gframe img { display: block; width: 100%; height: auto; transition: transform 0.35s ease; }
+.gframe a:hover img { transform: scale(1.012); }
+.gmenu-box {
+  background: #fbfaf6; border: 1px solid var(--line-2); border-radius: 14px; padding: 24px 16px;
+  display: flex; justify-content: center;
+}
+.gmenu-box a { display: block; }
+.gmenu-box img { display: block; width: min(100%, 232px); height: auto; border-radius: 10px; box-shadow: 0 14px 28px -18px rgba(30, 24, 14, 0.35); }
+.phone {
+  margin: 0 auto; width: min(100%, 252px); background: #1c1a15; border-radius: 36px; padding: 9px;
+  box-shadow: 0 30px 56px -28px rgba(30, 24, 14, 0.5), 0 0 0 1px rgba(31, 29, 24, 0.12);
+}
+.phone-bar { height: 18px; display: flex; align-items: center; justify-content: center; }
+.phone-bar i { width: 62px; height: 5px; border-radius: 3px; background: rgba(255, 255, 255, 0.18); display: block; }
+.phone-screen { border-radius: 27px; overflow: hidden; background: #fff; }
+.phone-screen img { display: block; width: 100%; height: auto; }
+.gcap { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-top: 11px; font-family: var(--mono); font-size: 10.5px; line-height: 1.7; color: var(--faint); }
+.gcap b { color: var(--accent); font-weight: 400; margin-right: 8px; }
+.gcap-tag { flex: none; }
+
 @media (max-width: 900px) {
-  .rgrid { grid-template-columns: 1fr; gap: 34px; }
+  .rgrid, .gpair.a, .gpair.b { grid-template-columns: 1fr; }
+  .gpair { gap: 30px; }
 }
 @media (max-width: 600px) {
   .rtable td:first-child { white-space: normal; min-width: 96px; }
@@ -552,6 +583,38 @@ html[lang="en"] .rhead h2 { font-family: var(--serif-en); letter-spacing: -0.015
           </div>
         </div>
 
+        <div class="rgal">
+          <figure class="gcard">
+            <div class="gframe"><a href="screenshots/remote-panel.webp" target="_blank" rel="noopener"><img src="screenshots/remote-panel.webp" loading="lazy" decoding="async" data-i18n-alt="gal.1.alt" alt="Remote settings panel with Radius account, public URL and auto-refreshing sign-in QR code" /></a></div>
+            <figcaption class="gcap"><span data-i18n="gal.1.cap"><b>Fig. 02</b>设置 → 远程：公网地址、在线开关与每 40 秒自动换新的登录二维码。</span><span class="gcap-tag" data-i18n="shot.demo">演示数据</span></figcaption>
+          </figure>
+
+          <div class="gpair a">
+            <figure class="gcard">
+              <div class="gframe"><a href="screenshots/remote-share.webp" target="_blank" rel="noopener"><img src="screenshots/remote-share.webp" loading="lazy" decoding="async" data-i18n-alt="gal.2.alt" alt="Read-only watch share card with live viewer count and revoke button" /></a></div>
+              <figcaption class="gcap"><span data-i18n="gal.2.cap"><b>Fig. 03</b>生成只读链接：实时显示正在观看人数，随时一键撤销。</span><span class="gcap-tag" data-i18n="shot.demo">演示数据</span></figcaption>
+            </figure>
+            <figure class="gcard">
+              <div class="gmenu-box"><a href="screenshots/account-menu.webp" target="_blank" rel="noopener"><img src="screenshots/account-menu.webp" loading="lazy" decoding="async" data-i18n-alt="gal.3.alt" alt="Bottom-left account menu with online status and remote link copy actions" /></a></div>
+              <figcaption class="gcap"><span data-i18n="gal.3.cap"><b>Fig. 04</b>左下角账户菜单：查看在线状态、复制远程链接与分享名片。</span><span class="gcap-tag" data-i18n="shot.demo">演示数据</span></figcaption>
+            </figure>
+          </div>
+
+          <div class="gpair b">
+            <figure class="gcard">
+              <div class="gframe"><a href="screenshots/watch-desktop.webp" target="_blank" rel="noopener"><img src="screenshots/watch-desktop.webp" loading="lazy" decoding="async" data-i18n-alt="gal.4.alt" alt="Desktop read-only watch page showing conversation and tool cards without a composer" /></a></div>
+              <figcaption class="gcap"><span data-i18n="gal.4.cap"><b>Fig. 05</b>朋友打开的只读围观页：只有对话与工具进度，没有输入框与终端。</span><span class="gcap-tag" data-i18n="shot.demo">演示数据</span></figcaption>
+            </figure>
+            <figure class="gcard">
+              <div class="phone">
+                <div class="phone-bar"><i aria-hidden="true"></i></div>
+                <a class="phone-screen" href="screenshots/watch-mobile.webp" target="_blank" rel="noopener" style="display:block"><img src="screenshots/watch-mobile.webp" loading="lazy" decoding="async" data-i18n-alt="gal.5.alt" alt="Mobile read-only watch page" /></a>
+              </div>
+              <figcaption class="gcap"><span data-i18n="gal.5.cap"><b>Fig. 06</b>手机上同样清晰：实时同步，剩余时间一目了然。</span><span class="gcap-tag" data-i18n="shot.demo">演示数据</span></figcaption>
+            </figure>
+          </div>
+        </div>
+
         <div class="rtable-wrap">
           <table class="rtable">
             <thead>
@@ -641,6 +704,17 @@ html[lang="en"] .rhead h2 { font-family: var(--serif-en); letter-spacing: -0.015
       "hero.meta": "Node.js ≥ 20.11 · 需要 pi CLI · MIT 开源 · 默认仅监听 127.0.0.1:30142",
       "shot.cap":
         '<span><b>Fig. 01</b>pi web 工作台 —— 会话、消息与 Git diff，都在一页里。</span><span>演示数据</span>',
+      "shot.demo": "演示数据",
+      "gal.1.cap": "<b>Fig. 02</b>设置 → 远程：公网地址、在线开关与每 40 秒自动换新的登录二维码。",
+      "gal.1.alt": "远程设置面板：Radius 账号、公网地址与自动换新的登录二维码",
+      "gal.2.cap": "<b>Fig. 03</b>生成只读链接：实时显示正在观看人数，随时一键撤销。",
+      "gal.2.alt": "只读围观分享卡片：实时观看人数与撤销按钮",
+      "gal.3.cap": "<b>Fig. 04</b>左下角账户菜单：查看在线状态、复制远程链接与分享名片。",
+      "gal.3.alt": "左下角账户菜单：远程在线状态、复制远程打开链接与分享名片",
+      "gal.4.cap": "<b>Fig. 05</b>朋友打开的只读围观页：只有对话与工具进度，没有输入框与终端。",
+      "gal.4.alt": "桌面端只读围观页：展示对话与工具卡片，无输入框与终端",
+      "gal.5.cap": "<b>Fig. 06</b>手机上同样清晰：实时同步，剩余时间一目了然。",
+      "gal.5.alt": "手机端只读围观页",
       "feat.kicker": "少即是多",
       "feat.h2": "不打扰，<br />但该有的都在。",
       "feat.1.title": "读真实的会话",
@@ -696,6 +770,17 @@ html[lang="en"] .rhead h2 { font-family: var(--serif-en); letter-spacing: -0.015
       "hero.meta": "Node.js ≥ 20.11 · requires the pi CLI · MIT licensed · binds 127.0.0.1:30142 by default",
       "shot.cap":
         '<span><b>Fig. 01</b>The pi web workbench — sessions, messages and git diffs on one page.</span><span>Demo data</span>',
+      "shot.demo": "Demo data",
+      "gal.1.cap": "<b>Fig. 02</b>Settings → Remote: public URL, online switch, and a sign-in QR code that refreshes every 40s.",
+      "gal.1.alt": "Remote settings panel: Radius account, public URL and auto-refreshing sign-in QR code",
+      "gal.2.cap": "<b>Fig. 03</b>Share a watch link: live viewer count and one-click revoke anytime.",
+      "gal.2.alt": "Read-only watch share card with live viewer count and Revoke button",
+      "gal.3.cap": "<b>Fig. 04</b>Bottom-left account menu: online status, copy remote open link and invite card.",
+      "gal.3.alt": "Bottom-left account menu with online status, remote link and invite card actions",
+      "gal.4.cap": "<b>Fig. 05</b>The watch page friends open: live conversation and tools — no composer, no terminal.",
+      "gal.4.alt": "Desktop read-only watch page with conversation and tool cards, no composer or terminal",
+      "gal.5.cap": "<b>Fig. 06</b>Just as clear on a phone: live sync and time left right in view.",
+      "gal.5.alt": "Mobile read-only watch page",
       "feat.kicker": "Less is more",
       "feat.h2": "Unobtrusive,<br />but nothing missing.",
       "feat.1.title": "Reads real sessions",
@@ -805,6 +890,10 @@ html[lang="en"] .rhead h2 { font-family: var(--serif-en); letter-spacing: -0.015
     document.querySelectorAll("[data-i18n-title]").forEach((node) => {
       const value = t(node.dataset.i18nTitle);
       if (value) node.title = value;
+    });
+    document.querySelectorAll("[data-i18n-alt]").forEach((node) => {
+      const value = t(node.dataset.i18nAlt);
+      if (value) node.alt = value;
     });
     document.querySelectorAll("[data-copy]").forEach((btn) => {
       clearTimeout(btn._t);

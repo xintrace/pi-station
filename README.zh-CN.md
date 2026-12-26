@@ -146,6 +146,8 @@ piweb --help             # 查看完整帮助
 
 ### 远程访问与 Radius 账号（可选）
 
+![piweb 远程设置面板：登录二维码与只读围观分享](https://xintrace.github.io/piweb/screenshots/remote-panel.webp)
+
 piweb 默认处于**纯本地模式**：只监听 `127.0.0.1:30142`，不弹登录提示、不连接任何云端；只有你主动登录并开启后才会建立远程通道。
 
 - **左下角账户菜单**：
