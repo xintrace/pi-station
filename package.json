@@ -1,6 +1,6 @@
 {
   "name": "@xintrace/piweb",
-  "version": "0.0.7",
+  "version": "0.1.0",
   "type": "module",
   "description": "piweb — a lightweight, light-themed local web client for the pi coding agent",
   "license": "MIT",
@@ -51,10 +51,12 @@
   },
   "dependencies": {
     "node-pty": "^1.1.0",
+    "qrcode": "^1.5.4",
     "ws": "^8.23.4"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.12",
+    "@types/qrcode": "^1.5.6",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.4.0",
