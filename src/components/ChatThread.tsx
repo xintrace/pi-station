@@ -1326,6 +1326,14 @@ export function ChatThread({
     setRailFocus(false);
   }, [sessionId]);
 
+  // 切换会话时回到新会话底部（此前切换会卸载重挂 ChatThread，缓存后需要显式重置）
+  useEffect(() => {
+    pinnedRef.current = true;
+    setAtBottom(true);
+    const el = scrollRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [sessionId]);
+
   useEffect(() => {
     if (!sessionId) return;
     try {

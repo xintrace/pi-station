@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type ComponentType, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ComponentType, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
   fetchConfigBackup,
@@ -17,8 +17,8 @@ import {
   AgentIcon,
   AlertIcon,
   ArrowRightIcon,
-  BulbIcon,
   CheckIcon,
+  ChevronLeftIcon,
   CloseIcon,
   LayoutIcon,
   McpIcon,
@@ -31,6 +31,7 @@ import {
 import { ManagePanels, type ManageTabKey } from "./ManagePanels";
 import { ModelsConfig } from "./ModelsConfig";
 import { askConfirm } from "./ConfirmHost";
+import { ConfigDetailNavigationContext, type ConfigDetailNavigation } from "./SettingsUi";
 import { SettingSelect, type SettingOption } from "./SettingSelect";
 import { useT, useLangPreference, setLangPreference, translate, getLang, translateServerError } from "../i18n";
 import {
@@ -74,17 +75,23 @@ interface SettingsDialogProps {
   chatWidth: number;
   /** 打开时默认定位的页签（如引导页结束后的「模型」） */
   initialTab?: Tab;
+  /** 手机端独立页面模式：全屏铺满、无遮罩，不再以弹窗呈现 */
+  page?: boolean;
+  /** 切换页签时通知父组件（用于同步 URL） */
+  onTabChange?: (tab: Tab) => void;
   onApplyStation: (patch: StationPrefsPatch) => void;
   onClose: () => void;
 }
 
 type Tab = "general" | ManageTabKey;
+export type SettingsTab = Tab;
 
 const MANAGE_TAB_KEYS: string[] = ["models", "agents", "mcp", "skills", "plugins"];
+const noopDetailTitle = () => {};
 function isManageTabKey(tab: Tab): tab is ManageTabKey {
   return MANAGE_TAB_KEYS.includes(tab);
 }
-type FieldKind = "text" | "select" | "tri" | "number" | "model" | "tools";
+type FieldKind = "text" | "select" | "tri" | "number" | "tools";
 
 interface FieldDef {
   path: string;
@@ -120,17 +127,6 @@ const UNSET_OPTION: SettingOption = {
   label: "继承默认",
   sub: "沿用上级配置或默认值",
 };
-
-const THINKING_OPTIONS: SettingOption[] = [
-  UNSET_OPTION,
-  { value: "off", label: "关闭（off）" },
-  { value: "minimal", label: "最低（minimal）" },
-  { value: "low", label: "低（low）" },
-  { value: "medium", label: "中（medium）" },
-  { value: "high", label: "高（high）" },
-  { value: "xhigh", label: "很高（xhigh）", sub: "部分模型支持" },
-  { value: "max", label: "最高（max）", sub: "部分模型支持" },
-];
 
 const TRANSPORT_OPTIONS: SettingOption[] = [
   UNSET_OPTION,
@@ -172,23 +168,6 @@ const CODEMODE_OPTIONS: SettingOption[] = [
   { value: "only", label: "only", sub: "仅能通过脚本调用工具" },
 ];
 
-// 默认模型字段合并进「模型」页面上方
-const MODEL_DEFAULT_FIELDS: FieldDef[] = [
-  {
-    path: "defaultModel",
-    label: "默认模型",
-    kind: "model",
-    wide: true,
-    hint: "新会话默认模型；不改变当前会话。",
-  },
-  {
-    path: "defaultThinkingLevel",
-    label: "默认思考强度",
-    kind: "select",
-    options: THINKING_OPTIONS,
-    hint: "新会话默认强度；模型不支持时自动降级。",
-  },
-];
 
 const SESSION_ADVANCED_FIELDS: FieldDef[] = [
   {
@@ -366,12 +345,6 @@ function setPath(obj: Record<string, unknown>, path: string, value: unknown): Re
   return root;
 }
 
-function modelCombo(settings: Record<string, unknown>): { provider: string; model: string } {
-  const provider = typeof settings.defaultProvider === "string" ? settings.defaultProvider : "";
-  const model = typeof settings.defaultModel === "string" ? settings.defaultModel : "";
-  return { provider, model };
-}
-
 function resolveToolList(list: unknown, base: string[]): string[] {
   if (!Array.isArray(list)) return base.slice();
   const entries = list.filter(
@@ -415,15 +388,6 @@ function sourceLabel(
 ): string {
   if (!data || field.kind === "tools") return "";
   const ownScope = scope === "project" ? g("项目级") : g("用户级");
-  if (field.kind === "model") {
-    const current = modelCombo(draft);
-    if (current.model || current.provider) return ownScope;
-    if (scope === "project") {
-      const user = modelCombo(data.user.settings);
-      if (user.model || user.provider) return g("继承用户级");
-    }
-    return "";
-  }
   if (hasPath(draft, field.path)) return ownScope;
   if (scope === "project" && hasPath(data.user.settings, field.path)) return g("继承用户级");
   return "";
@@ -433,12 +397,6 @@ function fieldInputValue(field: FieldDef, value: unknown): string {
   if (field.kind === "number") return typeof value === "number" ? String(value) : "";
   return typeof value === "string" ? value : "";
 }
-
-const MODEL_UNSET_OPTION: SettingOption = {
-  value: "",
-  label: "自动选择",
-  sub: "由 pi 自动选择可用模型",
-};
 
 interface ChangeRow {
   path: string;
@@ -455,15 +413,12 @@ interface SavePayload {
 }
 
 const FIELD_BY_PATH = new Map<string, FieldDef>();
-for (const field of MODEL_DEFAULT_FIELDS) FIELD_BY_PATH.set(field.path, field);
 for (const field of [...SESSION_FIELDS, ...TOOL_FIELDS]) FIELD_BY_PATH.set(field.path, field);
 for (const group of GENERAL_ADVANCED_GROUPS) {
   for (const field of group.fields) FIELD_BY_PATH.set(field.path, field);
 }
 for (const field of NETWORK_FIELDS) FIELD_BY_PATH.set(field.path, field);
 const EXTRA_FIELD_LABELS: Record<string, string> = {
-  defaultProvider: "默认 Provider（defaultProvider）",
-  defaultModel: "默认模型（defaultModel）",
   "compaction.enabled": "自动压缩上下文",
   "compaction.reserveTokens": "触发压缩预留 tokens",
   "compaction.keepRecentTokens": "压缩后保留 tokens",
@@ -533,20 +488,11 @@ function isFieldModified(
   draft: Record<string, unknown>,
   base: Record<string, unknown>,
 ): boolean {
-  if (field.kind === "model") {
-    const a = modelCombo(draft);
-    const b = modelCombo(base);
-    return a.provider !== b.provider || a.model !== b.model;
-  }
   return JSON.stringify(getPath(draft, field.path) ?? null) !==
     JSON.stringify(getPath(base, field.path) ?? null);
 }
 
 function hasExplicitField(field: FieldDef, draft: Record<string, unknown>): boolean {
-  if (field.kind === "model") {
-    const combo = modelCombo(draft);
-    return Boolean(combo.provider || combo.model);
-  }
   return hasPath(draft, field.path);
 }
 
@@ -566,6 +512,8 @@ export function SettingsDialog({
   fontSize,
   chatWidth,
   initialTab,
+  page = false,
+  onTabChange,
   onApplyStation,
   onClose,
 }: SettingsDialogProps) {
@@ -581,6 +529,14 @@ export function SettingsDialog({
   );
   const [dirty, setDirty] = useState(false);
   const [manageDirty, setManageDirty] = useState<Record<string, boolean>>({});
+  // 窄屏模型/配置面板的「列表 / 详情」单栏导航（回调保持稳定，避免子组件 effect 重跑）
+  const [detailOpen, setDetailOpen] = useState(false);
+  const openDetail = useCallback(() => setDetailOpen(true), []);
+  const closeDetail = useCallback(() => setDetailOpen(false), []);
+  const detailNav = useMemo<ConfigDetailNavigation>(
+    () => ({ detailOpen, openDetail, closeDetail, reportDetailTitle: noopDetailTitle }),
+    [detailOpen, openDetail, closeDetail],
+  );
   const [loading, setLoading] = useState(!initialCached);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -630,7 +586,7 @@ export function SettingsDialog({
     try {
       const res = await fetchManageOverview(cwd);
       setManageData(res);
-      // 关闭/启用模型会改变默认模型候选，同步刷新候选列表（不改动未保存的草稿）
+      // 关闭/启用模型会改变可用模型列表，同步刷新候选（不改动未保存的草稿）
       void fetchConfigSettings(cwd)
         .then((cfg) => {
           setData((prev) => (prev ? { ...prev, models: cfg.models, modelsSource: cfg.modelsSource } : prev));
@@ -805,7 +761,9 @@ export function SettingsDialog({
         // 丢弃旧页草稿后清掉对应脏标记
         setManageDirty((prev) => (prev[tab] ? { ...prev, [tab]: false } : prev));
       }
+      setDetailOpen(false);
       setTab(next);
+      onTabChange?.(next);
     };
     if (!currentDirty) {
       performSwitch();
@@ -860,32 +818,6 @@ export function SettingsDialog({
     setAdvancedOpen((prev) => ({ ...prev, [key]: !currentOpen }));
   }
 
-  function updateModel(value: string) {
-    let provider = "";
-    let model = "";
-    if (value) {
-      try {
-        const parsed: unknown = JSON.parse(value);
-        if (
-          Array.isArray(parsed) &&
-          typeof parsed[0] === "string" &&
-          typeof parsed[1] === "string"
-        ) {
-          provider = parsed[0];
-          model = parsed[1];
-        }
-      } catch {
-        return;
-      }
-    }
-    setDraft((prev) => {
-      let next = setPath(prev, "defaultModel", model || undefined);
-      next = setPath(next, "defaultProvider", provider || undefined);
-      return next;
-    });
-    markChanged();
-  }
-
   function inheritedTools(): string[] {
     if (scope !== "project") return PI_DEFAULT_TOOLS.slice();
     return resolveToolList(data?.user.settings.defaultTools, PI_DEFAULT_TOOLS);
@@ -912,15 +844,7 @@ export function SettingsDialog({
   }
 
   function resetField(field: FieldDef) {
-    if (field.kind === "model") {
-      setDraft((prev) => {
-        let next = setPath(prev, "defaultModel", undefined);
-        next = setPath(next, "defaultProvider", undefined);
-        return next;
-      });
-    } else {
-      setDraft((prev) => setPath(prev, field.path, undefined));
-    }
+    setDraft((prev) => setPath(prev, field.path, undefined));
     markChanged();
   }
 
@@ -1136,7 +1060,7 @@ export function SettingsDialog({
         </fieldset>
         <span className="set-head-spacer" />
         {extraActions}
-        {(isConfigTab || isModelLibTab) && currentFile?.exists && (
+        {isConfigTab && currentFile?.exists && (
           <button
             type="button"
             className="set-mini-btn"
@@ -1179,42 +1103,6 @@ export function SettingsDialog({
     );
   }
 
-  function renderModelSelect() {
-    const current = modelCombo(draft);
-    const currentValue = current.model ? JSON.stringify([current.provider, current.model]) : "";
-    const options = new Map<string, SettingOption>();
-    const off = new Set(manageData?.models.disabledModels ?? []);
-    for (const m of data?.models ?? []) {
-      if (off.has(`${m.provider}/${m.id}`)) continue;
-      const value = JSON.stringify([m.provider, m.id]);
-      const displayName = m.name && m.name !== m.id ? m.name : m.id;
-      options.set(value, {
-        value,
-        label: displayName,
-        sub: m.provider ? `${m.provider} / ${m.id}` : m.id,
-        group: m.provider || tr("其他"),
-      });
-    }
-    if (current.model && !options.has(currentValue)) {
-      options.set(currentValue, {
-        value: currentValue,
-        label: current.model,
-        sub: current.provider ? tr("当前 provider：{provider}", { provider: current.provider }) : tr("当前值不在候选列表中"),
-        group: current.provider || tr("当前值"),
-      });
-    }
-    return (
-      <SettingSelect
-        value={currentValue}
-        options={[MODEL_UNSET_OPTION, ...options.values()]}
-        onChange={updateModel}
-        ariaLabel="默认模型"
-        leading={<ModelIcon />}
-        searchable
-      />
-    );
-  }
-
   function renderToolChips() {
     const inherited = inheritedTools();
     const selected = new Set(resolveToolList(draft.defaultTools, inherited));
@@ -1252,18 +1140,13 @@ export function SettingsDialog({
     const value = getPath(draft, field.path);
     const disabled = Boolean(field.userOnly && scope === "project");
     const src = disabled ? tr("仅用户级可配置") : sourceLabel(field, data, draft, scope);
-    const wide = Boolean(field.wide) || field.kind === "tools" || field.kind === "model";
+    const wide = Boolean(field.wide) || field.kind === "tools";
     const modified = isFieldModified(field, draft, baseRef.current);
     const explicit = hasExplicitField(field, draft);
     const hint = tr(field.hint);
-    let leading: ReactNode;
-    if (field.path === "defaultThinkingLevel") leading = <BulbIcon />;
-    else if (field.path === "defaultModel") leading = <ModelIcon />;
 
     let control: ReactNode;
-    if (field.kind === "model") {
-      control = renderModelSelect();
-    } else if (field.kind === "tools") {
+    if (field.kind === "tools") {
       control = renderToolChips();
     } else if (field.kind === "tri") {
       const on = Boolean(effectiveFieldValue(field));
@@ -1290,7 +1173,6 @@ export function SettingsDialog({
           options={field.options ?? [UNSET_OPTION]}
           onChange={(next) => updateField(field, next)}
           ariaLabel={field.label}
-          leading={leading}
         />
       );
     } else {
@@ -1707,20 +1589,6 @@ export function SettingsDialog({
   else if (isModelLibTab) {
     body = (
       <div className="mg-model-lib-page">
-        {data && (
-          <div className="mg-model-top">
-            {renderScopeRow()}
-            {renderTrustBanner()}
-            {currentFile?.error && (
-              <div className="set-banner warn">
-                {tr("settings.json 解析失败：{error}", { error: currentFile.error })}
-              </div>
-            )}
-            <div className="set-fields mg-default-model-fields">
-              {MODEL_DEFAULT_FIELDS.map(renderField)}
-            </div>
-          </div>
-        )}
         <div className="mg-lib-section models-config-host">
           <ModelsConfig
             embedded
@@ -1759,17 +1627,35 @@ export function SettingsDialog({
 
   return (
     <div
-      className="set-backdrop"
+      className={`set-backdrop${page ? " set-page" : ""}`}
       style={{ "--set-sidebar": `${sidebarOffset}px` } as CSSProperties}
     >
-      <button
-        type="button"
-        className="set-backdrop-hit"
-        aria-label={tr("关闭设置")}
-        onClick={requestClose}
-      />
-      <div className="set-dialog" role="dialog" aria-modal="true" aria-label={tr("设置")}>
+      {!page && (
+        <button
+          type="button"
+          className="set-backdrop-hit"
+          aria-label={tr("关闭设置")}
+          onClick={requestClose}
+        />
+      )}
+      <div
+        className="set-dialog"
+        role={page ? "region" : "dialog"}
+        aria-modal={page ? undefined : "true"}
+        aria-label={tr("设置")}
+      >
         <div className="set-head">
+          {page && (
+            <button
+              type="button"
+              className="icon-btn set-back"
+              onClick={requestClose}
+              aria-label={tr("返回")}
+              title={tr("返回")}
+            >
+              <ChevronLeftIcon size={20} />
+            </button>
+          )}
           <span className="set-title">{tr("设置")}</span>
           <nav className="set-tabs" aria-label={tr("设置导航")}>
             {NAV_ITEMS.map((item) => {
@@ -1807,11 +1693,13 @@ export function SettingsDialog({
                 bodyPlaceholder ? "set-body-placeholder" : ""
               }`}
             >
-              {body}
+              <ConfigDetailNavigationContext.Provider value={detailNav}>
+                {body}
+              </ConfigDetailNavigationContext.Provider>
             </div>
 
             {isConfigTab && renderRestorePanel()}
-            {(isConfigTab || isModelLibTab) && !restoreCandidate && renderRestart()}
+            {isConfigTab && !restoreCandidate && renderRestart()}
 
             <div className="set-feedback">
           {error && (
@@ -1840,7 +1728,8 @@ export function SettingsDialog({
           {status && !error && <div className="set-status" role="status"><CheckIcon size={14} />{status}</div>}
         </div>
 
-        <div className="set-foot" style={isModelLibTab && !dirty ? { display: "none" } : undefined}>
+        {!isModelLibTab && (
+        <div className="set-foot">
           {isManageTab && !isModelLibTab && (
             <>
               {manageReloadHint && (
@@ -1863,35 +1752,31 @@ export function SettingsDialog({
               </button>
             </>
           )}
-          {(isConfigTab || isModelLibTab) && (
+          {isConfigTab && (
             <>
               <span className="set-foot-spacer" />
-              {(!isModelLibTab || dirty) && (
-                <>
-                  <button type="button" className="btn" onClick={requestClose}>
-                    {tr(isModelLibTab ? "关闭" : "取消")}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn primary"
-                    disabled={
-                      loading ||
-                      saving ||
-                      !data ||
-                      !dirty ||
-                      Boolean(restoreCandidate) ||
-                      (scope === "project" && !data.project)
-                    }
-                    onClick={prepareSave}
-                    title={isModelLibTab ? tr("保存上方默认模型设置到 settings.json") : undefined}
-                  >
-                    {saving ? tr("保存中…") : tr("保存")}
-                  </button>
-                </>
-              )}
+              <button type="button" className="btn" onClick={requestClose}>
+                {tr("取消")}
+              </button>
+              <button
+                type="button"
+                className="btn primary"
+                disabled={
+                  loading ||
+                  saving ||
+                  !data ||
+                  !dirty ||
+                  Boolean(restoreCandidate) ||
+                  (scope === "project" && !data.project)
+                }
+                onClick={prepareSave}
+              >
+                {saving ? tr("保存中…") : tr("保存")}
+              </button>
             </>
           )}
         </div>
+        )}
       </div>
     </div>
     </div>
@@ -1923,11 +1808,19 @@ function HintDot({ text }: { text: string }) {
   useEffect(() => {
     if (!isOpen) return;
     const hide = () => setPos(null);
+    // 手机端点击空白处 / 其他控件时关闭气泡（触摸不会让按钮 blur）
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (target && btnRef.current?.contains(target)) return;
+      setPos(null);
+    };
     window.addEventListener("scroll", hide, true);
     window.addEventListener("resize", hide);
+    document.addEventListener("pointerdown", onPointerDown, true);
     return () => {
       window.removeEventListener("scroll", hide, true);
       window.removeEventListener("resize", hide);
+      document.removeEventListener("pointerdown", onPointerDown, true);
     };
   }, [isOpen]);
 

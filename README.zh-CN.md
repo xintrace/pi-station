@@ -129,11 +129,11 @@ piweb --help             # 查看完整帮助
 
 - **设置编辑**（会话 / 工具 / 通知 / 界面）：
   - 支持用户级 `~/.pi/agent/settings.json` 与项目级 `<cwd>/.pi/settings.json`，依据 `trust.json` 显示信任状态，并对仅限用户的键施加项目作用域限制。
-  - 每个字段展示说明、实时来源 / 生效值以及修改指示点；已配置字段提供**清除**以恢复继承/默认值。默认工具使用 `+/-` chip 语义；下拉框使用统一的浮动 `SettingSelect` 样式，默认模型选项可搜索并按 provider 分组，在宿主运行时依据 `get_available_models` 校准（否则回退到 `models.json` / 模型缓存并标注来源）。
+  - 每个字段展示说明、实时来源 / 生效值以及修改指示点；已配置字段提供**清除**以恢复继承/默认值。默认工具使用 `+/-` chip 语义；下拉框使用统一的浮动 `SettingSelect` 样式。
   - **Diff 确认与备份**：保存前预览逐字段 diff（旧 → 新）。写入是原子的，保留未知键与 `$schema`，保留 `.bak` 备份，并通过 `mtime` 检测外部修改。**恢复备份**会先预览差异再覆盖（覆盖前先将当前文件轮转为 `.bak`）。
   - **重启提示**：保存后会提示为所选作用域重启 RPC 宿主（用户级可一键重启所有宿主；运行中的会话需要二次确认；草稿会话宿主保持不变）。
 - **管理面板**采用一致的工具栏 + 左侧列表 + 右侧详情的双栏布局（窄屏下纵向堆叠）：
-  - **模型**：结合默认模型 / 思考等级设置（带 diff 确认和 `.bak` 保护）与 provider 管理——同时列出 `models.json` 中的自定义 provider 和 pi 的 `models-store.json` 目录缓存中的内置 provider（只读），展示上下文窗口、最大输出、thinking/图片支持、价格和 API key 状态，支持带校验的 JSON 编辑、`.bak` 与 `mtime` 冲突检测。每个模型都有开关，提供全局和按 provider 的批量**全部启用 / 全部禁用**操作；被禁用的模型会从模型选择器（按 provider 分组，单行显示 name 和 id）和默认模型候选中隐藏，且不修改 `models.json`（状态保存在 `pi-station-disabled-models.json`）。
+  - **模型**：管理 provider 与模型——同时列出 `models.json` 中的自定义 provider 和 pi 的 `models-store.json` 目录缓存中的内置 provider（只读），展示上下文窗口、最大输出、thinking/图片支持、价格和 API key 状态，支持带校验的 JSON 编辑、`.bak` 与 `mtime` 冲突检测。每个模型都有开关，提供全局和按 provider 的批量**全部启用 / 全部禁用**操作；被禁用的模型会从模型选择器（按 provider 分组，单行显示 name 和 id）中隐藏，且不修改 `models.json`（状态保存在 `pi-station-disabled-models.json`）。新会话使用的模型和思考强度由 pi 自身规则决定（piweb 只显示当前会话的真实状态，可在输入框下方随时切换）。
   - **子代理**：聚合用户（`~/.pi/agent/agents`）、项目（`.pi/agents`）以及已安装包中的代理；支持创建、编辑、删除用户/项目 Markdown 定义，并校验 frontmatter 的 `name` / `description`。
   - **MCP**：读写用户 `~/.pi/agent/mcp.json` 与项目 `.pi/mcp.json`；支持添加（stdio/http）、启用/禁用、配置工具暴露范围、删除，或编辑完整 JSON 文件。
   - **技能**：聚合用户（`~/.pi/agent/skills`、`~/.agents/skills`）、项目（`.pi/skills`）和包中的技能，支持按关键词与来源过滤、预览 `SKILL.md`，以及创建/编辑/删除用户和项目技能。

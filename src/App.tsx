@@ -21,11 +21,14 @@ import {
   rpcState,
   rpcUiResponse,
   fetchOnboarding,
+  fetchPiStatus,
+  isPiUnavailableError,
   branchSessionAt,
   uploadFile,
   useRpcEvents,
   useSessionDetail,
   useSessions,
+  type PiStatus,
   type RpcRecord,
   type UploadedFile,
 } from "./api";
@@ -34,10 +37,11 @@ import { ChatThread, type BranchView, type RunStatusKind } from "./components/Ch
 import { Composer, formatFileSize, type AttachedFile, type AttachedImage, type AttachedQuote, type QueueItem } from "./components/Composer";
 import { ContextMeter } from "./components/ContextMeter";
 import { ExtStatusBar } from "./components/ExtStatusBar";
-import { AlertIcon, CloseIcon, InfoIcon, PanelLeftIcon, PanelRightIcon, PlusIcon, RefreshIcon } from "./components/Icons";
+import { AlertIcon, BulbIcon, CloseIcon, GitBranchIcon, InfoIcon, ModelIcon, PanelLeftIcon, PanelRightIcon, RefreshIcon } from "./components/Icons";
 import { ContextPanel } from "./components/ContextPanel";
 import { ModelMenu } from "./components/ModelMenu";
 import { VersionStatus } from "./components/VersionStatus";
+import { PiMissingBanner } from "./components/PiMissingBanner";
 import { BranchPicker, DirPicker } from "./components/DirBranchPicker";
 import { CommandPalette, type PaletteAction } from "./components/CommandPalette";
 import { ErrorBoundary } from "./components/ErrorBoundary";
@@ -68,8 +72,9 @@ import { replaceSessionRefsWithTokens } from "./sessionRefs";
 import { streamTurnStore } from "./streamStore";
 import { hasDocumentSelection, isInterruptKey, setInterruptKeys } from "./interruptKey";
 import { useStationPrefs } from "./hooks/useStationPrefs";
-import { SB_DEFAULT_WIDTH, loadInputDrafts, loadQueueMode, readParkedDraft, saveInputDrafts, saveQueueMode, writeParkedDraft, type QueueMode } from "./stationPrefs";
+import { SB_DEFAULT_WIDTH, loadInputDrafts, loadNewSessionDefaults, loadQueueMode, readParkedDraft, saveInputDrafts, saveNewSessionDefaults, saveQueueMode, writeParkedDraft, type QueueMode } from "./stationPrefs";
 import type { Message, RawBlock, SessionDetail, SessionSummary, ToolPart } from "./types";
+import type { SettingsTab } from "./components/SettingsDialog";
 
 // 设置弹窗（含 ManagePanels）按需加载，避免进入首屏主包
 const SettingsDialog = lazy(() => import("./components/SettingsDialog").then((m) => ({ default: m.SettingsDialog })));
@@ -106,6 +111,21 @@ const MOBILE_QUERY = "(max-width: 900px)";
 /** 判断当前视口是否处于手机/窄屏布局（与 styles.css 的 900px 断点保持一致） */
 function isMobileViewport(): boolean {
   return window.matchMedia(MOBILE_QUERY).matches;
+}
+
+const SETTINGS_TABS: readonly SettingsTab[] = ["general", "models", "agents", "mcp", "skills", "plugins"];
+
+/** 解析 `/settings[/tab]` 独立页面 URL；不是设置路径时返回 null */
+function parseSettingsPath(pathname: string): SettingsTab | null {
+  const match = pathname.match(/^\/settings(?:\/([a-z]+))?\/?$/);
+  if (!match) return null;
+  const tab = match[1];
+  return tab && (SETTINGS_TABS as readonly string[]).includes(tab) ? (tab as SettingsTab) : "general";
+}
+
+/** 设置页签对应的独立页面路径 */
+function settingsPathFor(tab: SettingsTab): string {
+  return tab === "general" ? "/settings" : `/settings/${tab}`;
 }
 
 export function App() {
@@ -154,8 +174,52 @@ export function App() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [isMobile, sbOpen, setSbOpen]);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<"models" | null>(null);
+  const initialSettingsTab = parseSettingsPath(window.location.pathname);
+  const [settingsOpen, setSettingsOpen] = useState(initialSettingsTab !== null);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab | null>(initialSettingsTab);
+
+  // 手机端设置直接打开独立页面（/settings[/tab]），桌面端仍用弹窗
+  function openSettings(tab: SettingsTab = "general") {
+    setSettingsTab(tab);
+    setSettingsOpen(true);
+    if (isMobileViewport()) {
+      const path = settingsPathFor(tab);
+      if (window.location.pathname !== path) {
+        window.history.pushState({ piwebSettings: true }, "", path);
+      }
+    }
+  }
+
+  function closeSettings() {
+    setSettingsOpen(false);
+    setSettingsTab(null);
+    if (parseSettingsPath(window.location.pathname) !== null) {
+      if (window.history.state?.piwebSettings) window.history.back();
+      else window.history.replaceState(null, "", "/");
+    }
+  }
+
+  function handleSettingsTabChange(tab: SettingsTab) {
+    setSettingsTab(tab);
+    if (parseSettingsPath(window.location.pathname) !== null) {
+      const path = settingsPathFor(tab);
+      if (window.location.pathname !== path) {
+        const state = window.history.state?.piwebSettings ? { piwebSettings: true } : null;
+        window.history.replaceState(state, "", path);
+      }
+    }
+  }
+
+  // 浏览器返回/前进：同步设置页开关与页签
+  useEffect(() => {
+    const onPopState = () => {
+      const tab = parseSettingsPath(window.location.pathname);
+      setSettingsOpen(tab !== null);
+      setSettingsTab(tab);
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [fileOpenRequest, setFileOpenRequest] = useState<{
@@ -280,6 +344,10 @@ export function App() {
   const [compacting, setCompacting] = useState(false);
   const [focusTick, setFocusTick] = useState(0);
   const [rpcError, setRpcError] = useState<string | null>(null);
+  // pi CLI 可用性：未安装时在聊天区顶部展示安装引导
+  const [piStatus, setPiStatus] = useState<PiStatus | null>(null);
+  const [piChecking, setPiChecking] = useState(false);
+  const piCheckingRef = useRef(false);
   const [reloadTick, setReloadTick] = useState(0);
   /** 尚未回答的扩展对话框请求，按会话（sessionFile / host key）存储，避免多会话互相覆盖 */
   const [uiRequests, setUiRequests] = useState<Record<string, RpcRecord>>({});
@@ -428,6 +496,79 @@ export function App() {
     };
   }, []);
 
+  // 启动后探测 pi CLI；未安装时展示顶部引导
+  useEffect(() => {
+    let alive = true;
+    fetchPiStatus()
+      .then((st) => {
+        if (alive) setPiStatus(st);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  // pi 不可用时每 5 秒自动重新检测（页面可见时），装好 pi 后无需刷新页面
+  useEffect(() => {
+    if (!piStatus || piStatus.available) return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== "visible") return;
+      fetchPiStatus(true)
+        .then((st) => {
+          if (st.available) handlePiAvailable(st);
+        })
+        .catch(() => {});
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [piStatus?.available]);
+
+  async function recheckPi() {
+    if (piCheckingRef.current) return;
+    piCheckingRef.current = true;
+    setPiChecking(true);
+    try {
+      const st = await fetchPiStatus(true);
+      if (st.available) handlePiAvailable(st);
+      else setPiStatus(st);
+    } catch (e) {
+      notify(tr("检测 pi 失败：{error}", { error: e instanceof Error ? e.message : String(e) }), "error");
+    } finally {
+      piCheckingRef.current = false;
+      setPiChecking(false);
+    }
+  }
+
+  /** pi 恢复可用：收起引导并重连此前因缺少 pi 而未拿到 host 的草稿 */
+  function handlePiAvailable(st: PiStatus) {
+    setPiStatus(st);
+    setRpcError(null);
+    for (const d of draftsRef.current) {
+      if (!d.file.startsWith("local-draft:") || !d.cwd) continue;
+      if (hostKeyByDraftIdRef.current.has(d.id)) continue;
+      startDraftHost(d.id, d.cwd);
+    }
+  }
+
+  /** pi 缺失类错误统一交给顶部引导展示，避免在消息区重复报错 */
+  function reportPiMissing(message: string) {
+    setRpcError(message);
+    void fetchPiStatus(true)
+      .then((st) => {
+        setPiStatus(st);
+        if (!st.available) setRpcError(null);
+      })
+      .catch(() => {});
+  }
+
+  function reportErr(e: unknown) {
+    if (isPiUnavailableError(e)) {
+      reportPiMissing(e.message);
+      return;
+    }
+    setRpcError(e instanceof Error ? e.message : String(e));
+  }
+
   // 首次拿到会话列表后默认选中最近的一条，避免进来是空屏
   useEffect(() => {
     if (pickedOnce.current || activeId || sessions.length === 0) return;
@@ -435,6 +576,23 @@ export function App() {
     setActiveId(sessions[0]!.id);
     restoreLive(sessions[0]!);
   }, [sessions, activeId]);
+
+  // 尚无新会话默认值缓存时（首次打开或清过本地存储），先用当前会话已知的模型/思考强度占位，
+  // 新会话真正的默认值会在后台 rpcState 校准后覆盖缓存
+  useEffect(() => {
+    const cwd = current?.cwd ?? "";
+    const model = stateModel || current?.model || "";
+    if (!cwd || !model) return;
+    const nextThinking = thinkingLevel || current?.thinkingLevel || "";
+    const existing = loadNewSessionDefaults(cwd);
+    if (existing) {
+      if (existing.model === model && !existing.thinkingLevel && nextThinking) {
+        saveNewSessionDefaults({ cwd, model, thinkingLevel: nextThinking });
+      }
+      return;
+    }
+    saveNewSessionDefaults({ cwd, model, thinkingLevel: nextThinking });
+  }, [current?.cwd, current?.model, current?.thinkingLevel, stateModel, thinkingLevel]);
 
   // 真实会话进入 SSE 列表后就不再需要乐观过渡条目
   useEffect(() => {
@@ -735,7 +893,9 @@ export function App() {
       return;
     }
     if (rec.type === "host_exit" || rec.type === "host_error") {
-      setRpcError(String(rec.message ?? tr("退出 {code}", { code: String(rec.code ?? "") })));
+      const message = String(rec.message ?? tr("退出 {code}", { code: String(rec.code ?? "") }));
+      if (rec.type === "host_error" && rec.code === "PI_UNAVAILABLE") reportPiMissing(message);
+      else setRpcError(message);
       setStreaming(false);
       streamTurnStore.clearTools(cur.file);
       return;
@@ -1086,7 +1246,7 @@ export function App() {
         setSbOpen((v) => !v);
       } else if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key === ",") {
         e.preventDefault();
-        setSettingsOpen(true);
+        openSettings();
       } else if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setPaletteOpen((v) => !v);
@@ -1369,49 +1529,69 @@ export function App() {
     setActiveId(localId);
     if (sideTabsRef.current.length > 0 || activeSideTabIdRef.current) clearSideTabs();
     resetLiveState();
+    // 先用上次校准的新会话默认值即时显示模型/思考强度，不等新 pi host 启动
+    const cachedDefaults = loadNewSessionDefaults(target);
+    if (cachedDefaults) {
+      if (cachedDefaults.model) setStateModel(cachedDefaults.model);
+      if (cachedDefaults.thinkingLevel) setThinkingLevel(cachedDefaults.thinkingLevel);
+    }
     // 恢复同目录上次未发送的新会话草稿
     const parkedDraft = readParkedDraft(target);
     if (parkedDraft) setInput(parkedDraft, localId);
 
+    startDraftHost(localId, target);
+  }
+
+  /** 为草稿启动后台 pi RPC host；失败时返回空串，并在缺少 pi 时刷新顶部引导 */
+  function startDraftHost(draftId: string, target: string): Promise<string> {
     const p = rpcNewSession(target)
       .then((res) => {
         if (res.cancelled) return "";
-        hostKeyByDraftIdRef.current.set(localId, res.key);
-        const defaultModel = res.model || null;
-        const defaultThinking = res.thinkingLevel ? String(res.thinkingLevel) : "";
-        setDrafts((prev) =>
-          prev.map((d) =>
-            d.id === localId
-              ? {
-                  ...d,
-                  file: res.key,
-                  model: defaultModel ?? d.model,
-                  thinkingLevel: defaultThinking || d.thinkingLevel,
-                }
-              : d,
-          ),
-        );
-        if (activeRef.current?.id === localId) {
-          if (defaultModel) setStateModel(defaultModel);
-          if (defaultThinking) setThinkingLevel(defaultThinking);
+        hostKeyByDraftIdRef.current.set(draftId, res.key);
+        setDrafts((prev) => prev.map((d) => (d.id === draftId ? { ...d, file: res.key } : d)));
+        // 接口立即返回：先用同目录上次校准的默认值即时显示，再后台对齐 pi 的真实状态
+        const cachedDefaults = loadNewSessionDefaults(res.cwd);
+        if (activeRef.current?.id === draftId && cachedDefaults) {
+          if (cachedDefaults.model) setStateModel(cachedDefaults.model);
+          if (cachedDefaults.thinkingLevel) setThinkingLevel(cachedDefaults.thinkingLevel);
         }
-        // 后台预取一次状态（pi ready 后返回），把准确的默认模型/思考强度填上
         void rpcState(res.cwd, res.key)
           .then((st) => {
-            if (activeRef.current?.id !== localId) return;
-            if (st.model?.id) {
-              setStateModel(st.model.provider ? `${st.model.provider}/${st.model.id}` : st.model.id);
+            const calibratedModel = st.model?.id
+              ? (st.model.provider ? `${st.model.provider}/${st.model.id}` : st.model.id)
+              : "";
+            if (calibratedModel) {
+              saveNewSessionDefaults({
+                cwd: res.cwd,
+                model: calibratedModel,
+                thinkingLevel: st.thinkingLevel ? String(st.thinkingLevel) : "",
+              });
             }
+            if (activeRef.current?.id !== draftId) return;
+            if (calibratedModel) setStateModel(calibratedModel);
             if (st.thinkingLevel) setThinkingLevel(String(st.thinkingLevel));
           })
           .catch(() => {});
+        if (activeRef.current?.id === draftId) setRpcError(null);
         return res.key;
       })
       .catch((e: unknown) => {
-        setRpcError(String(e));
+        if (isPiUnavailableError(e)) {
+          if (activeRef.current?.id === draftId) reportPiMissing(e.message);
+          else {
+            void fetchPiStatus(true)
+              .then((st) => {
+                if (!st.available) setPiStatus(st);
+              })
+              .catch(() => {});
+          }
+        } else if (activeRef.current?.id === draftId) {
+          setRpcError(e instanceof Error ? e.message : String(e));
+        }
         return "";
       });
-    draftHostPromisesRef.current.set(localId, p);
+    draftHostPromisesRef.current.set(draftId, p);
+    return p;
   }
 
   function saveDir(dir: string) {
@@ -1431,6 +1611,11 @@ export function App() {
     setDrafts((prev) => prev.map((d) => (d.id === draftId ? { ...d, cwd: nextCwd, branch: "" } : d)));
     setStateModel("");
     setThinkingLevel("");
+    const cachedNext = loadNewSessionDefaults(nextCwd);
+    if (cachedNext) {
+      if (cachedNext.model) setStateModel(cachedNext.model);
+      if (cachedNext.thinkingLevel) setThinkingLevel(cachedNext.thinkingLevel);
+    }
 
     // 立即替换后台建 host 的 Promise：用户若马上发送，send 会 await 这个新 Promise
     const p = rpcNewSession(nextCwd)
@@ -1442,42 +1627,50 @@ export function App() {
           return "";
         }
         hostKeyByDraftIdRef.current.set(draftId, res.key);
-        const defaultModel = res.model || null;
-        const defaultThinking = res.thinkingLevel ? String(res.thinkingLevel) : "";
         setDrafts((prev) =>
-          prev.map((d) =>
-            d.id === draftId
-              ? {
-                  ...d,
-                  file: res.key,
-                  cwd: res.cwd,
-                  model: defaultModel ?? d.model,
-                  thinkingLevel: defaultThinking || d.thinkingLevel,
-                }
-              : d,
-          ),
+          prev.map((d) => (d.id === draftId ? { ...d, file: res.key, cwd: res.cwd } : d)),
         );
-        if (activeRef.current?.id === draftId) {
-          if (defaultModel) setStateModel(defaultModel);
-          if (defaultThinking) setThinkingLevel(defaultThinking);
-        }
         // 关掉旧目录的草稿 host（仅限非落盘的新 host）
         if (oldHostKey && !oldHostKey.endsWith(".jsonl") && oldHostKey !== res.key) {
           void rpcClose(oldHostKey).catch(() => {});
         }
+        const cachedAfterCwd = loadNewSessionDefaults(res.cwd);
+        if (activeRef.current?.id === draftId && cachedAfterCwd) {
+          if (cachedAfterCwd.model) setStateModel(cachedAfterCwd.model);
+          if (cachedAfterCwd.thinkingLevel) setThinkingLevel(cachedAfterCwd.thinkingLevel);
+        }
         void rpcState(res.cwd, res.key)
           .then((st) => {
-            if (activeRef.current?.id !== draftId) return;
-            if (st.model?.id) {
-              setStateModel(st.model.provider ? `${st.model.provider}/${st.model.id}` : st.model.id);
+            const calibratedModel = st.model?.id
+              ? (st.model.provider ? `${st.model.provider}/${st.model.id}` : st.model.id)
+              : "";
+            if (calibratedModel) {
+              saveNewSessionDefaults({
+                cwd: res.cwd,
+                model: calibratedModel,
+                thinkingLevel: st.thinkingLevel ? String(st.thinkingLevel) : "",
+              });
             }
+            if (activeRef.current?.id !== draftId) return;
+            if (calibratedModel) setStateModel(calibratedModel);
             if (st.thinkingLevel) setThinkingLevel(String(st.thinkingLevel));
           })
           .catch(() => {});
         return res.key;
       })
       .catch((e: unknown) => {
-        setRpcError(String(e));
+        if (isPiUnavailableError(e)) {
+          if (activeRef.current?.id === draftId) reportPiMissing(e.message);
+          else {
+            void fetchPiStatus(true)
+              .then((st) => {
+                if (!st.available) setPiStatus(st);
+              })
+              .catch(() => {});
+          }
+        } else if (activeRef.current?.id === draftId) {
+          setRpcError(e instanceof Error ? e.message : String(e));
+        }
         return "";
       });
     draftHostPromisesRef.current.set(draftId, p);
@@ -2148,7 +2341,16 @@ export function App() {
         setPendingSend(false);
         removeOutgoing(outgoingId);
         if (!targetFile) {
-          setRpcError(tr("新会话启动失败，请重试"));
+          const piMissing = Boolean(piStatus && !piStatus.available);
+          if (!piMissing) {
+            setRpcError(tr("新会话启动失败，请重试"));
+            void fetchPiStatus(true)
+              .then((st) => {
+                setPiStatus(st);
+                if (!st.available) setRpcError(null);
+              })
+              .catch(() => {});
+          }
           setInput(text, cur.id);
           restoreAttachments();
         }
@@ -2219,7 +2421,7 @@ export function App() {
       }
     } catch (e) {
       removeOutgoing(outgoingId);
-      setRpcError(String(e));
+      reportErr(e);
       setEditCut(null);
       streamTurnStore.reset(cur.file);
       setStreaming(false);
@@ -2651,7 +2853,7 @@ export function App() {
             onCloneSession={(s) => void cloneCurrentSession(s)}
             onCollapse={() => setSbOpen(false)}
             onOpenSettings={() => {
-              setSettingsOpen(true);
+              openSettings();
               if (isMobile) setSbOpen(false);
             }}
             onJumpToMatch={(file, entryId) => {
@@ -2782,11 +2984,14 @@ export function App() {
             disabled={!current?.cwd}
             onClick={openSideTab}
           >
-            <PlusIcon size={14} />
+            <GitBranchIcon size={14} />
           </button>
         </header>
 
         <div className={`main-chat-layer ${activeSideTabId ? "" : "active"}`} aria-hidden={Boolean(activeSideTabId)} inert={Boolean(activeSideTabId)}>
+        {piStatus && !piStatus.available && (
+          <PiMissingBanner status={piStatus} checking={piChecking} onRecheck={() => void recheckPi()} />
+        )}
         {(error || rpcError) && <div className="placeholder">{error ?? tr("RPC 错误：{error}", { error: String(rpcError) })}</div>}
         {toasts.map((t) => (
           <div key={t.id} className={`notice ${t.type}`}>
@@ -2858,10 +3063,9 @@ export function App() {
           excludeSessionId={activeId && !isDraftId(activeId) ? activeId : null}
           historyKey={current?.id ?? ""}
           onChange={(v) => {
+            // 清空输入不退出编辑重发模式：用户编辑旧消息时常会先全选删除再改写，
+            // 若此时退出会退化成普通追加，导致旧消息仍留在当前分支。退出只走「取消编辑」或发送完成。
             setInput(v);
-            // 清空输入即退出编辑重发模式，避免下次普通消息误触发 fork
-            const pe = pendingEditRef.current;
-            if (pe && pe.sessionId === activeIdRef.current && !v.trim()) dismissPendingEdit(pe.sessionId);
           }}
           onSend={send}
           onAbort={abort}
@@ -2987,6 +3191,18 @@ export function App() {
                 />
                 <ThinkingMenu key={`think-${current.file}`} cwd={current.cwd} sessionFile={current.file} level={thinkingLevel || current.thinkingLevel || ""} onPicked={(lv) => setThinkingLevel(lv)} />
               </>
+            ) : current?.cwd && draftPending ? (
+              <>
+                <button type="button" className="hint-btn with-icon" disabled>
+                  <ModelIcon />
+                  <span className="hint-btn-text">{tr("模型")}</span>
+                </button>
+                <button type="button" className="hint-btn with-icon" disabled>
+                  <BulbIcon />
+                  <span className="hint-btn-label">{tr("思考")}</span>
+                  <span className="hint-btn-value">—</span>
+                </button>
+              </>
             ) : null
           }
         />
@@ -3045,11 +3261,10 @@ export function App() {
             fontSize={fontSize}
             chatWidth={chatWidth}
             initialTab={settingsTab ?? undefined}
+            page={isMobile}
+            onTabChange={handleSettingsTabChange}
             onApplyStation={applyStationPrefs}
-            onClose={() => {
-              setSettingsOpen(false);
-              setSettingsTab(null);
-            }}
+            onClose={closeSettings}
           />
         </Suspense>
       )}
@@ -3057,12 +3272,9 @@ export function App() {
       {onboardingOpen && !settingsOpen && (
         <Suspense fallback={null}>
           <Onboarding
-            onFinish={(openSettings) => {
+            onFinish={(shouldOpenSettings) => {
               setOnboardingOpen(false);
-              if (openSettings) {
-                setSettingsTab("models");
-                setSettingsOpen(true);
-              }
+              if (shouldOpenSettings) openSettings("models");
             }}
           />
         </Suspense>
@@ -3075,7 +3287,7 @@ export function App() {
         actions={[
           { id: "new-session", label: tr("新建会话"), hint: tr("在默认目录创建新会话"), run: () => newSession() },
           { id: "new-side-tab", label: tr("新建侧边聊天"), hint: tr("基于当前会话的临时分支"), run: openSideTab },
-          { id: "settings", label: tr("打开设置"), hint: "⌘,", run: () => setSettingsOpen(true) },
+          { id: "settings", label: tr("打开设置"), hint: "⌘,", run: () => openSettings() },
           {
             id: "toggle-sidebar",
             label: sbOpen ? tr("收起侧边栏") : tr("展开侧边栏"),

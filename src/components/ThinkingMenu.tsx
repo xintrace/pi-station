@@ -65,7 +65,8 @@ export function ThinkingMenu({ cwd, sessionFile, level, onPicked }: ThinkingMenu
         title={tr("思考强度")}
       >
         <BulbIcon />
-        <span>{tr("思考 {level}", { level: level || "—" })}</span>
+        <span className="hint-btn-label">{tr("思考")}</span>
+        <span className="hint-btn-value">{level || "—"}</span>
       </button>
       {open && (
         <div className="hint-pop">

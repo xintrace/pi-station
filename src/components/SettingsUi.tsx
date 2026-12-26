@@ -2,6 +2,7 @@
 
 import { createContext, Fragment, useContext, useEffect, useId, useLayoutEffect, useRef } from "react";
 import type { ButtonHTMLAttributes, ClipboardEvent, CSSProperties, HTMLAttributes, ReactNode, Ref } from "react";
+import { useT } from "../i18n";
 
 type ConfigButtonVariant = "primary" | "secondary" | "danger" | "ghost";
 type ConfigButtonSize = "small" | "default";
@@ -737,8 +738,19 @@ export function ConfigEmptyState({ children }: { children: ReactNode }) {
 }
 
 export function ConfigDetail({ children, style }: { children: ReactNode; style?: CSSProperties }) {
+  const navigation = useContext(ConfigDetailNavigationContext);
+  const tr = useT();
   return (
     <div className="config-detail" style={style}>
+      {/* 窄屏单栏模式：从详情返回列表；桌面端由 CSS 隐藏 */}
+      {navigation?.detailOpen && (
+        <button type="button" className="config-detail-back" onClick={navigation.closeDetail}>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <polyline points="15 18 9 12 15 6" />
+          </svg>
+          <span>{tr("返回")}</span>
+        </button>
+      )}
       {children}
     </div>
   );

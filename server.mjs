@@ -9,10 +9,12 @@ import { createHash, randomUUID } from "node:crypto";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { attachTerminal } from "./server/terminal.mjs";
 import { isWithin, normalizeCwd, realpathSafe, writeTextAtomic, writeTextAtomicUnlocked, withFileLock } from "./server/paths.mjs";
+import { createSkillInstaller } from "./server/skills-install.mjs";
 import { testMcpServerConfig } from "./server/mcp-test.mjs";
 import { parseKeybindingsInterrupt } from "./server/keybindings.mjs";
 import { runGit } from "./server/git.mjs";
 import { getVersions } from "./server/versions.mjs";
+import { markPiUnavailable, piUnavailableMessage, probePiStatus } from "./server/pi-status.mjs";
 import { listProjectFiles, rankProjectFiles } from "./server/project-files.mjs";
 import { createProviderService } from "./server/providers.mjs";
 import { createModelsConfigService } from "./server/models-config.mjs";
@@ -211,15 +213,20 @@ async function saveArchivedIds() {
 
 // 被 piweb 关闭的模型：存自己的 JSON（沿用 pi-station-* 文件名以兼容已有数据），不改 pi 的 models.json（内置模型也无法在其中关闭）
 const DISABLED_MODELS_FILE = join(AGENT_DIR, "pi-station-disabled-models.json");
+// pi CLI 可执行文件：默认从 PATH 查找，可通过 PIWEB_PI_BIN 覆盖
+const PI_BIN = process.env.PIWEB_PI_BIN ?? process.env.PI_STATION_PI_BIN ?? "pi";
+
 // 供应商配置（models.json）与首次引导状态
 const providerService = createProviderService({
   agentDir: AGENT_DIR,
-  piBin: process.env.PIWEB_PI_BIN ?? process.env.PI_STATION_PI_BIN ?? "pi",
+  piBin: PI_BIN,
 });
 const modelsConfigService = createModelsConfigService({
   agentDir: AGENT_DIR,
-  piBin: process.env.PIWEB_PI_BIN ?? process.env.PI_STATION_PI_BIN ?? "pi",
+  piBin: PI_BIN,
 });
+const skillInstaller = createSkillInstaller({ agentDir: AGENT_DIR });
+process.on("exit", () => skillInstaller.cleanupAllSync());
 let disabledModelKeys = new Set();
 
 function modelKey(provider, id) {
@@ -424,6 +431,43 @@ async function listSessions() {
   const out = perDir.flat();
   out.sort((a, b) => b.mtime - a.mtime);
   return out;
+}
+
+// 按会话 id（或会话文件路径）直接定位单个会话，避免详情请求先构建整份会话列表
+async function findSessionDetailSource(id) {
+  if (!id) return null;
+  // 允许直接传会话文件路径：校验必须位于 sessions 目录内
+  if (id.endsWith(".jsonl")) {
+    const root = await realpathSafe(SESSIONS_ROOT).catch(() => SESSIONS_ROOT);
+    const target = await realpathSafe(id).catch(() => null);
+    if (target && isWithin(root, target)) {
+      const parsed = await parseSessionFile(target).catch(() => null);
+      if (parsed) return parsed;
+    }
+  }
+  const dirs = await readdir(SESSIONS_ROOT, { withFileTypes: true }).catch(() => []);
+  const files = [];
+  for (const d of dirs) {
+    if (!d.isDirectory()) continue;
+    const dir = join(SESSIONS_ROOT, d.name);
+    const list = await readdir(dir).catch(() => []);
+    for (const f of list) {
+      if (f.endsWith(".jsonl")) files.push(join(dir, f));
+    }
+  }
+  // 会话文件名通常带会话 id，先验证文件名命中的候选，未命中再逐个解析比对
+  const matched = files.filter((file) => basename(file).includes(id));
+  let ordered = files;
+  if (matched.length > 0 && matched.length < files.length) {
+    const matchedSet = new Set(matched);
+    ordered = [...matched, ...files.filter((file) => !matchedSet.has(file))];
+  }
+  for (const file of ordered) {
+    const parsed = await parseSessionFile(file).catch(() => null);
+    if (!parsed) continue;
+    if (parsed.id === id || parsed.file === id) return parsed;
+  }
+  return null;
 }
 
 
@@ -716,10 +760,27 @@ const server = createServer(async (req, res) => {
 
   if (path.startsWith("/api/sessions/") && req.method === "GET") {
     const id = path.slice("/api/sessions/".length);
-    const all = await listSessions();
-    const item = all.find((s) => s.id === id || s.file === id);
-    if (!item) return json(res, 404, { error: "session not found" });
-    const s = await parseSessionFile(item.file);
+    const s = await findSessionDetailSource(id);
+    if (!s) return json(res, 404, { error: "session not found" });
+    const host = [...new Set(rpcHosts.values())].find((h) => h.sessionFile === s.file);
+    const item = {
+      id: s.id,
+      file: s.file,
+      cwd: s.cwd,
+      name: s.name,
+      title: s.title,
+      model: s.model,
+      thinkingLevel: s.thinkingLevel,
+      messageCount: s.messageCount,
+      mtime: s.mtime,
+      running: liveSessions.has(s.file),
+      needsInput: Boolean(host?.pendingUi),
+      archived: archivedIds.has(s.id),
+      contextTokens: s.contextTokens,
+      contextWindow: await modelContextWindow(s.model),
+      usageTotals: s.usageTotals,
+      editedFiles: s.editedFiles,
+    };
     const slimById = new Map(s.allEntries.map((e) => [e.id, slimEntry(e, item.file, lookupMessageTiming)]));
     const branches = s.branches.map((b) => ({
       leafId: b.leafId,
@@ -731,7 +792,6 @@ const server = createServer(async (req, res) => {
       ...item,
       thinkingLevel: s.thinkingLevel,
       contextTokens: s.contextTokens,
-      contextWindow: item.contextWindow ?? (await modelContextWindow(s.model)),
       entries: s.entries.map((e) => slimEntry(e, item.file, lookupMessageTiming)),
       branches,
       labels: s.labels,
@@ -759,6 +819,15 @@ const server = createServer(async (req, res) => {
   }
 
   if (path === "/api/health") return json(res, 200, { ok: true, sessionsRoot: SESSIONS_ROOT });
+
+  if (path === "/api/pi-status" && req.method === "GET") {
+    try {
+      const status = await probePiStatus(PI_BIN, { force: url.searchParams.get("force") === "1" });
+      return json(res, 200, status);
+    } catch (e) {
+      return json(res, 500, { error: String(e?.message ?? e) });
+    }
+  }
 
   if (path === "/api/keybindings" && req.method === "GET") {
     const raw = await readFile(join(AGENT_DIR, "keybindings.json"), "utf8").catch(() => "");
@@ -837,6 +906,12 @@ server.listen(PORT, HOST, () => {
   const url = `http://${displayHost}:${PORT}`;
   console.log(`[piweb] ${url}  sessions=${SESSIONS_ROOT}`);
   if (cli.open) openBrowser(url);
+  // 启动时探测 pi；缺失时在终端提示，不阻塞监听与页面访问
+  void probePiStatus(PI_BIN)
+    .then((status) => {
+      if (!status.available) console.warn(`[piweb] ${status.error}`);
+    })
+    .catch(() => {});
   // 启动后后台预热 npm 最新版本缓存，打开新会话时立即返回无需等待远端查询
   void getVersions(import.meta.dirname, AGENT_DIR).catch(() => {});
 });
@@ -848,7 +923,6 @@ const rpcChannel = createSseChannel({});
 const rpcHosts = new Map();            // sessionFile/cwd/new-key -> { child, pending, sessionFile, ... }
 // 每个 sessionFile 当前流式输出的快照：新窗口/切回会话时恢复实时文本，不必等下一段 delta
 const liveTurns = new Map();           // sessionFile -> { running, text, thinking, thinkingActive, startedAt }
-const PI_BIN = process.env.PIWEB_PI_BIN ?? process.env.PI_STATION_PI_BIN ?? "pi";
 
 /** 运行 pi 子命令（如 pi install），收集输出；超时后强制结束 */
 function runPiCommand(args, cwd, timeoutMs = 180000) {
@@ -857,18 +931,18 @@ function runPiCommand(args, cwd, timeoutMs = 180000) {
     try {
       child = spawn(PI_BIN, args, { cwd, env: process.env, stdio: ["ignore", "pipe", "pipe"] });
     } catch (e) {
-      resolvePromise({ code: -1, stdout: "", stderr: String(e?.message ?? e) });
+      resolvePromise({ code: -1, signal: null, stdout: "", stderr: String(e?.message ?? e), errorCode: e?.code ?? null });
       return;
     }
     let stdout = "";
     let stderr = "";
     let finished = false;
     let timer = null;
-    const finish = (code, signal) => {
+    const finish = (code, signal, errorCode = null) => {
       if (finished) return;
       finished = true;
       if (timer) clearTimeout(timer);
-      resolvePromise({ code: typeof code === "number" ? code : -1, signal: signal ?? null, stdout, stderr });
+      resolvePromise({ code: typeof code === "number" ? code : -1, signal: signal ?? null, stdout, stderr, errorCode });
     };
     timer = setTimeout(() => {
       try { child.kill("SIGKILL"); } catch {}
@@ -879,7 +953,7 @@ function runPiCommand(args, cwd, timeoutMs = 180000) {
     child.stderr.setEncoding("utf8");
     child.stdout.on("data", (d) => { stdout += d; });
     child.stderr.on("data", (d) => { stderr += d; });
-    child.on("error", (e) => { stderr += String(e?.message ?? e); finish(-1, null); });
+    child.on("error", (e) => { stderr += String(e?.message ?? e); finish(-1, null, e?.code ?? null); });
     child.on("close", (code, signal) => finish(code, signal));
   });
 }
@@ -1021,9 +1095,16 @@ function startHost(cwd, sessionFile) {
     env,
     stdio: ["pipe", "pipe", "pipe"],
   });
+  let settleSpawn;
+  const spawnReady = new Promise((resolveSpawn) => {
+    settleSpawn = resolveSpawn;
+  });
   const host = {
     key,
     child,
+    spawnReady,
+    /** spawn 失败（例如未安装 pi）时的友好错误文案，供接口在启动阶段快速返回 */
+    startError: null,
     cwd,
     ephemeral: isSideKey,
     sideChat: isSideChat,
@@ -1046,6 +1127,9 @@ function startHost(cwd, sessionFile) {
 
   let buf = "";
   const deltaCoalescer = createDeltaCoalescer({ windowMs: 32, emit: (out) => emitRpc("rpc", out) });
+  child.on("spawn", () => settleSpawn(null));
+  // spawn 失败后向 stdin 写入可能触发 EPIPE；没有监听者会被当作未处理的 error 事件
+  child.stdin.on("error", () => {});
   child.stdout.setEncoding("utf8");
   child.stdout.on("data", (chunk) => {
     buf += chunk;
@@ -1190,6 +1274,17 @@ function startHost(cwd, sessionFile) {
     emitRpc("rpc", { type: "host_exit", key: host.key, _key: host.key, _sessionFile: host.sideChat ? null : host.sessionFile, code, signal, reason: host.closeReason ?? null });
   });
   child.on("error", (e) => {
+    const friendly = piUnavailableMessage(PI_BIN, e);
+    host.startError = friendly;
+    markPiUnavailable(PI_BIN, e);
+    settleSpawn(e);
+    // 立即拒绝仍在等待响应的 RPC 调用，避免调用方一直等到 rpc timeout（30 秒）
+    const hostErr = new Error(friendly);
+    hostErr.code = "PI_UNAVAILABLE";
+    for (const pending of host.pending.values()) {
+      try { pending.reject?.(hostErr); } catch {}
+    }
+    host.pending.clear();
     deltaCoalescer.flush();
     deltaCoalescer.dispose();
     for (const [k, v] of rpcHosts) if (v === host) rpcHosts.delete(k);
@@ -1201,7 +1296,13 @@ function startHost(cwd, sessionFile) {
       liveTurns.delete(host.sessionFile);
     }
     broadcastSessionList();
-    emitRpc("rpc", { type: "host_error", key: host.key, message: String(e) });
+    emitRpc("rpc", {
+      type: "host_error",
+      key: host.key,
+      message: friendly,
+      code: "PI_UNAVAILABLE",
+      detail: String(e),
+    });
   });
   return host;
 }
@@ -1226,9 +1327,15 @@ function rpcSend(cwd, sessionFile, command) {
     }, timeoutMs);
     host.pending.set(id, {
       resolve: (rec) => { clearTimeout(timer); resolve({ ...rec, id: origId }); },
+      reject: (err) => { clearTimeout(timer); reject(err); },
     });
-    host.child.stdin.write(JSON.stringify(payload) + "\n");
-    host.pending.get(id).reject = (err) => { clearTimeout(timer); reject(err); };
+    try {
+      host.child.stdin.write(JSON.stringify(payload) + "\n");
+    } catch (e) {
+      host.pending.delete(id);
+      clearTimeout(timer);
+      reject(e);
+    }
   });
 }
 
@@ -1432,6 +1539,14 @@ function validateSettingsObject(settings, scope) {
   if (has(settings, "defaultThinkingLevel") && !VALID_THINKING_LEVELS.includes(settings.defaultThinkingLevel)) {
     return `defaultThinkingLevel 只能是 ${VALID_THINKING_LEVELS.join(" / ")}`;
   }
+  if (has(settings, "modelThinkingLevels")) {
+    if (!isPlainObject(settings.modelThinkingLevels)) return "modelThinkingLevels 必须是对象";
+    for (const v of Object.values(settings.modelThinkingLevels)) {
+      if (!VALID_THINKING_LEVELS.includes(v)) {
+        return `modelThinkingLevels 的值只能是 ${VALID_THINKING_LEVELS.join(" / ")}`;
+      }
+    }
+  }
   for (const key of ["steeringMode", "followUpMode"]) {
     if (has(settings, key) && !["all", "one-at-a-time"].includes(settings[key])) {
       return `${key} 只能是 all 或 one-at-a-time`;
@@ -1508,30 +1623,6 @@ async function writeConfigFileUnlocked(file, settings) {
 
 function writeConfigFile(file, settings) {
   return withFileLock(file, () => writeConfigFileUnlocked(file, settings));
-}
-
-// 新会话启动时的默认模型与思考强度：按 pi 的 settings 合并规则读取用户级与已信任项目级配置，
-// 让前端在 host ready 前就显示正确默认值，避免先闪当前会话模型再切默认模型
-async function resolveNewSessionDefaults(cwd) {
-  const merged = { ...(await readConfigFile(userSettingsPath())).settings };
-  if ((await readProjectTrustDecision(cwd)) === true) {
-    Object.assign(merged, (await readConfigFile(projectSettingsPath(cwd))).settings);
-  }
-  const provider = typeof merged.defaultProvider === "string" ? merged.defaultProvider.trim() : "";
-  const model = typeof merged.defaultModel === "string" ? merged.defaultModel.trim() : "";
-  const modelKey = model ? (provider ? `${provider}/${model}` : model) : "";
-  let thinkingLevel = "";
-  if (provider && model && isPlainObject(merged.modelThinkingLevels)) {
-    const perModel = merged.modelThinkingLevels[`${provider}/${model}`];
-    if (typeof perModel === "string") thinkingLevel = perModel;
-  }
-  if (!thinkingLevel && typeof merged.defaultThinkingLevel === "string") {
-    thinkingLevel = merged.defaultThinkingLevel;
-  }
-  // 未配置默认思考强度时回退到 pi 的默认档位（tui 同款 DEFAULT_THINKING_LEVEL），
-  // 这样新会话无需等待 host ready 的 rpcState 就能显示可用档位
-  if (!thinkingLevel) thinkingLevel = "medium";
-  return { model: modelKey, thinkingLevel };
 }
 
 // ===== 资源管理（模型 / 子代理 / MCP / 技能 / 插件） =====
@@ -2087,6 +2178,7 @@ async function handleRequest(req, res, url, path) {
       return json(res, 200, rec);
     } catch (e) {
       if (e?.statusCode === 413) return json(res, 413, { error: "请求体过大" });
+      if (e?.code === "PI_UNAVAILABLE") return json(res, 503, { error: e.message, code: "PI_UNAVAILABLE" });
       return json(res, 502, { error: String(e) });
     }
   }
@@ -2137,12 +2229,17 @@ async function handleRequest(req, res, url, path) {
       let cwd = "";
       try { cwd = await normalizeCwd(body.cwd); } catch { return json(res, 400, { error: "目录不存在" }); }
       if (!existsSync(cwd)) return json(res, 400, { error: "目录不存在" });
-      // 不带 --session 的 pi RPC 启动时本身就是一个全新会话，直接复用它的初始 session，
-      // 不再额外发 new_session / get_state（省去等扩展初始化的 1~2 秒），立即把 key 交给前端。
+      // 不带 --session 的 pi RPC 启动时本身就是一个全新会话，直接复用它的初始 session。
+      // 启动 host 后立即返回 key，不等 pi 完成初始化或模型选择（避免新会话界面被「加载模型」阻塞）；
+      // 前端拿到 key 后异步 rpcState 回填 pi 真实的默认模型与思考强度。
       const key = `new:${cwd}:${Date.now()}`;
-      startHost(cwd, key);
-      const defaults = await resolveNewSessionDefaults(cwd).catch(() => ({ model: "", thinkingLevel: "" }));
-      return json(res, 200, { key, cwd, cancelled: false, ...defaults });
+      const host = startHost(cwd, key);
+      // 等待子进程真正启动（通常只需几毫秒）；未安装 pi 时立刻返回友好错误，避免前台空等
+      const spawnErr = await host.spawnReady;
+      if (spawnErr || host.startError) {
+        return json(res, 503, { error: host.startError ?? piUnavailableMessage(PI_BIN, spawnErr), code: "PI_UNAVAILABLE" });
+      }
+      return json(res, 200, { key, cwd, cancelled: false });
     } catch (e) {
       return json(res, 502, { error: String(e) });
     }
@@ -2199,7 +2296,11 @@ async function handleRequest(req, res, url, path) {
         }
       }
       const key = sideFile ?? `side:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`;
-      startHost(cwd, key);
+      const host = startHost(cwd, key);
+      const spawnErr = await host.spawnReady;
+      if (spawnErr || host.startError) {
+        return json(res, 503, { error: host.startError ?? piUnavailableMessage(PI_BIN, spawnErr), code: "PI_UNAVAILABLE" });
+      }
       return json(res, 200, { key, cwd, inherited: Boolean(sideFile) });
     } catch (e) {
       return json(res, 502, { error: String(e) });
@@ -2209,7 +2310,11 @@ async function handleRequest(req, res, url, path) {
   // 系统原生目录选择器（macOS osascript）
   if (path === "/api/fs/choose-dir" && req.method === "POST") {
     try {
-      const script = 'POSIX path of (choose folder with prompt "选择项目目录")';
+      const body = await readJsonBody(req, 16 * 1024).catch(() => ({}));
+      const rawPrompt = typeof body?.prompt === "string" ? body.prompt.trim().slice(0, 80) : "";
+      const promptText = rawPrompt || "选择项目目录";
+      const escapedPrompt = promptText.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+      const script = `POSIX path of (choose folder with prompt "${escapedPrompt}")`;
       const out = await new Promise((resolveP, rejectP) => {
         execFile("osascript", ["-e", script], { timeout: 180_000 }, (err, stdout, stderr) => {
           if (err) {
@@ -2803,6 +2908,13 @@ async function handleRequest(req, res, url, path) {
       const args = scope === "project" ? ["install", "--local", source] : ["install", source];
       const result = await runPiCommand(args, cwd);
       if (result.code !== 0) {
+        if (result.errorCode === "ENOENT" || result.errorCode === "EACCES") {
+          markPiUnavailable(PI_BIN, { code: result.errorCode });
+          return json(res, 503, {
+            error: piUnavailableMessage(PI_BIN, { code: result.errorCode }),
+            code: "PI_UNAVAILABLE",
+          });
+        }
         const detail = (result.stderr || result.stdout || "").trim().slice(-2000) || `退出码 ${result.code}`;
         return json(res, 502, { error: `pi install 失败：${detail}`, code: result.code });
       }
@@ -3090,6 +3202,61 @@ async function handleRequest(req, res, url, path) {
       return json(res, 200, { ok: true, scope, path: full, file, mtime: outcome.saved.mtime });
     } catch (e) {
       return json(res, 500, { error: String(e?.message ?? e) });
+    }
+  }
+
+  // 扫描技能来源：GitHub 仓库（克隆到临时目录并缓存）或本地路径
+  if (path === "/api/manage/skill/scan" && req.method === "POST") {
+    try {
+      const body = await readJsonBody(req, 64 * 1024);
+      const source = body.source === "local" ? "local" : body.source === "github" ? "github" : "";
+      if (!source) return json(res, 400, { error: "不支持的技能来源" });
+      const target = typeof body.target === "string" ? body.target.trim() : "";
+      if (!target) {
+        return json(res, 400, { error: source === "github" ? "请输入 GitHub 仓库地址" : "请输入本地技能目录路径" });
+      }
+      let cwd = null;
+      if (body.cwd) {
+        try { cwd = await normalizeCwd(body.cwd); } catch { cwd = null; }
+      }
+      const result = await skillInstaller.scan({ source, target, cwd });
+      return json(res, 200, result);
+    } catch (e) {
+      return json(res, e?.statusCode ?? 500, { error: String(e?.message ?? e) });
+    }
+  }
+
+  // 安装所选技能到用户级或项目级技能目录
+  if (path === "/api/manage/skill/install" && req.method === "POST") {
+    try {
+      const body = await readJsonBody(req, 64 * 1024);
+      const source = body.source === "local" ? "local" : body.source === "github" ? "github" : "";
+      if (!source) return json(res, 400, { error: "不支持的技能来源" });
+      const scope = body.scope === "project" ? "project" : "user";
+      let cwd = null;
+      if (body.cwd) {
+        try { cwd = await normalizeCwd(body.cwd); } catch { cwd = null; }
+      }
+      let projectCwd = null;
+      if (scope === "project") {
+        if (!body.cwd) return json(res, 400, { error: "缺少当前项目目录 cwd" });
+        try { projectCwd = await normalizeCwd(body.cwd); } catch { return json(res, 400, { error: "项目目录不存在" }); }
+      }
+      const result = await skillInstaller.install({
+        source,
+        target: typeof body.target === "string" ? body.target.trim() : "",
+        token: typeof body.token === "string" ? body.token : null,
+        select: Array.isArray(body.select) ? body.select.map((x) => String(x)) : [],
+        overwrite: body.overwrite === true,
+        scope,
+        projectCwd,
+        cwd,
+      });
+      return json(res, 200, result);
+    } catch (e) {
+      const payload = { error: String(e?.message ?? e) };
+      if (Array.isArray(e?.conflicts)) payload.conflicts = e.conflicts;
+      return json(res, e?.statusCode ?? 500, payload);
     }
   }
 

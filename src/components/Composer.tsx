@@ -882,7 +882,8 @@ export function Composer({
               title={tr("运行中发送消息的排队方式：steer 在当前轮工具调用后插入；follow-up 等本轮完全结束后执行")}
             >
               {queueMode === "steer" ? <ArrowUpIcon size={12} /> : <ArrowDownIcon size={12} />}
-              <span>{tr("排队：{mode}", { mode: queueMode === "steer" ? tr("steer 打断") : tr("follow-up 后续") })}</span>
+              <span className="hint-btn-label">{tr("排队")}</span>
+              <span className="hint-btn-value">{queueMode === "steer" ? tr("steer 打断") : tr("follow-up 后续")}</span>
             </button>
           )}
           {controls}

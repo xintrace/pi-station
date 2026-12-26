@@ -11,6 +11,7 @@ import {
   Bookmark,
   Check,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   Copy,
   Cpu,
@@ -130,6 +131,7 @@ export const MoreIcon = wrap(Ellipsis);
 export const SettingsIcon = wrap(Settings);
 export const CloseIcon = wrap(X);
 export const ChevronDownIcon = wrap(ChevronDown);
+export const ChevronLeftIcon = wrap(ChevronLeft);
 export const ChevronRightIcon = wrap(ChevronRight);
 export const ChatIcon = wrap(MessageSquare);
 export const ActivityIcon = wrap(Activity);

@@ -241,7 +241,6 @@ export function ContextMeter({
   const cacheHit = usage && cacheDenom > 0 ? Math.round((usage.cacheRead / cacheDenom) * 100) : null;
   const compactBusy = compacting || submitting;
   const compactDisabled = compactBusy || loading || running;
-  const label = percent != null ? tr("上下文 {percent}%", { percent }) : tr("上下文");
 
   return (
     <div className="hint-menu" ref={wrapRef}>
@@ -253,7 +252,8 @@ export function ContextMeter({
         title={tr("上下文窗口占用与会话统计")}
       >
         <GaugeIcon size={14} />
-        {label}
+        <span className="hint-btn-label">{tr("上下文")}</span>
+        {percent != null && <span className="hint-btn-value">{percent}%</span>}
       </button>
       {open && (
         <div className="hint-pop ctx-pop" role="dialog" aria-label={tr("上下文窗口")}>

@@ -53,6 +53,7 @@ export const STATION_KEYS = {
   railLocked: "pi-station:rail-locked",
   inputDrafts: "pi-station:input-drafts",
   parkedDraftPrefix: "pi-station:parked-draft:",
+  newSessionDefaults: "pi-station:new-session-defaults",
   theme: "pi-station:theme",
   fontSize: "pi-station:font-size",
   chatWidth: "pi-station:chat-width",
@@ -213,4 +214,34 @@ export function loadSavedDirs(): string[] {
 
 export function normalizeSavedDirs(list: string[]): string[] {
   return Array.from(new Set(list.map((d) => d.trim()).filter(Boolean)));
+}
+
+/** 上一次新会话由 pi 校准得到的真实默认模型/思考强度（按 cwd 记录） */
+export interface NewSessionDefaults {
+  cwd: string;
+  model: string;
+  thinkingLevel: string;
+}
+
+function isNewSessionDefaults(value: unknown): value is NewSessionDefaults {
+  if (typeof value !== "object" || value === null) return false;
+  const v = value as Partial<NewSessionDefaults>;
+  return typeof v.cwd === "string" && typeof v.model === "string" && typeof v.thinkingLevel === "string";
+}
+
+/** 读取同目录上次校准的新会话默认值，用于新会话打开时的即时显示（后台会用真实状态覆盖） */
+export function loadNewSessionDefaults(cwd: string): NewSessionDefaults | null {
+  if (!cwd) return null;
+  const v = readJsonPref<NewSessionDefaults | null>(
+    STATION_KEYS.newSessionDefaults,
+    null,
+    (x): x is NewSessionDefaults | null => x === null || isNewSessionDefaults(x),
+  );
+  if (!v || v.cwd !== cwd || !v.model) return null;
+  return v;
+}
+
+export function saveNewSessionDefaults(v: NewSessionDefaults): void {
+  if (!v.cwd || !v.model) return;
+  writePref(STATION_KEYS.newSessionDefaults, JSON.stringify(v));
 }

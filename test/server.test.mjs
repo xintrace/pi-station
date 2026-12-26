@@ -1,10 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, mkdir, writeFile, rm, realpath } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseGitHubSource } from "../server/skills-install.mjs";
 
 const PNG_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
 
@@ -51,11 +52,35 @@ test("server: 安全校验、ETag 与崩溃兜底", async (t) => {
     },
   ];
   await writeFile(sessionFile, lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
-  // 假的 pi RPC 进程：逐行读命令并回显成功响应，用于测试大请求体（图片）转发
+  // 假的 pi RPC 进程：逐行读命令；维护模型/思考状态以模拟 enabledModels 首项抢占初始模型
   const mockPi = join(temp, "mock-pi.mjs");
   await writeFile(
     mockPi,
-    `#!/usr/bin/env node\nimport { createInterface } from "node:readline";\nconst rl = createInterface({ input: process.stdin });\nrl.on("line", (line) => {\n  if (!line.trim()) return;\n  const cmd = JSON.parse(line);\n  process.stdout.write(JSON.stringify({ type: "response", id: cmd.id, command: cmd.type, success: true }) + "\\n");\n});\n`,
+    [
+      '#!/usr/bin/env node',
+      'import { createInterface } from "node:readline";',
+      'let curModel = { provider: "openai", id: "scoped-first" };',
+      'let curThinking = "high";',
+      'const rl = createInterface({ input: process.stdin });',
+      'rl.on("line", (line) => {',
+      '  if (!line.trim()) return;',
+      '  const cmd = JSON.parse(line);',
+      '  let out = { type: "response", id: cmd.id, command: cmd.type, success: true };',
+      '  if (cmd.type === "get_state") {',
+      '    out.data = { model: curModel, thinkingLevel: curThinking };',
+      '    // 模拟 pi 初始化耗时：新会话接口不应等待 get_state 响应',
+      '    setTimeout(() => process.stdout.write(JSON.stringify(out) + "\\n"), 400);',
+      '    return;',
+      '  } else if (cmd.type === "set_model") {',
+      '    if (cmd.modelId === "missing-model") out = { type: "response", id: cmd.id, command: cmd.type, success: false, error: "Model not found" };',
+      '    else { curModel = { provider: cmd.provider, id: cmd.modelId }; out.data = curModel; }',
+      '  } else if (cmd.type === "set_thinking_level") {',
+      '    curThinking = cmd.level;',
+      '  }',
+      '  process.stdout.write(JSON.stringify(out) + "\\n");',
+      '});',
+      '',
+    ].join("\n"),
     { mode: 0o755 },
   );
 
@@ -138,6 +163,21 @@ test("server: 安全校验、ETag 与崩溃兜底", async (t) => {
     assert.equal(cached.status, 304);
   });
 
+  await t.test("会话详情支持按文件路径读取，未知或越界路径返回 404", async () => {
+    const byFile = await fetch(`${BASE}/api/sessions/${encodeURIComponent(sessionFile)}`);
+    assert.equal(byFile.status, 200);
+    const detail = await byFile.json();
+    assert.equal(detail.id, "test-session-1");
+
+    const missing = await fetch(`${BASE}/api/sessions/not-a-session`);
+    assert.equal(missing.status, 404);
+
+    const outsideFile = join(temp, "outside.jsonl");
+    await writeFile(outsideFile, `${JSON.stringify({ type: "session", id: "outside", cwd: "/tmp" })}\n`);
+    const outside = await fetch(`${BASE}/api/sessions/${encodeURIComponent(outsideFile)}`);
+    assert.equal(outside.status, 404);
+  });
+
   await t.test("会话图片可按条目读取并支持 304", async () => {
     const detail = await fetch(`${BASE}/api/sessions/test-session-1`).then((r) => r.json());
     const imageBlock = detail.entries[0].message.content.find((b) => b.type === "image");
@@ -218,54 +258,45 @@ test("server: 安全校验、ETag 与崩溃兜底", async (t) => {
     assert.ok(text.includes("<!doctype html>") || text.includes("<!DOCTYPE html>"));
   });
 
-  await t.test("新建会话返回 pi 默认模型与思考强度，且已信任项目级配置可覆盖", async () => {
+  await t.test("新建会话立即返回 key，不等待 pi 初始化和模型选择", async () => {
+    // settings.json 里即使配置了 kimi/k2 + low，pi 进程实际选择了什么（mock 为 openai/scoped-first + high）
+    // 由 pi 自己决定；新会话接口不等待 get_state（mock 延迟 400ms 响应），立即返回 key，
+    // 前端拿到 key 后异步 rpcState 回填真实状态。
     await writeFile(
       join(agentDir, "settings.json"),
       JSON.stringify({ defaultProvider: "kimi", defaultModel: "kimi-k2", defaultThinkingLevel: "low" }) + "\n",
     );
-    const create = () =>
-      fetch(`${BASE}/api/sessions/new`, {
-        method: "POST",
-        headers: { "content-type": "application/json", Origin: BASE },
-        body: JSON.stringify({ cwd: projectDir }),
-      });
-    const res = await create();
+    const started = Date.now();
+    const res = await fetch(`${BASE}/api/sessions/new`, {
+      method: "POST",
+      headers: { "content-type": "application/json", Origin: BASE },
+      body: JSON.stringify({ cwd: projectDir }),
+    });
+    const elapsed = Date.now() - started;
     assert.equal(res.status, 200);
     const body = await res.json();
-    assert.equal(body.model, "kimi/kimi-k2");
-    assert.equal(body.thinkingLevel, "low");
     assert.ok(body.key, "应返回新会话 host key");
+    assert.equal(body.model, undefined, "新会话接口不应等待 get_state 返回模型");
+    assert.ok(elapsed < 300, `应立即返回（实际 ${elapsed}ms）`);
 
-    await writeFile(join(agentDir, "trust.json"), JSON.stringify({ [await realpath(projectDir)]: true }) + "\n");
-    await mkdir(join(projectDir, ".pi"), { recursive: true });
-    await writeFile(
-      join(projectDir, ".pi", "settings.json"),
-      JSON.stringify({
-        defaultProvider: "openai",
-        defaultModel: "gpt-5",
-        modelThinkingLevels: { "openai/gpt-5": "high" },
-      }) + "\n",
-    );
-    const res2 = await create();
-    assert.equal(res2.status, 200);
-    const body2 = await res2.json();
-    assert.equal(body2.model, "openai/gpt-5");
-    assert.equal(body2.thinkingLevel, "high");
-
-    // 未配置 defaultThinkingLevel 时回退 pi 默认档位 medium，避免新会话等待加载
-    await rm(join(projectDir, ".pi", "settings.json"), { force: true });
-    await rm(join(agentDir, "trust.json"), { force: true });
-    await writeFile(join(agentDir, "settings.json"), JSON.stringify({ defaultProvider: "kimi", defaultModel: "kimi-k2" }) + "\n");
-    const res3 = await create();
-    assert.equal(res3.status, 200);
-    const body3 = await res3.json();
-    assert.equal(body3.model, "kimi/kimi-k2");
-    assert.equal(body3.thinkingLevel, "medium");
+    // pi 自身选定的模型与思考强度仍可通过 RPC 读取（piweb 不做二次 set_model 干预）
+    const state = await fetch(`${BASE}/api/rpc/command`, {
+      method: "POST",
+      headers: { "content-type": "application/json", Origin: BASE },
+      body: JSON.stringify({
+        cwd: projectDir,
+        sessionFile: body.key,
+        command: { id: "new-session-state", type: "get_state" },
+      }),
+    }).then((r) => r.json());
+    assert.equal(state.data?.model?.provider, "openai");
+    assert.equal(state.data?.model?.id, "scoped-first");
+    assert.equal(state.data?.thinkingLevel, "high");
   });
 });
 
 test("server: settings 扩展字段校验与项目信任接口", async (t) => {
-  const port = 39156;
+  const port = 39169;
   const base = `http://127.0.0.1:${port}`;
   const temp = await mkdtemp(join(tmpdir(), "pi-station-cfg-test-"));
   const agentDir = join(temp, "agent");
@@ -330,5 +361,252 @@ test("server: settings 扩展字段校验与项目信任接口", async (t) => {
     assert.equal(after.trust, true);
     const trustData = JSON.parse(await (await import("node:fs/promises")).readFile(join(agentDir, "trust.json"), "utf8"));
     assert.equal(Object.values(trustData).filter((v) => v === false).length, 1, "原有其它目录的信任记录应保留");
+  });
+});
+
+test("skills-install: GitHub 地址解析", () => {
+  const repo = parseGitHubSource("https://github.com/anthropics/skills");
+  assert.equal(repo.cloneUrl, "https://github.com/anthropics/skills.git");
+  assert.equal(repo.branch, null);
+  assert.equal(repo.subpath, "");
+
+  const tree = parseGitHubSource("https://github.com/anthropics/skills/tree/main/skills/pdf");
+  assert.equal(tree.branch, "main");
+  assert.equal(tree.subpath, "skills/pdf");
+
+  const blob = parseGitHubSource("https://github.com/anthropics/skills/blob/main/skills/pdf/SKILL.md");
+  assert.equal(blob.subpath, "skills/pdf");
+
+  const short = parseGitHubSource("anthropics/skills");
+  assert.equal(short.cloneUrl, "https://github.com/anthropics/skills.git");
+
+  assert.throws(() => parseGitHubSource("https://gitlab.com/foo/bar"), /github\.com/);
+  assert.throws(() => parseGitHubSource("https://github.com/foo/bar/issues/1"), /不支持的 GitHub 链接格式/);
+  assert.throws(() => parseGitHubSource("file:///tmp/skill"), /仅支持 GitHub/);
+});
+
+test("server: 技能扫描与本地安装接口", async (t) => {
+  const port = 39157;
+  const base = `http://127.0.0.1:${port}`;
+  const temp = await mkdtemp(join(tmpdir(), "pi-station-skill-test-"));
+  const agentDir = join(temp, "agent");
+  const projectDir = join(temp, "project");
+  const localSource = join(temp, "local-skills");
+  await mkdir(agentDir, { recursive: true });
+  await mkdir(projectDir, { recursive: true });
+  await mkdir(join(localSource, "alpha", "scripts"), { recursive: true });
+  await mkdir(join(localSource, "nested", "gamma"), { recursive: true });
+  await mkdir(join(localSource, "bad"), { recursive: true });
+  const alphaSkill = "---\nname: alpha\ndescription: Alpha skill for testing\n---\n\n# Alpha\n";
+  await writeFile(join(localSource, "alpha", "SKILL.md"), alphaSkill);
+  await writeFile(join(localSource, "alpha", "scripts", "run.sh"), "#!/bin/sh\necho alpha\n");
+  await writeFile(join(localSource, "nested", "gamma", "SKILL.md"), "---\nname: gamma\ndescription: Gamma nested skill\n---\n");
+  await writeFile(join(localSource, "bad", "SKILL.md"), "---\nname: bad\n---\n");
+
+  const child = spawn(process.execPath, ["server.mjs"], {
+    cwd: ROOT,
+    env: {
+      ...process.env,
+      PIWEB_PORT: String(port),
+      PIWEB_SESSIONS: join(temp, "sessions"),
+      PI_CODING_AGENT_DIR: agentDir,
+    },
+    stdio: "ignore",
+  });
+  t.after(async () => {
+    child.kill();
+    await rm(temp, { recursive: true, force: true });
+  });
+
+  const start = Date.now();
+  let healthy = false;
+  while (Date.now() - start < 5000) {
+    try {
+      const res = await fetch(`${base}/api/health`);
+      if (res.ok) { healthy = true; break; }
+    } catch {}
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.ok(healthy, "服务应在 5 秒内启动");
+
+  const post = (path, body) => fetch(`${base}${path}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+
+  await t.test("扫描本地目录返回有效与无效技能", async () => {
+    const res = await post("/api/manage/skill/scan", { source: "local", target: localSource, cwd: projectDir });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.source, "local");
+    assert.equal(body.token, null);
+    assert.equal(body.skills.length, 3);
+    const alpha = body.skills.find((s) => s.relative === "alpha");
+    assert.equal(alpha.valid, true);
+    assert.equal(alpha.name, "alpha");
+    assert.equal(alpha.description, "Alpha skill for testing");
+    const gamma = body.skills.find((s) => s.relative === "nested/gamma");
+    assert.equal(gamma.valid, true);
+    const bad = body.skills.find((s) => s.relative === "bad");
+    assert.equal(bad.valid, false);
+    assert.match(bad.error, /description/);
+  });
+
+  await t.test("扫描单个 SKILL.md 文件", async () => {
+    const res = await post("/api/manage/skill/scan", {
+      source: "local",
+      target: join(localSource, "alpha", "SKILL.md"),
+      cwd: projectDir,
+    });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.skills.length, 1);
+    assert.equal(body.skills[0].relative, ".");
+    assert.equal(body.skills[0].name, "alpha");
+  });
+
+  await t.test("本地安装到用户级并复制附带文件", async () => {
+    const res = await post("/api/manage/skill/install", {
+      source: "local",
+      target: localSource,
+      scope: "user",
+      cwd: projectDir,
+      select: ["alpha"],
+      overwrite: false,
+    });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.deepEqual(body.installed.map((i) => i.name), ["alpha"]);
+    const installedDir = join(agentDir, "skills", "alpha");
+    assert.equal(await readFile(join(installedDir, "SKILL.md"), "utf8"), alphaSkill);
+    assert.equal(await readFile(join(installedDir, "scripts", "run.sh"), "utf8"), "#!/bin/sh\necho alpha\n");
+    assert.deepEqual(await readdir(join(agentDir, "skills")), ["alpha"]);
+
+    const overview = await fetch(`${base}/api/manage/overview?cwd=${encodeURIComponent(projectDir)}`).then((r) => r.json());
+    assert.ok(overview.skills.some((s) => s.source === "user" && s.name === "alpha"), "总览应包含新安装的用户级技能");
+  });
+
+  await t.test("同名技能默认冲突，勾选覆盖后替换", async () => {
+    const conflict = await post("/api/manage/skill/install", {
+      source: "local",
+      target: localSource,
+      scope: "user",
+      cwd: projectDir,
+      select: ["alpha"],
+      overwrite: false,
+    });
+    assert.equal(conflict.status, 409);
+    const conflictBody = await conflict.json();
+    assert.deepEqual(conflictBody.conflicts, ["alpha"]);
+    assert.match(conflictBody.error, /已存在/);
+
+    const updated = "---\nname: alpha\ndescription: Updated alpha skill\n---\n\n# Alpha v2\n";
+    await writeFile(join(localSource, "alpha", "SKILL.md"), updated);
+    const res = await post("/api/manage/skill/install", {
+      source: "local",
+      target: localSource,
+      scope: "user",
+      cwd: projectDir,
+      select: ["alpha"],
+      overwrite: true,
+    });
+    assert.equal(res.status, 200);
+    assert.equal(await readFile(join(agentDir, "skills", "alpha", "SKILL.md"), "utf8"), updated);
+    assert.deepEqual((await readdir(join(agentDir, "skills"))).sort(), ["alpha"], "不应残留临时或备份目录");
+  });
+
+  await t.test("安装到项目级技能目录", async () => {
+    const res = await post("/api/manage/skill/install", {
+      source: "local",
+      target: localSource,
+      scope: "project",
+      cwd: projectDir,
+      select: ["nested/gamma"],
+      overwrite: false,
+    });
+    assert.equal(res.status, 200);
+    const file = join(projectDir, ".pi", "skills", "gamma", "SKILL.md");
+    assert.ok((await stat(file)).isFile());
+  });
+
+  await t.test("非法选择、缺失路径与项目级缺少 cwd 返回 400", async () => {
+    const invalid = await post("/api/manage/skill/install", {
+      source: "local",
+      target: localSource,
+      scope: "user",
+      cwd: projectDir,
+      select: ["bad"],
+      overwrite: false,
+    });
+    assert.equal(invalid.status, 400);
+    assert.match((await invalid.json()).error, /不可安装/);
+
+    const empty = await post("/api/manage/skill/install", {
+      source: "local",
+      target: localSource,
+      scope: "user",
+      cwd: projectDir,
+      select: [],
+      overwrite: false,
+    });
+    assert.equal(empty.status, 400);
+
+    const missing = await post("/api/manage/skill/scan", {
+      source: "local",
+      target: join(temp, "not-exists"),
+      cwd: projectDir,
+    });
+    assert.equal(missing.status, 400);
+    assert.match((await missing.json()).error, /本地路径不存在/);
+
+    const notSkillFile = await post("/api/manage/skill/scan", {
+      source: "local",
+      target: join(localSource, "alpha", "scripts", "run.sh"),
+      cwd: projectDir,
+    });
+    assert.equal(notSkillFile.status, 400);
+    assert.match((await notSkillFile.json()).error, /SKILL\.md/);
+
+    const noCwd = await post("/api/manage/skill/install", {
+      source: "local",
+      target: localSource,
+      scope: "project",
+      cwd: null,
+      select: ["nested/gamma"],
+      overwrite: false,
+    });
+    assert.equal(noCwd.status, 400);
+    assert.match((await noCwd.json()).error, /cwd/);
+  });
+
+  await t.test("GitHub 来源仅接受 github.com 仓库链接", async () => {
+    const nonGh = await post("/api/manage/skill/scan", {
+      source: "github",
+      target: "https://gitlab.com/foo/bar",
+      cwd: projectDir,
+    });
+    assert.equal(nonGh.status, 400);
+    assert.match((await nonGh.json()).error, /github\.com/);
+
+    const badLink = await post("/api/manage/skill/scan", {
+      source: "github",
+      target: "https://github.com/foo/bar/issues/1",
+      cwd: projectDir,
+    });
+    assert.equal(badLink.status, 400);
+    assert.match((await badLink.json()).error, /不支持的 GitHub 链接格式/);
+
+    const expired = await post("/api/manage/skill/install", {
+      source: "github",
+      target: "https://github.com/foo/bar",
+      token: "missing-token",
+      scope: "user",
+      cwd: projectDir,
+      select: ["."],
+      overwrite: false,
+    });
+    assert.equal(expired.status, 400);
+    assert.match((await expired.json()).error, /过期/);
   });
 });

@@ -9,6 +9,37 @@ async function fetchJson<T>(url: string): Promise<T> {
   return (await res.json()) as T;
 }
 
+/** 携带服务端错误码的 API 错误，便于前端识别可恢复场景（如未安装 pi） */
+export class ApiError extends Error {
+  code?: string;
+  status?: number;
+
+  constructor(message: string, options: { code?: string; status?: number } = {}) {
+    super(message);
+    this.name = "ApiError";
+    this.code = options.code;
+    this.status = options.status;
+  }
+}
+
+export function isPiUnavailableError(err: unknown): err is ApiError {
+  return err instanceof ApiError && err.code === "PI_UNAVAILABLE";
+}
+
+/** 从非 2xx 响应中提取错误信息与错误码（并做英文界面翻译） */
+async function responseError(res: Response, fallback: string): Promise<ApiError> {
+  let message = fallback;
+  let code: string | undefined;
+  try {
+    const body = (await res.json()) as { error?: unknown; code?: unknown };
+    if (typeof body?.error === "string" && body.error.trim()) message = translateServerError(body.error.trim());
+    if (typeof body?.code === "string" && body.code.trim()) code = body.code.trim();
+  } catch {
+    // 非 JSON 错误响应时退回状态码描述
+  }
+  return new ApiError(message, { code, status: res.status });
+}
+
 export function useSessions() {
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -54,37 +85,123 @@ export function useSessions() {
   return { sessions, error };
 }
 
+// 会话详情缓存：切回看过的会话时先用缓存立即渲染，再带 ETag 后台静默刷新，
+// 避免每次切换都清空消息区、重新显示加载态。按条数和文本体积双上限做 LRU，
+// 防止多个超大历史会话常驻内存。
+const SESSION_DETAIL_CACHE_LIMIT = 20;
+const SESSION_DETAIL_CACHE_BUDGET = 12 * 1024 * 1024;
+
+interface SessionDetailCacheEntry {
+  detail: SessionDetail;
+  etag: string | null;
+  size: number;
+}
+
+const sessionDetailCache = new Map<string, SessionDetailCacheEntry>();
+const sessionDetailInflight = new Map<string, Promise<SessionDetail | null>>();
+let sessionDetailCacheBytes = 0;
+
+function cacheSessionDetail(id: string, entry: SessionDetailCacheEntry) {
+  const prev = sessionDetailCache.get(id);
+  if (prev) {
+    sessionDetailCacheBytes -= prev.size;
+    sessionDetailCache.delete(id);
+  }
+  sessionDetailCache.set(id, entry);
+  sessionDetailCacheBytes += entry.size;
+  while (
+    sessionDetailCache.size > 1 &&
+    (sessionDetailCache.size > SESSION_DETAIL_CACHE_LIMIT || sessionDetailCacheBytes > SESSION_DETAIL_CACHE_BUDGET)
+  ) {
+    const oldest = sessionDetailCache.keys().next().value;
+    if (oldest === undefined) break;
+    const removed = sessionDetailCache.get(oldest);
+    sessionDetailCache.delete(oldest);
+    sessionDetailCacheBytes -= removed?.size ?? 0;
+  }
+}
+
+function peekSessionDetail(id: string | null): SessionDetail | null {
+  if (!id) return null;
+  return sessionDetailCache.get(id)?.detail ?? null;
+}
+
+function fetchSessionDetail(id: string, force = false): Promise<SessionDetail | null> {
+  const pending = sessionDetailInflight.get(id);
+  if (pending) {
+    // 普通切换复用进行中的请求；强制刷新（reloadTick）需等它结束后再发一次，
+    // 避免拿到修改前生成的旧响应
+    if (!force) return pending;
+    return pending.catch(() => null).then(() => fetchSessionDetail(id, true));
+  }
+  const cached = sessionDetailCache.get(id) ?? null;
+  const headers: Record<string, string> = {};
+  if (cached?.etag) headers["if-none-match"] = cached.etag;
+  const request = fetch(`/api/sessions/${encodeURIComponent(id)}`, { cache: "no-store", headers })
+    .then(async (res) => {
+      if (res.status === 304) {
+        if (!cached) throw new Error("304 without cached session detail");
+        // 重新插入做 LRU 访问更新
+        cacheSessionDetail(id, cached);
+        return cached.detail;
+      }
+      if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+      const text = await res.text();
+      const detail = JSON.parse(text) as SessionDetail;
+      cacheSessionDetail(id, { detail, etag: res.headers.get("etag"), size: text.length });
+      return detail;
+    })
+    .finally(() => {
+      sessionDetailInflight.delete(id);
+    });
+  sessionDetailInflight.set(id, request);
+  return request;
+}
+
 export function useSessionDetail(id: string | null, reloadTick = 0) {
-  const [detail, setDetail] = useState<SessionDetail | null>(null);
-  const [loading, setLoading] = useState(false);
+  const cached = peekSessionDetail(id);
+  const [detail, setDetail] = useState<SessionDetail | null>(cached);
+  // 记录已经请求完成过的会话 id：仅在该会话既无缓存又尚未请求完成时显示加载态
+  const [loadedId, setLoadedId] = useState<string | null>(cached ? id : null);
   const seqRef = useRef(0);
+  const lastRequestRef = useRef<{ id: string | null; tick: number }>({ id: null, tick: 0 });
 
   useEffect(() => {
     const seq = ++seqRef.current;
     if (!id) {
-      setLoading(false);
+      lastRequestRef.current = { id: null, tick: reloadTick };
       return;
     }
     let alive = true;
-    setLoading(true);
-    fetchJson<SessionDetail>(`/api/sessions/${encodeURIComponent(id)}`)
+    const prev = lastRequestRef.current;
+    const force = prev.id === id && prev.tick !== reloadTick;
+    lastRequestRef.current = { id, tick: reloadTick };
+    const cachedNow = peekSessionDetail(id);
+    if (cachedNow) {
+      // 先展示缓存内容，后台再静默刷新
+      setDetail(cachedNow);
+      setLoadedId(id);
+    }
+    fetchSessionDetail(id, force)
       .then((d) => {
         // 只接受最新一次请求，避免连续刷新时序错乱覆盖新数据
-        if (alive && seq === seqRef.current) setDetail(d);
+        if (!alive || seq !== seqRef.current) return;
+        if (d) setDetail(d);
+        setLoadedId(id);
       })
       .catch(() => {
         // 刷新失败保留上一次数据，避免消息流闪空
-      })
-      .finally(() => {
-        if (alive && seq === seqRef.current) setLoading(false);
+        if (alive && seq === seqRef.current) setLoadedId(id);
       });
     return () => {
       alive = false;
     };
   }, [id, reloadTick]);
 
-  // 切到其它会话时立刻视为无数据（不展示上一个会话的残留），刷新同一会话时保留旧数据
-  const current = detail && id && detail.id === id ? detail : null;
+  // 渲染阶段直接读缓存：切回看过的会话时首帧就能显示消息，不闪空态
+  const owned = id && detail && detail.id === id ? detail : null;
+  const current = owned ?? cached;
+  const loading = Boolean(id) && !current && loadedId !== id;
   return { detail: current, loading };
 }
 
@@ -163,7 +280,7 @@ export async function rpcCommand(
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ cwd, sessionFile, command }),
   });
-  if (!res.ok) throw new Error(`rpc ${res.status}`);
+  if (!res.ok) throw await responseError(res, `rpc ${res.status}`);
   return (await res.json()) as RpcRecord;
 }
 
@@ -447,9 +564,21 @@ export interface NewSessionResult {
   key: string;
   cwd: string;
   cancelled?: boolean;
-  model?: string;
-  modelName?: string;
-  thinkingLevel?: string;
+}
+
+export interface PiStatus {
+  available: boolean;
+  bin: string;
+  version: string | null;
+  error: string | null;
+  checkedAt: number;
+}
+
+/** 探测 pi CLI 是否可执行；force 跳过服务端短缓存重新执行 `pi --version` */
+export async function fetchPiStatus(force = false): Promise<PiStatus> {
+  const res = await fetch(`/api/pi-status${force ? "?force=1" : ""}`, { cache: "no-store" });
+  if (!res.ok) throw new Error(`pi status ${res.status}`);
+  return (await res.json()) as PiStatus;
 }
 
 export async function rpcNewSession(cwd: string): Promise<NewSessionResult> {
@@ -458,7 +587,7 @@ export async function rpcNewSession(cwd: string): Promise<NewSessionResult> {
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ cwd }),
   });
-  if (!res.ok) throw new Error(`new session ${res.status}`);
+  if (!res.ok) throw await responseError(res, `new session ${res.status}`);
   return (await res.json()) as NewSessionResult;
 }
 
@@ -476,7 +605,7 @@ export async function createSideChat(cwd: string, sessionFile?: string | null): 
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ cwd, ...(sessionFile ? { sessionFile } : {}) }),
   });
-  if (!res.ok) throw new Error(`side chat ${res.status}`);
+  if (!res.ok) throw await responseError(res, `side chat ${res.status}`);
   return (await res.json()) as SideChatSession;
 }
 
@@ -623,8 +752,12 @@ export async function rpcSessionStats(cwd: string, sessionFile: string): Promise
   return (rec.data ?? {}) as SessionStats;
 }
 
-export async function chooseDirectory(): Promise<{ path?: string; cancelled?: boolean }> {
-  const r = await fetch("/api/fs/choose-dir", { method: "POST" });
+export async function chooseDirectory(prompt?: string): Promise<{ path?: string; cancelled?: boolean }> {
+  const r = await fetch("/api/fs/choose-dir", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(prompt ? { prompt } : {}),
+  });
   const body = (await r.json().catch(() => ({}))) as { path?: string; cancelled?: boolean; error?: string };
   if (!r.ok) throw new Error(translateServerError(body.error ?? "") || `choose dir ${r.status}`);
   return body;
@@ -865,6 +998,28 @@ export interface ManageSkillInfo {
   mtime: number | null;
 }
 
+export type ManageSkillInstallSource = "github" | "local";
+
+export interface ManageSkillCandidate {
+  relative: string;
+  name: string;
+  description: string;
+  valid: boolean;
+  error: string | null;
+}
+
+export interface ManageSkillScanResult {
+  source: ManageSkillInstallSource;
+  token: string | null;
+  label: string;
+  skills: ManageSkillCandidate[];
+}
+
+export interface ManageSkillInstallResult {
+  ok: boolean;
+  installed: { name: string; path: string }[];
+}
+
 export interface ManagePackageInfo {
   raw: unknown;
   source: string;
@@ -1019,6 +1174,49 @@ export async function saveManageSkill(params: {
 
 export async function deleteManageSkill(params: { scope: ConfigScope; cwd: string | null; name: string }) {
   return manageWrite("/api/manage/skill", "DELETE", params);
+}
+
+export async function scanManageSkills(params: {
+  source: ManageSkillInstallSource;
+  target: string;
+  cwd: string | null;
+}): Promise<ManageSkillScanResult> {
+  const r = await fetch("/api/manage/skill/scan", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(params),
+  });
+  const body = (await r.json().catch(() => ({}))) as ManageSkillScanResult & { error?: string };
+  if (!r.ok) throw new Error(translateServerError(body.error ?? "") || `skill scan ${r.status}`);
+  return body;
+}
+
+export async function installManageSkills(params: {
+  source: ManageSkillInstallSource;
+  target: string;
+  token: string | null;
+  scope: ConfigScope;
+  cwd: string | null;
+  select: string[];
+  overwrite: boolean;
+}): Promise<ManageSkillInstallResult> {
+  const r = await fetch("/api/manage/skill/install", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(params),
+  });
+  const body = (await r.json().catch(() => ({}))) as Partial<ManageSkillInstallResult> & {
+    error?: string;
+    conflicts?: string[];
+  };
+  if (!r.ok) {
+    const err = new Error(translateServerError(body.error ?? "") || `skill install ${r.status}`) as Error & {
+      conflicts?: string[];
+    };
+    if (Array.isArray(body.conflicts)) err.conflicts = body.conflicts.map(String);
+    throw err;
+  }
+  return { ok: body.ok === true, installed: Array.isArray(body.installed) ? body.installed : [] };
 }
 
 export async function saveManageExtension(params: {

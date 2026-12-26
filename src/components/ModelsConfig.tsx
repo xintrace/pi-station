@@ -2179,7 +2179,7 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null, initialTar
   initialTarget?: ModelsSettingsTarget | null;
   /** Reports whether closing Settings would discard a models.json draft. */
   onDirtyChange?: (dirty: boolean) => void;
-  /** models.json 成功写入后回调（用于刷新默认模型候选等派生数据）。 */
+  /** models.json 成功写入后回调（用于刷新模型候选等派生数据）。 */
   onSavedConfig?: () => void;
 }) {
   const t = useT();

@@ -116,7 +116,7 @@ export function Onboarding({ onFinish }: OnboardingProps) {
               <div className="ob-feature">
                 <span className="ob-feature-title">{tr("模型与扩展管理")}</span>
                 <span className="ob-feature-desc">
-                  {tr("在「设置 → 模型」中开启/关闭模型、配置默认模型，也可以管理子代理、MCP、技能与插件。")}
+                  {tr("在「设置 → 模型」中开启/关闭模型、管理供应商，也可以管理子代理、MCP、技能与插件。")}
                 </span>
               </div>
               <div className="ob-feature">
@@ -241,7 +241,7 @@ export function Onboarding({ onFinish }: OnboardingProps) {
               <div className="ob-feature">
                 <span className="ob-feature-title">{tr("下一步")}</span>
                 <span className="ob-feature-desc">
-                  {tr("可以在「设置 → 模型」里添加更多供应商、拉取模型、关闭不需要的模型，或设置新会话的默认模型。")}
+                  {tr("可以在「设置 → 模型」里添加更多供应商、拉取模型，或关闭不需要的模型。")}
                 </span>
               </div>
             </div>

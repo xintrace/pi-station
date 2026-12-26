@@ -1,16 +1,20 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import {
+  chooseDirectory,
   deleteManageAgent,
   deleteManageSkill,
   fetchConfigSettings,
   fetchManageFile,
   installManagePackage,
+  installManageSkills,
   saveConfigSettings,
   saveManageAgent,
   saveManageExtension,
   saveManageMcp,
   testMcpServer,
   saveManageSkill,
+  scanManageSkills,
   type ConfigFileState,
   type ConfigScope,
   type ConfigSettingsResponse,
@@ -19,12 +23,15 @@ import {
   type ManageOverview,
   type ManagePackageInfo,
   type ManageSkillInfo,
+  type ManageSkillInstallSource,
+  type ManageSkillScanResult,
   type McpTestResult,
   type ManageSubagentExtensionInfo,
 } from "../api";
-import { PlusIcon, TrashIcon } from "./Icons";
+import { ChevronLeftIcon, DownloadIcon, FolderIcon, PlusIcon, TrashIcon } from "./Icons";
 import { Markdown } from "../markdown";
 import { SettingSelect } from "./SettingSelect";
+import { ConfigDetailNavigationContext, type ConfigDetailNavigation } from "./SettingsUi";
 import { useT } from "../i18n";
 import { askConfirm } from "./ConfirmHost";
 import { buildAgentToolCatalog, toggleToolInList, unavailableAgentTools } from "../agentToolConfig";
@@ -62,6 +69,37 @@ function stableConfigStringify(value: unknown): string {
 
 export interface ManagePanelsProps extends PanelProps {
   tab: ManageTabKey;
+}
+
+/** 窄屏「列表 / 详情」单栏导航；不在设置上下文里时返回 null（保持桌面布局） */
+function useManagePane(): ConfigDetailNavigation | null {
+  return useContext(ConfigDetailNavigationContext);
+}
+
+function ManagePage({ solo, pane, children }: { solo?: boolean; pane: ConfigDetailNavigation | null; children: ReactNode }) {
+  return (
+    <div
+      className={`mg-page${solo ? " mg-page-solo" : ""}`}
+      data-pane={pane ? (pane.detailOpen ? "detail" : "list") : undefined}
+    >
+      {children}
+    </div>
+  );
+}
+
+function ManageDetail({ pane, children }: { pane: ConfigDetailNavigation | null; children: ReactNode }) {
+  const tr = useT();
+  return (
+    <div className="mg-detail">
+      {pane?.detailOpen && (
+        <button type="button" className="mg-detail-back" onClick={pane.closeDetail}>
+          <ChevronLeftIcon size={14} />
+          <span>{tr("返回")}</span>
+        </button>
+      )}
+      {children}
+    </div>
+  );
 }
 
 const EXPOSURE_OPTIONS: { value: string; label: string }[] = [
@@ -290,6 +328,7 @@ const AGENT_DEFAULTS_KEY = "__defaults__";
 
 function AgentsPanel({ cwd, data, onNotify, onError, onReload, onDirtyChange }: PanelProps) {
   const tr = useT();
+  const pane = useManagePane();
   const agents = data.agents;
   const first = agents[0] ?? null;
   const [filter, setFilter] = useState("");
@@ -379,6 +418,7 @@ function AgentsPanel({ cwd, data, onNotify, onError, onReload, onDirtyChange }: 
     setDraft(a.content);
     setCustomEmpty(false);
     setDirty(false);
+    pane?.openDetail();
   }
 
   function pickDefaults() {
@@ -395,11 +435,13 @@ function AgentsPanel({ cwd, data, onNotify, onError, onReload, onDirtyChange }: 
     setDraft(AGENT_TEMPLATE);
     setCustomEmpty(false);
     setDirty(true);
+    pane?.openDetail();
   }
 
   function cancelCreate() {
     setCreating(null);
     pickDefaults();
+    pane?.closeDetail();
   }
 
   async function save() {
@@ -450,7 +492,10 @@ function AgentsPanel({ cwd, data, onNotify, onError, onReload, onDirtyChange }: 
       const fresh = await onReload();
       const next = fresh?.agents[0] ?? null;
       if (next) pick(next);
-      else pickDefaults();
+      else {
+        pickDefaults();
+        pane?.closeDetail();
+      }
     } catch (e) {
       onError(e);
     } finally {
@@ -735,7 +780,7 @@ function AgentsPanel({ cwd, data, onNotify, onError, onReload, onDirtyChange }: 
   ];
 
   return (
-    <div className="mg-page mg-page-solo">
+    <ManagePage solo pane={pane}>
       <div className="mg-split">
         <div className="mg-side">
           <input
@@ -751,7 +796,10 @@ function AgentsPanel({ cwd, data, onNotify, onError, onReload, onDirtyChange }: 
                 type="button"
                 className={`mg-list-item ${isDefaults ? "on" : ""}`}
                 title={tr("未单独声明 subagentOnlyExtensions 的子代理会继承这里的扩展")}
-                onClick={pickDefaults}
+                onClick={() => {
+                  pickDefaults();
+                  pane?.openDetail();
+                }}
               >
                 <span className="mg-list-item-name">
                   <span className="mg-item-title">{tr("全局默认")}</span>
@@ -786,7 +834,7 @@ function AgentsPanel({ cwd, data, onNotify, onError, onReload, onDirtyChange }: 
             {tr("新建子代理")}
           </button>
         </div>
-        <div className="mg-detail">
+        <ManageDetail pane={pane}>
           {creating ? (
             <>
               <div className="mg-detail-head">
@@ -949,9 +997,9 @@ function AgentsPanel({ cwd, data, onNotify, onError, onReload, onDirtyChange }: 
           ) : (
             <div className="mg-empty">{tr("从左侧选择一个子代理查看或编辑。")}</div>
           )}
-        </div>
+        </ManageDetail>
       </div>
-    </div>
+    </ManagePage>
   );
 }
 
@@ -1010,6 +1058,7 @@ function McpTestBox({
 
 function McpPanel({ cwd, data, onNotify, onError, onReload, onDirtyChange }: PanelProps) {
   const tr = useT();
+  const pane = useManagePane();
   const project = data.mcp.project;
   const [scope, setScope] = useState<ConfigScope>("user");
   const [filter, setFilter] = useState("");
@@ -1135,6 +1184,7 @@ function McpPanel({ cwd, data, onNotify, onError, onReload, onDirtyChange }: Pan
     }), { danger: true }))) return;
     const remaining = Object.keys(cur.mcpServers).filter((n) => n !== name);
     setSelectedName(remaining[0] ?? null);
+    if (remaining.length === 0) pane?.closeDetail();
     const base = cloneJson(cur.settings);
     const map = isRecord(base.mcpServers) ? { ...base.mcpServers } : {};
     delete map[name];
@@ -1145,6 +1195,7 @@ function McpPanel({ cwd, data, onNotify, onError, onReload, onDirtyChange }: Pan
   function startEditJson() {
     setJsonDraft(cur.raw || JSON.stringify({ mcpServers: {} }, null, 2) + "\n");
     setMode("json");
+    pane?.openDetail();
   }
 
   async function saveJson() {
@@ -1218,7 +1269,7 @@ function McpPanel({ cwd, data, onNotify, onError, onReload, onDirtyChange }: Pan
   }
 
   return (
-    <div className="mg-page">
+    <ManagePage pane={pane}>
       <div className="mg-toolbar">
         <div className="set-seg" role="group" aria-label={tr("配置作用域")}>
           <button type="button" className={effectiveScope === "user" ? "on" : ""} onClick={() => switchScope("user")}>
@@ -1238,7 +1289,15 @@ function McpPanel({ cwd, data, onNotify, onError, onReload, onDirtyChange }: Pan
         <span className="mg-spacer" />
         {mode === "view" && (
           <>
-            <button type="button" className="set-mini-btn" onClick={() => setMode("add")} disabled={busy}>
+            <button
+              type="button"
+              className="set-mini-btn"
+              onClick={() => {
+                setMode("add");
+                pane?.openDetail();
+              }}
+              disabled={busy}
+            >
               <PlusIcon size={14} />
               {tr("添加服务器")}
             </button>
@@ -1284,6 +1343,7 @@ function McpPanel({ cwd, data, onNotify, onError, onReload, onDirtyChange }: Pan
                   onClick={() => {
                     setSelectedName(name);
                     setMode("view");
+                    pane?.openDetail();
                   }}
                 >
                   <span className="mg-list-item-name">
@@ -1297,7 +1357,7 @@ function McpPanel({ cwd, data, onNotify, onError, onReload, onDirtyChange }: Pan
             })}
           </div>
         </div>
-        <div className="mg-detail">
+        <ManageDetail pane={pane}>
           {mode === "json" ? (
             <>
               <div className="mg-detail-head">
@@ -1314,7 +1374,15 @@ function McpPanel({ cwd, data, onNotify, onError, onReload, onDirtyChange }: Pan
                 <button type="button" className="btn primary" disabled={busy} onClick={() => void saveJson()}>
                   {busy ? tr("保存中…") : tr("保存 JSON")}
                 </button>
-                <button type="button" className="btn" disabled={busy} onClick={() => setMode("view")}>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={busy}
+                  onClick={() => {
+                    setMode("view");
+                    pane?.closeDetail();
+                  }}
+                >
                   {tr("取消")}
                 </button>
               </div>
@@ -1395,7 +1463,15 @@ function McpPanel({ cwd, data, onNotify, onError, onReload, onDirtyChange }: Pan
                 >
                   {tr("测试连接（不保存）")}
                 </button>
-                <button type="button" className="btn" disabled={busy} onClick={() => setMode("view")}>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={busy}
+                  onClick={() => {
+                    setMode("view");
+                    pane?.closeDetail();
+                  }}
+                >
                   {tr("取消")}
                 </button>
               </div>
@@ -1503,16 +1579,31 @@ function McpPanel({ cwd, data, onNotify, onError, onReload, onDirtyChange }: Pan
           ) : (
             <div className="mg-empty">{tr("从左侧选择一个 MCP 服务器查看详情，或点击「添加服务器」。")}</div>
           )}
-        </div>
+        </ManageDetail>
       </div>
-    </div>
+    </ManagePage>
   );
 }
 
 // ===== 技能 =====
 
+interface SkillInstallState {
+  source: ManageSkillInstallSource;
+  target: string;
+  scope: ConfigScope;
+  scan: ManageSkillScanResult | null;
+  selected: string[];
+  overwrite: boolean;
+  conflicts: string[];
+  scanning: boolean;
+  picking: boolean;
+  busy: boolean;
+  error: string | null;
+}
+
 function SkillsPanel({ cwd, data, onNotify, onError, onReload, onDirtyChange }: PanelProps) {
   const tr = useT();
+  const pane = useManagePane();
   const skills = data.skills;
   const first = skills[0] ?? null;
   const [filter, setFilter] = useState("");
@@ -1526,8 +1617,10 @@ function SkillsPanel({ cwd, data, onNotify, onError, onReload, onDirtyChange }: 
   const [loadingContent, setLoadingContent] = useState(Boolean(first));
   const [viewMode, setViewMode] = useState<"preview" | "raw">("preview");
   const [creating, setCreating] = useState<{ scope: ConfigScope } | null>(null);
+  const [installing, setInstalling] = useState<SkillInstallState | null>(null);
   const [busy, setBusy] = useState(false);
   const reqRef = useRef(0);
+  const installReqRef = useRef(0);
 
   const selected = skills.find((s) => s.path === selectedPath) ?? null;
   const q = filter.trim().toLowerCase();
@@ -1537,9 +1630,12 @@ function SkillsPanel({ cwd, data, onNotify, onError, onReload, onDirtyChange }: 
     return (s.name + " " + s.description + " " + (s.package ?? "")).toLowerCase().includes(q);
   });
 
-  async function pick(s: ManageSkillInfo) {
+  async function pick(s: ManageSkillInfo, open = true) {
+    installReqRef.current += 1;
+    setInstalling(null);
     setCreating(null);
     setSelectedPath(s.path);
+    if (open) pane?.openDetail();
     setViewMode("preview");
     setDraft("");
     setDirty(false);
@@ -1561,25 +1657,29 @@ function SkillsPanel({ cwd, data, onNotify, onError, onReload, onDirtyChange }: 
   }
 
   useEffect(() => {
-    if (first) void pick(first);
+    if (first) void pick(first, false);
     // 仅在面板首次挂载时自动加载第一项
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   function startCreate() {
     reqRef.current += 1;
+    installReqRef.current += 1;
+    setInstalling(null);
     setSelectedPath(null);
     setCreating({ scope: "user" });
     setDraft(SKILL_TEMPLATE);
     setDirty(true);
     setLoadingContent(false);
+    pane?.openDetail();
   }
 
   function cancelCreate() {
     setCreating(null);
     setViewMode("preview");
-    if (selected) void pick(selected);
-    else if (first) void pick(first);
+    pane?.closeDetail();
+    if (selected) void pick(selected, false);
+    else if (first) void pick(first, false);
     else {
       setSelectedPath(null);
       setContent("");
@@ -1651,10 +1751,168 @@ function SkillsPanel({ cwd, data, onNotify, onError, onReload, onDirtyChange }: 
     }
   }
 
+  function startInstall() {
+    reqRef.current += 1;
+    installReqRef.current += 1;
+    setCreating(null);
+    pane?.openDetail();
+    setInstalling({
+      source: "github",
+      target: "",
+      scope: "user",
+      scan: null,
+      selected: [],
+      overwrite: false,
+      conflicts: [],
+      scanning: false,
+      picking: false,
+      busy: false,
+      error: null,
+    });
+  }
+
+  function cancelInstall() {
+    installReqRef.current += 1;
+    setInstalling(null);
+    pane?.closeDetail();
+    if (selected) void pick(selected, false);
+    else if (first) void pick(first, false);
+  }
+
+  function switchInstallSource(source: ManageSkillInstallSource) {
+    installReqRef.current += 1;
+    setInstalling((s) =>
+      s
+        ? { ...s, source, target: "", scan: null, selected: [], overwrite: false, conflicts: [], scanning: false, picking: false, error: null }
+        : s,
+    );
+  }
+
+  async function scanInstall(state: SkillInstallState) {
+    const target = state.target.trim();
+    if (!target) {
+      const message = state.source === "github" ? tr("请输入 GitHub 仓库地址") : tr("请输入本地技能目录路径");
+      setInstalling((s) => (s ? { ...s, error: message } : s));
+      return;
+    }
+    const ticket = ++installReqRef.current;
+    setInstalling((s) =>
+      s ? { ...s, scanning: true, error: null, scan: null, selected: [], overwrite: false, conflicts: [] } : s,
+    );
+    try {
+      const res = await scanManageSkills({ source: state.source, target, cwd });
+      if (installReqRef.current !== ticket) return;
+      const valid = res.skills.filter((s) => s.valid);
+      const selected = valid.length === 1 ? [valid[0].relative] : [];
+      setInstalling((s) => (s ? { ...s, scanning: false, scan: res, selected, conflicts: [] } : s));
+    } catch (e) {
+      if (installReqRef.current !== ticket) return;
+      setInstalling((s) =>
+        s ? { ...s, scanning: false, scan: null, selected: [], conflicts: [], error: errMsg(e) } : s,
+      );
+    }
+  }
+
+  async function browseInstall() {
+    if (!installing) return;
+    const base = installing;
+    const ticket = ++installReqRef.current;
+    setInstalling((s) => (s ? { ...s, picking: true, error: null } : s));
+    try {
+      const res = await chooseDirectory(tr("选择技能目录"));
+      if (installReqRef.current !== ticket) return;
+      if (res.cancelled || !res.path) {
+        setInstalling((s) => (s ? { ...s, picking: false } : s));
+        return;
+      }
+      const next: SkillInstallState = {
+        ...base,
+        target: res.path,
+        scan: null,
+        selected: [],
+        overwrite: false,
+        conflicts: [],
+        scanning: false,
+        picking: false,
+        busy: false,
+        error: null,
+      };
+      setInstalling((s) => (s ? next : s));
+      await scanInstall(next);
+    } catch (e) {
+      if (installReqRef.current !== ticket) return;
+      setInstalling((s) => (s ? { ...s, picking: false, error: errMsg(e) } : s));
+    }
+  }
+
+  async function installSelected() {
+    if (!installing) return;
+    const state = installing;
+    const scan = state.scan;
+    if (!scan) return;
+    const selectedItems = scan.skills.filter((s) => s.valid && state.selected.includes(s.relative));
+    if (selectedItems.length === 0) return;
+    setInstalling((s) => (s ? { ...s, busy: true, error: null } : s));
+    try {
+      const res = await installManageSkills({
+        source: state.source,
+        target: state.target.trim(),
+        token: scan.token,
+        scope: state.scope,
+        cwd,
+        select: selectedItems.map((s) => s.relative),
+        overwrite: state.overwrite,
+      });
+      onNotify(tr("已安装技能：{names}，/reload 或新会话后生效", { names: res.installed.map((i) => i.name).join("、") }));
+      const fresh = await onReload();
+      installReqRef.current += 1;
+      setInstalling(null);
+      const firstInstalled = res.installed[0];
+      if (firstInstalled) {
+        const hit = fresh?.skills.find((s) => s.source === state.scope && s.name === firstInstalled.name) ?? null;
+        if (hit) await pick(hit);
+      }
+    } catch (e) {
+      const conflicts = Array.isArray((e as { conflicts?: unknown })?.conflicts)
+        ? ((e as { conflicts: unknown[] }).conflicts.map(String))
+        : [];
+      setInstalling((s) => (s ? { ...s, busy: false, conflicts, error: errMsg(e) } : s));
+    }
+  }
+
+  const installSelectedItems = installing?.scan
+    ? installing.scan.skills.filter((s) => s.valid && installing.selected.includes(s.relative))
+    : [];
+  const installExistingNames = new Set(
+    installing ? skills.filter((s) => s.source === installing.scope).map((s) => s.name) : [],
+  );
+  const installConflicts = [
+    ...new Set([
+      ...installSelectedItems.filter((s) => installExistingNames.has(s.name)).map((s) => s.name),
+      ...(installing?.conflicts ?? []),
+    ]),
+  ];
+  const installValidCount = installing?.scan ? installing.scan.skills.filter((s) => s.valid).length : 0;
+  const installAllSelected = installValidCount > 0 && installSelectedItems.length === installValidCount;
+  const installDirLabel = installing
+    ? installing.scope === "project"
+      ? cwd
+        ? `${cwd}/.pi/skills`
+        : ""
+      : `${data.agentDir}/skills`
+    : "";
+  const canInstall =
+    Boolean(installing) &&
+    !installing!.busy &&
+    !installing!.scanning &&
+    !installing!.picking &&
+    installSelectedItems.length > 0 &&
+    (installConflicts.length === 0 || installing!.overwrite);
+
   const canEdit = creating !== null || Boolean(selected && selected.editable);
 
   return (
-    <div className="mg-page">
+    <ManagePage pane={pane}>
       <div className="mg-toolbar">
         <div className="set-seg" role="group" aria-label={tr("来源筛选")}>
           {(["all", "user", "agents", "project", "package"] as const).map((key) => (
@@ -1678,6 +1936,10 @@ function SkillsPanel({ cwd, data, onNotify, onError, onReload, onDirtyChange }: 
         </div>
         <span className="mg-muted">{tr("共 {n} 个", { n: skills.length })}</span>
         <span className="mg-spacer" />
+        <button type="button" className="set-mini-btn" onClick={startInstall}>
+          <DownloadIcon size={14} />
+          {tr("安装技能")}
+        </button>
         <button type="button" className="set-mini-btn" onClick={startCreate}>
           <PlusIcon size={14} />
           {tr("新建技能")}
@@ -1698,7 +1960,7 @@ function SkillsPanel({ cwd, data, onNotify, onError, onReload, onDirtyChange }: 
               <button
                 key={s.path}
                 type="button"
-                className={`mg-list-item ${!creating && s.path === selectedPath ? "on" : ""}`}
+                className={`mg-list-item ${!creating && !installing && s.path === selectedPath ? "on" : ""}`}
                 onClick={() => void pick(s)}
               >
                 <span className="mg-list-item-name">
@@ -1710,8 +1972,215 @@ function SkillsPanel({ cwd, data, onNotify, onError, onReload, onDirtyChange }: 
             ))}
           </div>
         </div>
-        <div className="mg-detail">
-          {creating ? (
+        <ManageDetail pane={pane}>
+          {installing ? (
+            <>
+              <div className="mg-detail-head">
+                <span className="mg-detail-title">{tr("安装技能")}</span>
+                <div className="set-seg" role="group" aria-label={tr("技能来源")}>
+                  <button
+                    type="button"
+                    className={installing.source === "github" ? "on" : ""}
+                    disabled={installing.busy}
+                    onClick={() => switchInstallSource("github")}
+                  >
+                    {tr("GitHub")}
+                  </button>
+                  <button
+                    type="button"
+                    className={installing.source === "local" ? "on" : ""}
+                    disabled={installing.busy}
+                    onClick={() => switchInstallSource("local")}
+                  >
+                    {tr("本地路径")}
+                  </button>
+                </div>
+                <span className="mg-spacer" />
+                <button
+                  type="button"
+                  className="set-mini-btn"
+                  disabled={installing.busy || installing.scanning || installing.picking}
+                  onClick={cancelInstall}
+                >
+                  {tr("取消")}
+                </button>
+              </div>
+              <div className="mg-install-row">
+                <span className="mg-install-label">{tr("安装到")}</span>
+                <div className="set-seg" role="group" aria-label={tr("保存位置")}>
+                  <button
+                    type="button"
+                    className={installing.scope === "user" ? "on" : ""}
+                    disabled={installing.busy}
+                    onClick={() => setInstalling((s) => (s ? { ...s, scope: "user", overwrite: false, conflicts: [] } : s))}
+                  >
+                    {tr("用户级")}
+                  </button>
+                  <button
+                    type="button"
+                    className={installing.scope === "project" ? "on" : ""}
+                    disabled={!cwd || installing.busy}
+                    onClick={() => setInstalling((s) => (s ? { ...s, scope: "project", overwrite: false, conflicts: [] } : s))}
+                  >
+                    {tr("项目级")}
+                  </button>
+                </div>
+                <span className="mg-detail-path">{installDirLabel}</span>
+              </div>
+              <div className="mg-install-source">
+                <input
+                  className="mg-install-input"
+                  value={installing.target}
+                  spellCheck={false}
+                  disabled={installing.busy || installing.scanning || installing.picking}
+                  placeholder={
+                    installing.source === "github"
+                      ? tr("https://github.com/owner/repo 或 owner/repo")
+                      : tr("技能目录或 SKILL.md 的本地路径")
+                  }
+                  aria-label={installing.source === "github" ? tr("GitHub 仓库地址") : tr("本地路径")}
+                  onChange={(e) => {
+                    const value = e.target.value;
+                    installReqRef.current += 1;
+                    setInstalling((s) =>
+                      s
+                        ? {
+                            ...s,
+                            target: value,
+                            scan: null,
+                            selected: [],
+                            overwrite: false,
+                            conflicts: [],
+                            scanning: false,
+                            error: null,
+                          }
+                        : s,
+                    );
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !installing.scanning && !installing.picking && !installing.busy) {
+                      e.preventDefault();
+                      void scanInstall(installing);
+                    }
+                  }}
+                />
+                {installing.source === "local" && (
+                  <button
+                    type="button"
+                    className="set-mini-btn"
+                    disabled={installing.busy || installing.scanning || installing.picking}
+                    onClick={() => void browseInstall()}
+                  >
+                    <FolderIcon size={14} />
+                    {installing.picking ? tr("选择中…") : tr("浏览…")}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="set-mini-btn"
+                  disabled={installing.busy || installing.scanning || installing.picking || !installing.target.trim()}
+                  onClick={() => void scanInstall(installing)}
+                >
+                  {installing.scanning ? tr("读取中…") : tr("读取技能列表")}
+                </button>
+              </div>
+              <div className="mg-muted">
+                {installing.source === "github"
+                  ? tr("支持仓库地址、/tree/分支/子目录 链接或 owner/repo，仅支持 github.com；读取后会克隆到临时目录。")
+                  : tr("支持包含 SKILL.md 的目录、包含多个技能的上层目录，或直接选择 SKILL.md 文件。")}
+              </div>
+              {installing.error && <div className="set-banner error mg-install-error">{installing.error}</div>}
+              {installing.scan && (
+                <>
+                  <div className="mg-detail-head">
+                    <span className="mg-detail-title">
+                      {tr("找到 {n} 个技能", { n: installing.scan.skills.length })}
+                    </span>
+                    <span className="mg-detail-path">{installing.scan.label}</span>
+                    <span className="mg-spacer" />
+                    {installValidCount > 1 && (
+                      <button
+                        type="button"
+                        className="set-mini-btn"
+                        disabled={installing.busy}
+                        onClick={() =>
+                          setInstalling((s) => {
+                            if (!s || !s.scan) return s;
+                            const valid = s.scan.skills.filter((x) => x.valid).map((x) => x.relative);
+                            return { ...s, selected: installAllSelected ? [] : valid, overwrite: false, conflicts: [] };
+                          })
+                        }
+                      >
+                        {installAllSelected ? tr("清空") : tr("全选")}
+                      </button>
+                    )}
+                  </div>
+                  <div className="mg-install-list">
+                    {installing.scan.skills.length === 0 && (
+                      <div className="mg-empty">{tr("未找到包含 SKILL.md 的技能")}</div>
+                    )}
+                    {installing.scan.skills.map((s) => {
+                      const checked = installing.selected.includes(s.relative);
+                      const existing = installExistingNames.has(s.name);
+                      return (
+                        <label
+                          key={s.relative}
+                          className={`mg-install-item ${checked ? "on" : ""} ${s.valid ? "" : "disabled"}`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            disabled={!s.valid || installing.busy}
+                            onChange={(e) => {
+                              const on = e.target.checked;
+                              setInstalling((cur) => {
+                                if (!cur) return cur;
+                                const selected = on
+                                  ? [...cur.selected, s.relative]
+                                  : cur.selected.filter((r) => r !== s.relative);
+                                return { ...cur, selected, overwrite: false, conflicts: [] };
+                              });
+                            }}
+                          />
+                          <span className="mg-install-item-main">
+                            <span className="mg-list-item-name">
+                              <span className="mg-item-title">{s.name}</span>
+                              {existing && <span className="mg-pill warn">{tr("已存在")}</span>}
+                              {!s.valid && <span className="mg-pill bad">{tr("不可安装")}</span>}
+                            </span>
+                            <span className="mg-list-item-desc">{s.valid ? s.description : s.error}</span>
+                            {s.relative !== "." && s.relative !== s.name && (
+                              <span className="mg-detail-path">{s.relative}</span>
+                            )}
+                          </span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
+              {installConflicts.length > 0 && (
+                <label className="mg-install-check">
+                  <input
+                    type="checkbox"
+                    checked={installing.overwrite}
+                    disabled={installing.busy}
+                    onChange={(e) => {
+                      const on = e.target.checked;
+                      setInstalling((s) => (s ? { ...s, overwrite: on } : s));
+                    }}
+                  />
+                  <span>{tr("覆盖已存在的同名技能：{names}", { names: installConflicts.join("、") })}</span>
+                </label>
+              )}
+              <div className="mg-detail-head">
+                <span className="mg-spacer" />
+                <button type="button" className="btn primary" disabled={!canInstall} onClick={() => void installSelected()}>
+                  {installing.busy ? tr("安装中…") : tr("安装所选技能")}
+                </button>
+              </div>
+            </>
+          ) : creating ? (
             <>
               <div className="mg-detail-head">
                 <span className="mg-detail-title">{tr("新建技能")}</span>
@@ -1823,9 +2292,9 @@ function SkillsPanel({ cwd, data, onNotify, onError, onReload, onDirtyChange }: 
           ) : (
             <div className="mg-empty">{tr("从左侧选择一个技能查看内容，或点击「新建技能」。")}</div>
           )}
-        </div>
+        </ManageDetail>
       </div>
-    </div>
+    </ManagePage>
   );
 }
 
@@ -1839,6 +2308,7 @@ type PluginSelection =
 
 function PluginsPanel({ cwd, data, onNotify, onError, onReload, onDirtyChange }: PanelProps) {
   const tr = useT();
+  const pane = useManagePane();
   const firstPkg = data.plugins.user.packages[0] ?? null;
   const [cfg, setCfg] = useState<ConfigSettingsResponse | null>(null);
   const [cfgLoading, setCfgLoading] = useState(true);
@@ -1993,6 +2463,7 @@ function PluginsPanel({ cwd, data, onNotify, onError, onReload, onDirtyChange }:
 
   function selectExtension(ext: ManageExtensionInfo) {
     setSelection({ kind: "extension", name: ext.name });
+    pane?.openDetail();
     setExtDraft("");
     setExtMtime(null);
     setExtDirty(false);
@@ -2045,7 +2516,10 @@ function PluginsPanel({ cwd, data, onNotify, onError, onReload, onDirtyChange }:
         key={`${scope}-${p.source}-${idx}`}
         type="button"
         className={`mg-list-item ${on ? "on" : ""}`}
-        onClick={() => setSelection({ kind: "package", scope, source: p.source })}
+        onClick={() => {
+          setSelection({ kind: "package", scope, source: p.source });
+          pane?.openDetail();
+        }}
       >
         <span className="mg-list-item-name">
           <span className="mg-item-title">{p.pkgName || p.name}</span>
@@ -2062,13 +2536,20 @@ function PluginsPanel({ cwd, data, onNotify, onError, onReload, onDirtyChange }:
   }
 
   return (
-    <div className="mg-page">
+    <ManagePage pane={pane}>
       <div className="mg-toolbar">
         <span className="mg-muted">
           {tr("{n} 个包", { n: totalPkgs })} · {tr("{n} 个扩展", { n: data.plugins.extensions.length })}
         </span>
         <span className="mg-spacer" />
-        <button type="button" className="set-mini-btn" onClick={() => setSelection({ kind: "add" })}>
+        <button
+          type="button"
+          className="set-mini-btn"
+          onClick={() => {
+            setSelection({ kind: "add" });
+            pane?.openDetail();
+          }}
+        >
           <PlusIcon size={14} />
           {tr("添加包")}
         </button>
@@ -2143,7 +2624,7 @@ function PluginsPanel({ cwd, data, onNotify, onError, onReload, onDirtyChange }:
             )}
           </div>
         </div>
-        <div className="mg-detail">
+        <ManageDetail pane={pane}>
           {selection?.kind === "add" ? (
             <>
               <div className="mg-detail-head">
@@ -2187,7 +2668,15 @@ function PluginsPanel({ cwd, data, onNotify, onError, onReload, onDirtyChange }:
                 >
                   {busy === "add" ? tr("添加中…") : tr("添加")}
                 </button>
-                <button type="button" className="btn" disabled={busy === "add"} onClick={() => setSelection(null)}>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={busy === "add"}
+                  onClick={() => {
+                    setSelection(null);
+                    pane?.closeDetail();
+                  }}
+                >
                   {tr("取消")}
                 </button>
               </div>
@@ -2305,9 +2794,9 @@ function PluginsPanel({ cwd, data, onNotify, onError, onReload, onDirtyChange }:
           ) : (
             <div className="mg-empty">{tr("从左侧选择一个包或扩展查看详情，或点击「添加包」。")}</div>
           )}
-        </div>
+        </ManageDetail>
       </div>
-    </div>
+    </ManagePage>
   );
 }
 
