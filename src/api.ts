@@ -788,11 +788,12 @@ export async function searchSessions(q: string): Promise<SessionSearchResult[]> 
 }
 
 export async function setSessionArchived(id: string, archived: boolean) {
-  await fetch("/api/sessions/archive", {
+  const r = await fetch("/api/sessions/archive", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ id, archived }),
   });
+  if (!r.ok) throw new Error(`archive ${r.status}`);
 }
 
 /** 删除已归档会话（永久删除会话文件），返回成功与失败的 id 列表 */

@@ -14,6 +14,7 @@ import {
   DownloadIcon,
   FolderIcon,
   FolderOpenIcon,
+  ListIcon,
   MoreIcon,
   PanelLeftIcon,
   PencilIcon,
@@ -37,6 +38,8 @@ interface SidebarProps {
   onNew: () => void;
   onNewIn: (cwd: string) => void;
   onToggleArchive: (session: SessionSummary) => void;
+  /** 批量归档多个会话（归档后可撤销） */
+  onArchiveSessions: (sessions: SessionSummary[]) => void;
   onDeleteSessions: (sessions: SessionSummary[]) => void;
   onRenameSession: (session: SessionSummary) => void;
   onExportSession: (session: SessionSummary) => void;
@@ -132,6 +135,7 @@ export function Sidebar({
   onNew,
   onNewIn,
   onToggleArchive,
+  onArchiveSessions,
   onDeleteSessions,
   onRenameSession,
   onExportSession,
@@ -149,12 +153,18 @@ export function Sidebar({
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>(loadCollapsed);
   const [sessionLimits, setSessionLimits] = useState<Record<string, number>>({});
   const [showArchived, setShowArchived] = useState(false);
+  /** 归档区按项目筛选（点击项目菜单「查看已归档」时设置） */
+  const [archivedProjectFilter, setArchivedProjectFilter] = useState<string | null>(null);
   const [selectMode, setSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  /** 处于批量管理状态的项目（cwd 或 file），与归档区批量管理互斥 */
+  const [bulkProject, setBulkProject] = useState<string | null>(null);
+  const [bulkSelectedIds, setBulkSelectedIds] = useState<Set<string>>(() => new Set());
   const [pendingDelete, setPendingDelete] = useState<SessionSummary[] | null>(null);
   const [projectOrder, setProjectOrder] = useState<string[]>(loadProjectOrder);
   const [dragCwd, setDragCwd] = useState<string | null>(null);
   const [menu, setMenu] = useState<{ s: SessionSummary; x: number; y: number } | null>(null);
+  const [projectMenu, setProjectMenu] = useState<{ cwd: string; x: number; y: number } | null>(null);
   const dragCwdRef = useRef<string | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const [dropTarget, setDropTarget] = useState<{ cwd: string; pos: "before" | "after" } | null>(null);
@@ -198,6 +208,39 @@ export function Sidebar({
       return next.size === prev.size ? prev : next;
     });
   }, [sessions]);
+
+  // 当前筛选项目的已归档会话已不存在（被恢复/删除）时，退出项目筛选
+  useEffect(() => {
+    if (!archivedProjectFilter) return;
+    const has = sessions.some((s) => s.archived && (s.cwd ?? s.file) === archivedProjectFilter);
+    if (!has) setArchivedProjectFilter(null);
+  }, [sessions, archivedProjectFilter]);
+
+  // 切换归档筛选时退出归档批量管理，避免跨项目误选
+  useEffect(() => {
+    setSelectMode(false);
+    setSelectedIds(new Set());
+  }, [archivedProjectFilter]);
+
+  // 项目会话变化时清理选中项；该项目已无未归档会话则退出批量模式
+  useEffect(() => {
+    if (!bulkProject) return;
+    const ids = new Set(
+      sessions
+        .filter((s) => !s.archived && (s.cwd ?? s.file) === bulkProject)
+        .map((s) => s.id),
+    );
+    if (ids.size === 0) {
+      setBulkProject(null);
+      setBulkSelectedIds(new Set());
+      return;
+    }
+    setBulkSelectedIds((prev) => {
+      if (prev.size === 0) return prev;
+      const next = new Set([...prev].filter((id) => ids.has(id)));
+      return next.size === prev.size ? prev : next;
+    });
+  }, [sessions, bulkProject]);
 
   const kw = query.trim().toLowerCase();
   // 平时保持未归档会话的相对顺序稳定，避免后台 mtime 刷新或文件写入抖动导致列表上下跳动。
@@ -253,6 +296,9 @@ export function Sidebar({
     return next;
   }, [sessions, sessionIdAliases, bumpSession]);
   const archivedSessions = sessions.filter((s) => s.archived);
+  const shownArchived = archivedProjectFilter
+    ? archivedSessions.filter((s) => (s.cwd ?? s.file) === archivedProjectFilter)
+    : archivedSessions;
 
   const matches = (s: SessionSummary) =>
     !kw || s.name.toLowerCase().includes(kw) || (s.cwd ?? "").toLowerCase().includes(kw);
@@ -349,11 +395,57 @@ export function Sidebar({
     };
   }, [query]);
 
-  const filteredArchived = archivedSessions.filter(matches);
+  const filteredArchived = shownArchived.filter(matches);
   const visibleArchivedIds = filteredArchived.map((s) => s.id);
   const allVisibleSelected =
     visibleArchivedIds.length > 0 && visibleArchivedIds.every((id) => selectedIds.has(id));
-  const selectedArchived = archivedSessions.filter((s) => selectedIds.has(s.id));
+  const selectedArchived = shownArchived.filter((s) => selectedIds.has(s.id));
+
+  const bulkProjectSessions = bulkProject
+    ? activeSessions.filter((s) => (s.cwd ?? s.file) === bulkProject && matches(s))
+    : [];
+  const bulkSelected = bulkProjectSessions.filter((s) => bulkSelectedIds.has(s.id));
+  const allBulkSelected =
+    bulkProjectSessions.length > 0 && bulkProjectSessions.every((s) => bulkSelectedIds.has(s.id));
+
+  function enterBulkProject(cwd: string) {
+    exitSelectMode();
+    setBulkProject(cwd);
+    setBulkSelectedIds(new Set());
+    // 进入批量模式时展开项目，避免会话被折叠看不到
+    setCollapsed((prev) => (prev[cwd] ? { ...prev, [cwd]: false } : prev));
+  }
+
+  function exitBulkProject() {
+    setBulkProject(null);
+    setBulkSelectedIds(new Set());
+  }
+
+  function toggleBulkProject(cwd: string) {
+    if (bulkProject === cwd) exitBulkProject();
+    else enterBulkProject(cwd);
+  }
+
+  function toggleBulkSelect(id: string) {
+    setBulkSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  function toggleBulkSelectAll() {
+    setBulkSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (allBulkSelected) {
+        for (const s of bulkProjectSessions) next.delete(s.id);
+      } else {
+        for (const s of bulkProjectSessions) next.add(s.id);
+      }
+      return next;
+    });
+  }
 
   function toggleSelect(id: string) {
     setSelectedIds((prev) => {
@@ -386,6 +478,7 @@ export function Sidebar({
   }
 
   function openMenu(s: SessionSummary, x: number, y: number) {
+    setProjectMenu(null);
     setMenu({ s, x, y });
   }
 
@@ -396,41 +489,55 @@ export function Sidebar({
     setMenu(null);
   }
 
-  // 菜单打开时：Esc 或窗口失焦关闭
+  function closeProjectMenu() {
+    setProjectMenu(null);
+  }
+
+  // 菜单打开时：Esc 或窗口失焦关闭（会话菜单与项目菜单共用）
   useEffect(() => {
-    if (!menu) return;
+    if (!menu && !projectMenu) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
         closeMenu();
+        setProjectMenu(null);
       }
     };
-    const onBlur = () => closeMenu();
+    const onBlur = () => {
+      closeMenu();
+      setProjectMenu(null);
+    };
     window.addEventListener("keydown", onKey);
     window.addEventListener("blur", onBlur);
     return () => {
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("blur", onBlur);
     };
-  }, [menu]);
+  }, [menu, projectMenu]);
 
-  // 删除确认弹窗：Esc 关闭
+  // 删除确认弹窗：Esc 关闭；项目批量模式 Esc 退出
   useEffect(() => {
-    if (!pendingDelete) return;
+    if (!pendingDelete && !bulkProject) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.key !== "Escape") return;
+      if (pendingDelete) {
         e.preventDefault();
         setPendingDelete(null);
+      } else if (bulkProject && !menu) {
+        e.preventDefault();
+        setBulkProject(null);
+        setBulkSelectedIds(new Set());
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [pendingDelete]);
+  }, [pendingDelete, bulkProject, menu]);
 
   function renderSessionRow(s: SessionSummary, inArchived: boolean) {
     const isActive = s.id === activeId;
-    if (inArchived && selectMode) {
-      const checked = selectedIds.has(s.id);
+    const inBulkProject = !inArchived && bulkProject === (s.cwd ?? s.file);
+    if ((inArchived && selectMode) || inBulkProject) {
+      const checked = inArchived ? selectedIds.has(s.id) : bulkSelectedIds.has(s.id);
       return (
         <div
           key={s.id}
@@ -443,7 +550,7 @@ export function Sidebar({
             role="checkbox"
             aria-checked={checked}
             title={s.cwd ?? ""}
-            onClick={() => toggleSelect(s.id)}
+            onClick={() => (inArchived ? toggleSelect(s.id) : toggleBulkSelect(s.id))}
           >
             <span className={`checkbox${checked ? " checked" : ""}`}>
               {checked && <CheckIcon size={12} />}
@@ -622,6 +729,7 @@ export function Sidebar({
         {orderedEntries.map(([cwd, list]) => {
           const project = projectOf(list[0]?.cwd ?? null);
           const isCollapsed = !kw && Boolean(collapsed[cwd]);
+          const bulkMode = bulkProject === cwd;
             let dropClass = "";
             if (dropTarget?.cwd === cwd) {
               dropClass = dropTarget.pos === "before" ? " drop-before" : " drop-after";
@@ -688,15 +796,69 @@ export function Sidebar({
                 >
                   <PlusIcon />
                 </button>
+                <button
+                  type="button"
+                  className={`repo-more${bulkMode ? " active" : ""}`}
+                  title={tr("项目菜单")}
+                  aria-label={tr("项目菜单")}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (projectMenu?.cwd === cwd) {
+                      closeProjectMenu();
+                      return;
+                    }
+                    const r = e.currentTarget.getBoundingClientRect();
+                    closeMenu();
+                    setProjectMenu({ cwd, x: r.right, y: r.bottom + 2 });
+                  }}
+                >
+                  <MoreIcon size={13} />
+                </button>
                 {list.some((s) => s.running) && <SideLoading />}
               </div>
+              {bulkMode && (
+                <div className="sb-bulk-bar">
+                  <button type="button" className="sb-bulk-all" onClick={toggleBulkSelectAll}>
+                    {allBulkSelected ? tr("取消全选") : tr("全选")}
+                  </button>
+                  <span className="sb-bulk-count">
+                    {tr("已选 {n} 项", { n: bulkSelected.length })}
+                  </span>
+                  <button
+                    type="button"
+                    className="sb-bulk-archive"
+                    disabled={bulkSelected.length === 0}
+                    onClick={() => {
+                      const list = bulkSelected;
+                      if (list.length === 0) return;
+                      exitBulkProject();
+                      onArchiveSessions(list);
+                    }}
+                  >
+                    <ArchiveIcon size={12} />
+                    {tr("归档")}
+                  </button>
+                  <button
+                    type="button"
+                    className="sb-bulk-delete"
+                    disabled={bulkSelected.length === 0}
+                    onClick={() => setPendingDelete(bulkSelected)}
+                  >
+                    <TrashIcon size={12} />
+                    {tr("删除")}
+                  </button>
+                  <button type="button" className="sb-bulk-done" onClick={exitBulkProject}>
+                    {tr("完成")}
+                  </button>
+                </div>
+              )}
                   {!isCollapsed && (() => {
-                const limit = kw ? list.length : (sessionLimits[cwd] ?? SESSION_PAGE_SIZE);
+                const limit = kw || bulkMode ? list.length : (sessionLimits[cwd] ?? SESSION_PAGE_SIZE);
                 const visible = list.slice(0, limit);
                 return (
                   <>
                     {visible.map((s) => renderSessionRow(s, false))}
-                    {!kw && list.length > SESSION_PAGE_SIZE && (
+                    {!kw && !bulkMode && list.length > SESSION_PAGE_SIZE && (
                       <div className="session-pager">
                         {list.length > limit && (
                           <button
@@ -773,8 +935,24 @@ export function Sidebar({
               </span>
               <ArchiveIcon size={14} />
               <span>{tr("已归档")}</span>
-              <span className="sb-archived-count">{archivedSessions.length}</span>
+              {archivedProjectFilter && (
+                <span className="sb-archived-scope" title={archivedProjectFilter}>
+                  {projectOf(archivedProjectFilter)}
+                </span>
+              )}
+              <span className="sb-archived-count">{shownArchived.length}</span>
             </button>
+            {archivedProjectFilter && (
+              <button
+                type="button"
+                className="sb-archived-clear"
+                title={tr("查看全部归档")}
+                aria-label={tr("查看全部归档")}
+                onClick={() => setArchivedProjectFilter(null)}
+              >
+                <CloseIcon size={12} />
+              </button>
+            )}
             {archivedSessions.length > 0 && (
               <button
                 type="button"
@@ -783,6 +961,7 @@ export function Sidebar({
                 onClick={() => {
                   if (selectMode) exitSelectMode();
                   else {
+                    exitBulkProject();
                     setShowArchived(true);
                     setSelectMode(true);
                   }
@@ -817,6 +996,107 @@ export function Sidebar({
           )}
         </div>
       )}
+
+      {projectMenu && (() => {
+        const cwd = projectMenu.cwd;
+        const projectSessions = activeSessions.filter((s) => (s.cwd ?? s.file) === cwd);
+        const projectArchivedCount = archivedSessions.filter((s) => (s.cwd ?? s.file) === cwd).length;
+        return (
+        <div className="menu-backdrop">
+          <button
+            type="button"
+            className="menu-backdrop-hit"
+            aria-label={tr("关闭菜单")}
+            onMouseDown={() => closeProjectMenu()}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              closeProjectMenu();
+            }}
+          />
+          <div
+            className="ctx-menu"
+            role="menu"
+            style={{
+              left: Math.max(8, Math.min(projectMenu.x - 160, window.innerWidth - 168)),
+              top: Math.max(8, Math.min(projectMenu.y, window.innerHeight - 430)),
+            }}
+            onMouseDown={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              className="ctx-menu-item"
+              role="menuitem"
+              onClick={() => {
+                closeProjectMenu();
+                onNewIn(cwd);
+              }}
+            >
+              <PlusIcon size={14} />
+              {tr("新建会话")}
+            </button>
+            <button
+              type="button"
+              className="ctx-menu-item"
+              role="menuitem"
+              onClick={() => {
+                closeProjectMenu();
+                toggleBulkProject(cwd);
+              }}
+            >
+              {bulkProject === cwd ? <CheckIcon size={14} /> : <ListIcon size={14} />}
+              {bulkProject === cwd ? tr("退出批量管理") : tr("批量管理会话")}
+            </button>
+            <div className="ctx-menu-sep" />
+            <button
+              type="button"
+              className="ctx-menu-item"
+              role="menuitem"
+              disabled={projectSessions.length === 0}
+              onClick={() => {
+                closeProjectMenu();
+                onArchiveSessions(projectSessions);
+              }}
+            >
+              <ArchiveIcon size={14} />
+              {tr("归档全部会话")}
+              <span className="ctx-menu-count">{projectSessions.length}</span>
+            </button>
+            {projectArchivedCount > 0 && (
+              <button
+                type="button"
+                className="ctx-menu-item"
+                role="menuitem"
+                onClick={() => {
+                  closeProjectMenu();
+                  exitSelectMode();
+                  setArchivedProjectFilter(cwd);
+                  setShowArchived(true);
+                }}
+              >
+                <RestoreIcon size={14} />
+                {tr("查看已归档")}
+                <span className="ctx-menu-count">{projectArchivedCount}</span>
+              </button>
+            )}
+            <div className="ctx-menu-sep" />
+            <button
+              type="button"
+              className="ctx-menu-item danger"
+              role="menuitem"
+              disabled={projectSessions.length === 0}
+              onClick={() => {
+                closeProjectMenu();
+                setPendingDelete(projectSessions);
+              }}
+            >
+              <TrashIcon size={14} />
+              {tr("删除全部会话…")}
+              <span className="ctx-menu-count">{projectSessions.length}</span>
+            </button>
+          </div>
+        </div>
+        );
+      })()}
 
       {menu && (
         <div className="menu-backdrop">
@@ -939,7 +1219,9 @@ export function Sidebar({
           </div>
         </div>
       )}
-      {pendingDelete && (
+      {pendingDelete && (() => {
+        const allArchived = pendingDelete.every((s) => s.archived);
+        return (
         <div
           className="confirm-backdrop"
           role="presentation"
@@ -950,8 +1232,12 @@ export function Sidebar({
           <div className="confirm-box" role="alertdialog" aria-modal="true" aria-label={tr("删除会话")}>
             <div className="confirm-title">
               {pendingDelete.length > 1
-                ? tr("删除 {n} 个归档会话？", { n: pendingDelete.length })
-                : tr("删除这个归档会话？")}
+                ? allArchived
+                  ? tr("删除 {n} 个归档会话？", { n: pendingDelete.length })
+                  : tr("删除 {n} 个会话？", { n: pendingDelete.length })
+                : allArchived
+                  ? tr("删除这个归档会话？")
+                  : tr("删除这个会话？")}
             </div>
             <div className="confirm-desc">
               {pendingDelete.length === 1
@@ -968,6 +1254,7 @@ export function Sidebar({
                 onClick={() => {
                   const list = pendingDelete;
                   setPendingDelete(null);
+                  exitBulkProject();
                   onDeleteSessions(list);
                 }}
               >
@@ -976,7 +1263,8 @@ export function Sidebar({
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
       {onOpenSettings && (
         <div className="sb-foot">
           <button

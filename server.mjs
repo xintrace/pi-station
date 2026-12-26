@@ -529,7 +529,7 @@ const server = createServer(async (req, res) => {
     }
   }
 
-  // 删除会话：仅允许删除已归档会话，删除会话文件并清理归档记录
+  // 删除会话：删除会话文件并清理归档记录（归档与未归档会话均可删除，前端已二次确认）
   if (path === "/api/sessions/delete" && req.method === "POST") {
     try {
       const body = await readJsonBody(req);
@@ -559,8 +559,7 @@ const server = createServer(async (req, res) => {
       let archivedChanged = false;
       for (const id of ids) {
         const file = filesById.get(id);
-        // 只允许删除已归档的会话，避免误删活跃会话
-        if (!file || !archivedIds.has(id)) {
+        if (!file) {
           failed.push(id);
           continue;
         }

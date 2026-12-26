@@ -147,6 +147,22 @@ test("server: 安全校验、ETag 与崩溃兜底", async (t) => {
     assert.equal(body.archived, true);
   });
 
+  await t.test("删除会话支持未归档会话（项目批量删除）", async () => {
+    const file2 = join(projectDir, "2026-12-24T00-00-01-000Z_test2.jsonl");
+    await writeFile(file2, `${JSON.stringify({ type: "session", id: "test-session-2", cwd: "/tmp" })}\n`);
+    const res = await fetch(`${BASE}/api/sessions/delete`, {
+      method: "POST",
+      headers: { "content-type": "application/json", Origin: BASE },
+      body: JSON.stringify({ ids: ["test-session-2"] }),
+    });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.deepEqual(body.deleted, ["test-session-2"]);
+    assert.deepEqual(body.failed, []);
+    const list = await fetch(`${BASE}/api/sessions`).then((r) => r.json());
+    assert.ok(!list.some((s) => s.id === "test-session-2"));
+  });
+
   await t.test("会话详情支持 ETag 与 304", async () => {
     const res = await fetch(`${BASE}/api/sessions/test-session-1`);
     assert.equal(res.status, 200);

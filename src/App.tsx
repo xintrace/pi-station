@@ -84,6 +84,9 @@ interface Toast {
   id: number;
   message: string;
   type: "info" | "warning" | "error";
+  /** 可选的撤销/操作按钮文案与回调 */
+  actionLabel?: string;
+  onAction?: () => void;
 }
 
 /** 本地乐观用户消息：发送瞬间即显示，待持久化快照包含它后由真实条目接管 */
@@ -1350,13 +1353,35 @@ export function App() {
     }
   }
 
-  function toggleArchiveSession(s: SessionSummary) {
-    const nextArchived = !(archivedOverrides[s.id] ?? s.archived);
-    setArchivedOverrides((prev) => ({ ...prev, [s.id]: nextArchived }));
-    void setSessionArchived(s.id, nextArchived).catch(() => {});
-    if (nextArchived && activeRef.current?.id === s.id) {
+  function setArchivedLocal(ids: string[], archived: boolean) {
+    setArchivedOverrides((prev) => {
+      const next = { ...prev };
+      for (const id of ids) next[id] = archived;
+      return next;
+    });
+  }
+
+  function unarchiveSessions(ids: string[]) {
+    if (ids.length === 0) return;
+    setArchivedLocal(ids, false);
+    void Promise.all(ids.map((id) => setSessionArchived(id, false))).catch(() => {
+      notify(tr("撤销失败，请重试"), "error");
+    });
+  }
+
+  function archiveSessions(items: SessionSummary[]) {
+    const targets = items.filter((s) => !(archivedOverrides[s.id] ?? s.archived));
+    if (targets.length === 0) return;
+    const ids = targets.map((s) => s.id);
+    const idSet = new Set(ids);
+    setArchivedLocal(ids, true);
+    void Promise.all(ids.map((id) => setSessionArchived(id, true))).catch(() => {
+      setArchivedLocal(ids, false);
+      notify(tr("归档失败，请重试"), "error");
+    });
+    if (activeRef.current && idSet.has(activeRef.current.id)) {
       // 归档当前打开的会话时，自动切到下一个未归档会话
-      const rest = sessions.filter((x) => x.id !== s.id && !(archivedOverrides[x.id] ?? x.archived));
+      const rest = sessions.filter((x) => !idSet.has(x.id) && !(archivedOverrides[x.id] ?? x.archived));
       const next = rest[0];
       if (next) selectSession(next);
       else {
@@ -1364,6 +1389,20 @@ export function App() {
         resetLiveState();
       }
     }
+    const message =
+      targets.length === 1
+        ? tr("已归档「{name}」", { name: targets[0].name })
+        : tr("已归档 {n} 个会话", { n: targets.length });
+    notify(message, "info", { label: tr("撤销"), onClick: () => unarchiveSessions(ids) });
+  }
+
+  function toggleArchiveSession(s: SessionSummary) {
+    if (archivedOverrides[s.id] ?? s.archived) {
+      unarchiveSessions([s.id]);
+      notify(tr("已取消归档「{name}」", { name: s.name }));
+      return;
+    }
+    archiveSessions([s]);
   }
 
   async function deleteSessionItems(items: SessionSummary[]) {
@@ -1388,6 +1427,9 @@ export function App() {
     }
     try {
       const res = await deleteSessions(ids);
+      if (res.deleted.length > 0) {
+        notify(tr("已删除 {n} 个会话", { n: res.deleted.length }));
+      }
       if (res.failed.length > 0) {
         setDeletedIds((prev) => {
           const next = new Set(prev);
@@ -1763,12 +1805,18 @@ export function App() {
     }
   }
 
-  function notify(text: string, type: Toast["type"] = "info") {
+  function dismissToast(id: number) {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }
+
+  function notify(text: string, type: Toast["type"] = "info", action?: { label: string; onClick: () => void }) {
     const id = Date.now() + Math.random();
-    setToasts((prev) => [...prev.slice(-3), { id, message: text, type }]);
-    setTimeout(() => {
-      setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 5000);
+    setToasts((prev) => [
+      ...prev.slice(-3),
+      { id, message: text, type, actionLabel: action?.label, onAction: action?.onClick },
+    ]);
+    // 带撤销按钮的提示多停留一会，便于用户反悔
+    setTimeout(() => dismissToast(id), action ? 9000 : 5000);
   }
 
   // 引用不再写进输入框文本，而是作为卡片停在输入框上方，发送时再拼成 ">" 引用块
@@ -2845,6 +2893,7 @@ export function App() {
               if (isMobile) setSbOpen(false);
             }}
             onToggleArchive={toggleArchiveSession}
+            onArchiveSessions={archiveSessions}
             onDeleteSessions={(list) => void deleteSessionItems(list)}
             onRenameSession={renameSessionItem}
             onExportSession={(s) => void exportSessionItem(s)}
@@ -2997,6 +3046,19 @@ export function App() {
           <div key={t.id} className={`notice ${t.type}`}>
             {t.type === "error" || t.type === "warning" ? <AlertIcon size={14} /> : <InfoIcon size={14} />}
             <span>{t.message}</span>
+            {t.actionLabel && (
+              <button
+                type="button"
+                className="notice-action"
+                onClick={() => {
+                  const fn = t.onAction;
+                  dismissToast(t.id);
+                  fn?.();
+                }}
+              >
+                {t.actionLabel}
+              </button>
+            )}
           </div>
         ))}
         {!error && !rpcError && !current && (
