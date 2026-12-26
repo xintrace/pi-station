@@ -31,6 +31,7 @@ import { buildOutline, formatOutlineTime } from "../outline";
 import { loadRailLocked, saveRailLocked } from "../stationPrefs";
 import { replaceSessionRefsWithTokens, splitSessionRefs } from "../sessionRefs";
 import { buildRoundProcess, isRoundProcessCollapsed, type RoundProcessSummary } from "../roundProcess";
+import { collectRoundStats, type RoundStats as RoundStatsData } from "../roundStats";
 
 const FILE_REF_RE = /<file name="([^"]*)">\n?([\s\S]*?)\n?<\/file>\s*/g;
 const INITIAL_WINDOW = 80;
@@ -545,29 +546,12 @@ interface RoundFileChange {
   ops: RoundFileOp[];
 }
 
-interface RoundStats {
-  input: number;  output: number;
-  cacheRead: number;
-  cacheWrite: number;
-  cost: number;
-  /** 本轮墙钟耗时（从用户消息到轮末，含工具执行） */
-  durationSec: number | null;
-  /** 本轮模型请求耗时（各次请求总耗时之和，含首字延迟，不含工具执行与等待；缺失时回退为 durationSec） */
-  genSec: number | null;
-  model: string | null;
-  toolCalls: number;
-  toolErrors: number;
-  stopReason: string | null;
-  errorMessage: string | null;
-  hasUsage: boolean;
-}
-
 interface RoundMeta {
   branchEntryId?: string;
   labelEntryId?: string;
   suggestedLabel?: string;
   files: RoundFileChange[];
-  stats: RoundStats;
+  stats: RoundStatsData;
 }
 
 function normalizeRoundPath(raw: string, cwd: string | null): string {
@@ -625,66 +609,6 @@ function collectRoundFileChanges(round: Message[], cwd: string | null): RoundFil
     }
   }
   return [...byPath.values()];
-}
-
-function collectRoundStats(round: Message[]): RoundStats {
-  const s: RoundStats = {
-    input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0,
-    durationSec: null, genSec: null, model: null, toolCalls: 0, toolErrors: 0, stopReason: null, errorMessage: null, hasUsage: false,
-  };
-  let startTs: number | null = null;
-  let endTs: number | null = null;
-  let genMs = 0;
-  let genComplete = true;
-  let hasTimedOutput = false;
-  for (const m of round) {
-    if (m.kind === "user" || m.kind === "assistant") {
-      const ts = m.timestamp ? Date.parse(m.timestamp) : NaN;
-      if (Number.isFinite(ts)) {
-        if (startTs === null) startTs = ts;
-        endTs = ts;
-      }
-    }
-    if (m.kind !== "assistant") continue;
-    if (m.usage) {
-      s.hasUsage = true;
-      s.input += m.usage.input ?? 0;
-      s.output += m.usage.output ?? 0;
-      s.cacheRead += m.usage.cacheRead ?? 0;
-      s.cacheWrite += m.usage.cacheWrite ?? 0;
-      s.cost += m.usage.cost?.total ?? 0;
-      const out = m.usage.output ?? 0;
-      if (out > 0) {
-        // 用整次请求耗时（含首字延迟）而不是纯解码耗时：
-        // 短回复的首个流式 chunk 往往已包含多个 token，只算首 token 之后的解码窗口会严重高估速度
-        const gen = typeof m.durationMs === "number" && m.durationMs > 0
-          ? m.durationMs
-          : typeof m.ttftMs === "number" && typeof m.decodeMs === "number" && m.ttftMs + m.decodeMs > 0
-            ? m.ttftMs + m.decodeMs
-            : typeof m.decodeMs === "number" && m.decodeMs > 0 ? m.decodeMs : null;
-        if (gen === null) genComplete = false;
-        else {
-          genMs += gen;
-          hasTimedOutput = true;
-        }
-      }
-    }
-    if (m.model) s.model = m.model.split("/").pop() ?? m.model;
-    if (m.stopReason) s.stopReason = m.stopReason;
-    if (m.errorMessage) s.errorMessage = m.errorMessage;
-    for (const part of m.parts) {
-      if (part.kind !== "tool") continue;
-      s.toolCalls += 1;
-      if (part.status === "err") s.toolErrors += 1;
-    }
-  }
-  // 手动终止（aborted）不算模型出错：已显示「已中止」徽标，不再提示错误信息
-  if (s.stopReason === "aborted") s.errorMessage = null;
-  if (startTs !== null && endTs !== null && endTs >= startTs) {
-    s.durationSec = Math.round((endTs - startTs) / 100) / 10;
-  }
-  s.genSec = genComplete && hasTimedOutput && genMs > 0 ? Math.round(genMs) / 1000 : s.durationSec;
-  return s;
 }
 
 function buildRoundMeta(messages: Message[], cwd: string | null): Map<number, RoundMeta> {
@@ -841,19 +765,20 @@ function formatModelError(raw: string): string {
   return raw;
 }
 
-/** 轮末摘要与操作栏：分支（自动序号命名）、一键自动标签、token/费用/耗时/工具统计 */
 /** 本轮统计文本行（tokens/s、费用、耗时、工具次数、模型、状态徽标） */
-function RoundStats({ stats: s, showModel = true }: { stats: RoundStats; showModel?: boolean }) {
+function RoundStats({ stats: s, showModel = true }: { stats: RoundStatsData; showModel?: boolean }) {
   const tr = useT();
-  // 生成速度：本轮累计输出 tokens ÷ 模型请求总耗时（含首字延迟，不含工具执行与等待）
-  const tps = s.hasUsage && s.output > 0 && s.genSec !== null && s.genSec > 0 ? s.output / s.genSec : null;
+  const tps = s.outputTps;
+  const requestTps = s.requestSec !== null && s.output > 0 ? s.output / s.requestSec : null;
   const fmtTps = (n: number) => (n >= 100 ? n.toFixed(0) : n.toFixed(1));
   const statTitle = [
-    tps === null ? "" : `${tr("生成速度")} ${fmtTps(tps)} tokens/s`,
+    tps === null ? "" : `${tr("解码速度（不含首 token 延迟）")} ${fmtTps(tps)} tokens/s`,
+    requestTps === null ? "" : `${tr("平均输出速度（含首 token 延迟）")} ${fmtTps(requestTps)} tokens/s`,
     `${tr("输入")} ${s.input} · ${tr("输出")} ${s.output}`,
     `${tr("缓存读取")} ${s.cacheRead} · ${tr("缓存写入")} ${s.cacheWrite}`,
     `${tr("费用")} $${s.cost.toFixed(6)}`,
-    s.genSec === null ? "" : `${tr("生成耗时")} ${s.genSec}s`,
+    s.decodeSec === null ? "" : `${tr("解码耗时")} ${Number(s.decodeSec.toFixed(3))}s`,
+    s.requestSec === null ? "" : `${tr("模型请求耗时")} ${Number(s.requestSec.toFixed(3))}s`,
     s.durationSec === null ? "" : `${tr("耗时")} ${s.durationSec}s`,
     s.model ? `${tr("模型")} ${s.model}` : "",
   ].filter(Boolean).join("\n");
