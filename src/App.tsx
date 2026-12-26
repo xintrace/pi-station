@@ -231,6 +231,8 @@ export function App() {
   const [fileOpenRequest, setFileOpenRequest] = useState<{
     path: string;
     cwd: string;
+    line?: number;
+    endLine?: number;
     tick: number;
   } | null>(null);
   // 主会话窗口里的临时对话标签（原右侧边栏侧边聊天）：与主会话共用聊天区域
@@ -1498,13 +1500,13 @@ export function App() {
     }
   }
 
-  function openEditedFile(s: SessionSummary, path: string) {
+  function openEditedFile(s: SessionSummary, path: string, line?: number, endLine?: number) {
     if (!s.cwd) return;
     // 会话 cwd 之外的绝对路径（如全局配置）用根目录作为读取基准，绕过 fs 接口的 cwd 限制
     const root = s.cwd.endsWith("/") ? s.cwd : `${s.cwd}/`;
     const cwd = path.startsWith("/") && !path.startsWith(root) ? "/" : s.cwd;
     setPanelOpen(true);
-    setFileOpenRequest({ path, cwd, tick: Date.now() });
+    setFileOpenRequest({ path, cwd, line, endLine, tick: Date.now() });
   }
 
   // 点击浏览器桌面通知后跳回对应对话（正式会话或草稿会话均可）
@@ -2102,6 +2104,8 @@ export function App() {
     const edit: PendingEdit = { sessionId: cur.id, entryId };
     pendingEditRef.current = edit;
     setPendingEdit(edit);
+    // 查看历史分支时输入框为只读，点「编辑重发」需先退出只读视图才能修改/发送
+    if (viewingHistory) setViewBranchLeaf(null);
     // 原文开头可能是引用块：还原成输入框上方的引用卡片，而不是留在正文里
     const { quotes: editQuotes, rest: editRest } = splitLeadingQuotes(replaceSessionRefsWithTokens(srcText));
     setInput(editRest, cur.id);
@@ -2149,6 +2153,48 @@ export function App() {
     }
   }
 
+  // 对话进行中执行「编辑重发」：pi 的 navigateTree 在流式输出或压缩上下文时会直接拒绝，
+  // 先中止当前轮并等待 idle；被清空的排队消息暂存，发送/失败后放回输入框，避免丢消息。
+  async function interruptActiveTurnForEdit(cur: SessionSummary & { cwd: string }): Promise<string[]> {
+    let busy = streaming || Boolean(bashRunRef.current) || compacting;
+    if (!busy) {
+      const st = await rpcState(cur.cwd, cur.file).catch(() => null);
+      busy = Boolean(st?.isStreaming || st?.isCompacting);
+    }
+    if (!busy) return [];
+    let queuedTexts: string[] = [];
+    try {
+      const data = await rpcClearQueue(cur.cwd, cur.file);
+      queuedTexts = [...data.steering, ...data.followUp];
+      applyQueue([]);
+      if (queuedTexts.length > 0) dropOutgoingForTexts(cur.id, queuedTexts);
+    } catch {
+      // 清空队列失败不阻断中断
+    }
+    try {
+      if (bashRunRef.current) {
+        await rpcCommand(cur.cwd, cur.file, { id: `abash-${Date.now()}`, type: "abort_bash" });
+      }
+      await rpcAbort(cur.cwd, cur.file);
+    } catch {
+      // 中断失败交由后续 navigateTree 的校验兜底
+    }
+    const deadline = Date.now() + 10000;
+    while (Date.now() < deadline) {
+      const now = await rpcState(cur.cwd, cur.file).catch(() => null);
+      if (!now || (!now.isStreaming && !now.isCompacting)) break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    if (activeRef.current?.id === cur.id) setStreaming(false);
+    return queuedTexts;
+  }
+
+  function appendQueuedToInput(sessionId: string, texts: string[]) {
+    if (texts.length === 0) return;
+    const joined = texts.join("\n");
+    setInput((prev) => (prev.trim() ? `${prev}\n${joined}` : joined), sessionId);
+  }
+
   // 编辑重发真正发送时：在原会话文件内把树 leaf 移到被编辑用户消息之前（parentId），不新建会话文件、
   // 不切换会话 id、不重建 host runtime。返回截断点之前的用户消息文本用于乐观消息去重。
   async function branchInPlaceForEdit(
@@ -2156,7 +2202,12 @@ export function App() {
     edit: PendingEdit,
   ): Promise<{ ok: true; cutUserTexts: string[] } | { ok: false }> {
     const cwd = cur.cwd;
-    const branchEntries = viewedBranch ? viewedBranch.entries : (detail?.entries ?? []);
+    // 被编辑的消息可能位于正在查看的历史分支，按 entryId 在所有分支中定位它所属的条目链
+    const activeEntries = detail?.entries ?? [];
+    const branchEntries = activeEntries.some((e) => e.id === edit.entryId)
+      ? activeEntries
+      : (detail?.branches ?? []).find((b) => b.entries.some((e) => e.id === edit.entryId))?.entries ??
+        (viewedBranch ? viewedBranch.entries : activeEntries);
     const forkIdx = branchEntries.findIndex((e) => e.id === edit.entryId);
     if (forkIdx < 0) {
       setRpcError(tr("未找到要编辑的消息"));
@@ -2366,20 +2417,26 @@ export function App() {
     // 编辑重发：在原会话树内切换分支并原地截断旧回复，不切换会话、不重建消息流
     const pending = pendingEditRef.current;
     let cutUserTexts: string[] | null = null;
+    let editResent = false;
+    let editQueuedTexts: string[] = [];
     if (pending && pending.sessionId === cur.id) {
       if (editForkingRef.current) return;
       editForkingRef.current = true;
       setPendingSend(true);
       setViewBranchLeaf(null);
       setEditCut({ sessionId: cur.id, entryId: pending.entryId });
+      // 对话进行中也能编辑重发：先中止当前轮并等待空闲，否则 navigateTree 会被 pi 拒绝
+      editQueuedTexts = await interruptActiveTurnForEdit(cur);
       const branched = await branchInPlaceForEdit(cur, pending);
       editForkingRef.current = false;
       if (!branched.ok) {
         setPendingSend(false);
         setEditCut(null);
+        appendQueuedToInput(cur.id, editQueuedTexts);
         return;
       }
       cutUserTexts = branched.cutUserTexts;
+      editResent = true;
       pendingEditRef.current = null;
       setPendingEdit(null);
     }
@@ -2452,7 +2509,7 @@ export function App() {
     setOutgoing(nextOutgoing);
     // 引导模式 = 立即打断当前轮并发送；pi 原生 steer 只在工具调用之间插入，
     // 模型长时间流式输出时会一直排队，这里改为先中断再把其余排队消息放回队列
-    const steerInterrupt = streaming && queueMode === "steer";
+    const steerInterrupt = !editResent && streaming && queueMode === "steer";
     let steerInterrupted = false;
     let priorQueue: { text: string; kind: "steer" | "followUp" }[] = [];
     setPinSignal((v) => v + 1);
@@ -2551,7 +2608,7 @@ export function App() {
               })),
             }
           : {}),
-        ...(streaming && !steerInterrupt ? { streamingBehavior: queueMode === "steer" ? "steer" : "followUp" } : {}),
+        ...(streaming && !editResent && !steerInterrupt ? { streamingBehavior: queueMode === "steer" ? "steer" : "followUp" } : {}),
       });
       setPendingSend(false);
       if (res.success === false) {
@@ -2597,6 +2654,7 @@ export function App() {
           if (queuedIds.size > 0) setOutgoing((prev) => prev.filter((o) => !queuedIds.has(o.id)));
         }
       }
+      appendQueuedToInput(cur.id, editQueuedTexts);
     } catch (e) {
       if (steerInterrupted) {
         queueBusyRef.current = false;
@@ -2610,6 +2668,7 @@ export function App() {
       setPendingSend(false);
       setInput((prev) => (prev.trim() ? prev : t), cur.id);
       restoreAttachments();
+      appendQueuedToInput(cur.id, editQueuedTexts);
       if (priorQueue.length > 0) {
         const restoreTexts = priorQueue.map((item) => item.text);
         setInput((prev) => (prev.trim() ? `${prev}\n${restoreTexts.join("\n")}` : restoreTexts.join("\n")), cur.id);
@@ -3259,8 +3318,8 @@ export function App() {
             onQuote={quoteToInput}
             jumpTarget={activeJumpTarget}
             autoCollapse={autoCollapse}
-            onOpenFile={(path) => {
-              if (current) openEditedFile(current, path);
+            onOpenFile={(path, line, endLine) => {
+              if (current) openEditedFile(current, path, line, endLine);
             }}
           />
           </ErrorBoundary>

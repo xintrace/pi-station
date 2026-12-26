@@ -941,6 +941,7 @@ button:focus-visible, textarea:focus-visible {
 .file-line.add { background: var(--green-soft); color: var(--green); }
 .file-line.del { background: var(--red-soft); color: var(--red); }
 .file-line.find-hit { background: rgba(250, 204, 21, .16); }
+.file-line.file-focus { background: var(--blue-soft); color: var(--text); }
 .file-line.find-current { background: var(--amber-soft); color: var(--text); }
 
 /* 文件查看器内查找 */

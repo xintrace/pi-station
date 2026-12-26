@@ -241,7 +241,16 @@ function collectTextRanges(root: HTMLElement, needle: string): Range[] {
   return ranges;
 }
 
-export function FileViewer({ cwd, path }: { cwd: string; path: string }) {
+export function FileViewer({
+  cwd,
+  path,
+  locate,
+}: {
+  cwd: string;
+  path: string;
+  /** 来自 file:// 链接 #Lx-Ly 的行定位请求：切到源码视图并高亮/滚动到目标行 */
+  locate?: { line: number; endLine?: number; tick: number } | null;
+}) {
   const tr = useT();
   const [text, setText] = useState<string | null>(null);
   const [binary, setBinary] = useState(false);
@@ -266,6 +275,14 @@ export function FileViewer({ cwd, path }: { cwd: string; path: string }) {
     setFindIndex(0);
     setPreviewMatches([]);
   }, [path]);
+
+  const focusStart = locate?.line ?? null;
+  const focusEnd = locate?.line ? (locate.endLine ?? locate.line) : null;
+
+  // file:// 链接带行号时强制源码视图（Markdown 预览无法按行定位）
+  useEffect(() => {
+    if (locate?.line) setMode("content");
+  }, [locate?.tick, locate?.line]);
 
   // ⌘F / Ctrl+F：在文件查看器内查找（接管后侧栏会话搜索会让位）
   useEffect(() => {
@@ -456,6 +473,17 @@ export function FileViewer({ cwd, path }: { cwd: string; path: string }) {
     if (hl) registry.set(FIND_HL_CURRENT, hl);
   }, [mode, findOpen, previewMatches, currentMatch]);
 
+  // 滚动到 file:// 链接指向的行（内容加载完成或重复点击同一行时触发）
+  useEffect(() => {
+    if (focusStart === null || mode !== "content" || contentLines === null) return;
+    const root = bodyRef.current;
+    if (!root) return;
+    const raf = requestAnimationFrame(() => {
+      root.querySelector(`.file-line[data-line="${focusStart}"]`)?.scrollIntoView({ block: "center" });
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [locate?.tick, focusStart, mode, contentLines]);
+
   function stepFind(delta: number) {
     if (total === 0) return;
     setFindIndex((i) => (Math.min(i, total - 1) + delta + total) % total);
@@ -569,7 +597,7 @@ export function FileViewer({ cwd, path }: { cwd: string; path: string }) {
             contentLines?.map((line, i) => (
               <div
                 key={i}
-                className={`file-line ${findLineSet.has(i + 1) ? "find-hit" : ""} ${currentLine === i + 1 ? "find-current" : ""}`}
+                className={`file-line ${findLineSet.has(i + 1) ? "find-hit" : ""} ${currentLine === i + 1 ? "find-current" : ""} ${focusStart !== null && i + 1 >= focusStart && i + 1 <= (focusEnd ?? focusStart) ? "file-focus" : ""}`}
                 data-line={i + 1}
               >
                 <span className="n">{i + 1}</span>

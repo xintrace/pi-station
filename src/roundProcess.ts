@@ -75,3 +75,42 @@ export function isRoundProcessCollapsed(
   if (autoCollapse) return true;
   return Boolean(summary?.hasText);
 }
+
+const ROUND_FOLD_PREFIX = "pi-station:round-fold:";
+const MAX_ROUND_FOLD_ENTRIES = 200;
+
+function roundFoldStorageKey(sessionId: string): string {
+  return `${ROUND_FOLD_PREFIX}${sessionId}`;
+}
+
+/** 读取某会话里用户手动覆盖的轮次过程组折叠状态（仅保存在当前浏览器） */
+export function loadRoundFold(sessionId: string | null | undefined): Record<string, boolean> {
+  if (!sessionId) return {};
+  try {
+    const raw = JSON.parse(localStorage.getItem(roundFoldStorageKey(sessionId)) ?? "{}");
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+    const out: Record<string, boolean> = {};
+    for (const [key, value] of Object.entries(raw)) {
+      if (typeof value === "boolean") out[key] = value;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+/** 保存某会话里用户手动覆盖的轮次过程组折叠状态，超出上限时保留最近的条目 */
+export function saveRoundFold(sessionId: string | null | undefined, fold: Record<string, boolean>): void {
+  if (!sessionId) return;
+  try {
+    const entries = Object.entries(fold);
+    if (entries.length === 0) {
+      localStorage.removeItem(roundFoldStorageKey(sessionId));
+      return;
+    }
+    const trimmed = Object.fromEntries(entries.slice(-MAX_ROUND_FOLD_ENTRIES));
+    localStorage.setItem(roundFoldStorageKey(sessionId), JSON.stringify(trimmed));
+  } catch {
+    // 本地存储不可用时忽略
+  }
+}

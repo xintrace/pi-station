@@ -30,7 +30,7 @@ import { useLang, useT } from "../i18n";
 import { buildOutline, formatOutlineTime, splitOutlineRail } from "../outline";
 import { loadRailLocked, saveRailLocked } from "../stationPrefs";
 import { replaceSessionRefsWithTokens, splitSessionRefs } from "../sessionRefs";
-import { buildRoundProcess, isRoundProcessCollapsed, type RoundProcessSummary } from "../roundProcess";
+import { buildRoundProcess, isRoundProcessCollapsed, loadRoundFold, saveRoundFold, type RoundProcessSummary } from "../roundProcess";
 import { collectRoundStats, type RoundStats as RoundStatsData } from "../roundStats";
 
 const FILE_REF_RE = /<file name="([^"]*)">\n?([\s\S]*?)\n?<\/file>\s*/g;
@@ -87,14 +87,12 @@ const UserMessage = memo(function UserMessage({
   entryId,
   pending,
   onFork,
-  forkDisabled = false,
 }: {
   text: string;
   images?: string[];
   entryId?: string;
   pending?: "sending" | "sent";
   onFork?: (entryId: string) => void;
-  forkDisabled?: boolean;
 }) {
   const tr = useT();
   const { refs: sessionRefs, rest: afterSessionRefs } = useMemo(() => splitSessionRefs(text), [text]);
@@ -209,8 +207,7 @@ const UserMessage = memo(function UserMessage({
         <button
           type="button"
           className="user-fork-btn"
-          disabled={forkDisabled}
-          title={forkDisabled ? tr("对话进行中，结束后可用") : tr("从此消息分叉到新会话，原文放回输入框可修改重发")}
+          title={tr("从此消息分叉到新会话，原文放回输入框可修改重发")}
           onClick={() => onFork(entryId)}
         >
           <PencilIcon size={12} />
@@ -859,8 +856,7 @@ function RoundFooter({
           <button
             type="button"
             className="round-branch-btn"
-            disabled={busy}
-            title={busy ? tr("对话进行中，结束后可用") : tr("从这一轮之后分叉为新会话，原会话保持不变")}
+            title={tr("从这一轮之后分叉为新会话，原会话保持不变")}
             onClick={() => onBranchAt(meta.branchEntryId!)}
           >
             <GitBranchIcon size={12} />
@@ -924,7 +920,7 @@ interface MessageRowProps {
   onFork?: (entryId: string) => void;
   onBranchAt?: (entryId: string) => void;
   onLabelsChanged?: () => void;
-  onOpenFile?: (path: string) => void;
+  onOpenFile?: (path: string, line?: number, endLine?: number) => void;
   onQuote?: (text: string) => void;
   onToggleBookmark: (entryId: string, name: string) => void;
 }
@@ -953,7 +949,7 @@ const MessageRow = memo(function MessageRow({
   const copyText = actionable ? messageCopyText(m) : "";
   let body: React.ReactNode;
   if (m.kind === "user") {
-    body = <UserMessage text={m.text} images={m.images} entryId={m.entryId} pending={m.pending} onFork={onFork} forkDisabled={sessionRunning} />;
+    body = <UserMessage text={m.text} images={m.images} entryId={m.entryId} pending={m.pending} onFork={onFork} />;
   } else if (m.kind === "divider") {
     body = <EntryDivider label={m.label} detail={m.detail} tone={m.tone} />;
   } else {
@@ -961,7 +957,7 @@ const MessageRow = memo(function MessageRow({
       <div className="assistant">
         {m.parts.map((part, partIndex) => {
           if (hideProcess && part.kind !== "text") return null;
-          if (part.kind === "text") return <Markdown key={partIndex} text={part.text} />;
+          if (part.kind === "text") return <Markdown key={partIndex} text={part.text} onOpenFile={onOpenFile} />;
           if (part.kind === "thinking") return <ThinkingBlock key={partIndex} text={part.text} streaming={part.streaming} autoCollapse={autoCollapse} />;
           return <ToolRow key={part.id ?? partIndex} tool={part} autoCollapse={autoCollapse} />;
         })}
@@ -1037,7 +1033,7 @@ interface LiveStreamTailProps {
   onFork?: (entryId: string) => void;
   onBranchAt?: (entryId: string) => void;
   onLabelsChanged?: () => void;
-  onOpenFile?: (path: string) => void;
+  onOpenFile?: (path: string, line?: number, endLine?: number) => void;
   onQuote?: (text: string) => void;
   onToggleBookmark: (entryId: string, name: string) => void;
   onContentGrow: () => void;
@@ -1175,7 +1171,7 @@ interface ChatThreadProps {
   /** 当前会话工作目录：用于把每轮修改的文件路径显示为相对路径 */
   cwd?: string | null;
   /** 点击每轮编辑过的文件打开预览 */
-  onOpenFile?: (path: string) => void;
+  onOpenFile?: (path: string, line?: number, endLine?: number) => void;
   /** 引用消息到输入框 */
   onQuote?: (text: string) => void;
   /** 外部请求滚动到指定消息（如侧栏全文搜索结果） */
@@ -1270,20 +1266,22 @@ export function ChatThread({
   const [scrollTarget, setScrollTarget] = useState<string | null>(null);
   // 每轮过程项（思考过程与工具调用）汇总：多个过程项合并为一个折叠组
   const processInfo = useMemo(() => buildRoundProcess(messages), [messages]);
-  // 用户手动覆盖的轮次过程组折叠状态（key -> 是否折叠）；切换会话/自动折叠设置时重置
-  const [roundFold, setRoundFold] = useState<Record<string, boolean>>({});
+  // 用户手动覆盖的轮次过程组折叠状态（key -> 是否折叠）；按会话持久化，切换会话后仍保留
+  const [roundFold, setRoundFold] = useState<Record<string, boolean>>(() => loadRoundFold(sessionId));
   useEffect(() => {
-    setRoundFold({});
-  }, [autoCollapse, sessionId]);
+    setRoundFold(loadRoundFold(sessionId));
+  }, [sessionId]);
   const toggleRoundProcess = useCallback(
     (key: string) => {
       setRoundFold((prev) => {
         const summary = processInfo.byKey.get(key);
         const current = isRoundProcessCollapsed(summary, autoCollapse, prev[key]);
-        return { ...prev, [key]: !current };
+        const next = { ...prev, [key]: !current };
+        saveRoundFold(sessionId, next);
+        return next;
       });
     },
-    [processInfo, autoCollapse],
+    [processInfo, autoCollapse, sessionId],
   );
   // 当前轮次（消息流最后一轮）的过程组折叠状态：同时作用于实时流式过程项
   // 有尚未落盘的新用户消息时，实时过程属于新轮次（还没有持久化摘要），不沿用上一轮的折叠状态

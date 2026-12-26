@@ -2,6 +2,7 @@ import { memo, useEffect, useMemo, useRef } from "react";
 import { Marked, Tokenizer } from "marked";
 import DOMPurify from "dompurify";
 import { copyToClipboard } from "./clipboard";
+import { formatFileLinkTarget, parseFileLinkHref } from "./fileLinks";
 import { useT } from "./i18n";
 import { splitMarkdownBlocks } from "./markdownBlocks";
 
@@ -16,12 +17,25 @@ const md = new Marked({
   gfm: true,
   breaks: true,
   renderer: {
-    // 外部链接新窗口打开，且不把 opener 交出去
+    // 外部链接新窗口打开，且不把 opener 交出去；file:// 本地文件链接交给应用内文件查看器
     link({ href, title, tokens }) {
       const text = this.parser.parseInline(tokens);
-      const rawHref = /^(https?:|mailto:|#)/i.test(href ?? "") ? href : "#";
-      const safe = rawHref.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
-      return `<a href="${safe}"${title ? ` title="${title}"` : ""} target="_blank" rel="noreferrer noopener">${text}</a>`;
+      const raw = href ?? "";
+      const file = parseFileLinkHref(raw);
+      if (file) {
+        const attrs = [
+          'href="#"',
+          'class="file-link"',
+          `data-file-path="${escapeAttr(file.path)}"`,
+          file.line ? `data-file-line="${file.line}"` : "",
+          file.endLine ? `data-file-end-line="${file.endLine}"` : "",
+          `title="${escapeAttr(title || formatFileLinkTarget(file))}"`,
+        ].filter(Boolean);
+        return `<a ${attrs.join(" ")}>${text}</a>`;
+      }
+      const rawHref = /^(https?:|mailto:|#)/i.test(raw) ? raw : "#";
+      const safe = escapeAttr(rawHref);
+      return `<a href="${safe}"${title ? ` title="${escapeAttr(title)}"` : ""} target="_blank" rel="noreferrer noopener">${text}</a>`;
     },
   },
 });
@@ -47,6 +61,10 @@ md.use({
     },
   },
 });
+
+function escapeAttr(value: string): string {
+  return value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
 
 /** 把文本渲染为安全 HTML（截断流式时未闭合的代码块会自动补全由 marked 处理） */
 export function renderMarkdown(text: string): string {
@@ -121,12 +139,25 @@ const MarkdownSegment = memo(function MarkdownSegment({ text }: { text: string }
   return <span className="md-seg" ref={ref} />;
 });
 
+export type OpenFileHandler = (path: string, line?: number, endLine?: number) => void;
+
 /** 渲染 Markdown：按顶层块切分并 memo，流式更新只重算最后一个块 */
-export const Markdown = memo(function Markdown({ text }: { text: string }) {
+export const Markdown = memo(function Markdown({ text, onOpenFile }: { text: string; onOpenFile?: OpenFileHandler }) {
   const tr = useT();
   const blocks = useMemo(() => splitMarkdownBlocks(text), [text]);
 
   function onCopyClick(e: React.MouseEvent<HTMLDivElement>) {
+    const fileLink = (e.target as HTMLElement).closest?.("a.file-link") as HTMLAnchorElement | null;
+    if (fileLink) {
+      // 本地文件链接不打开新标签页；没有打开能力时（如只读围观页）保持无操作
+      e.preventDefault();
+      const path = fileLink.dataset.filePath;
+      if (!path || !onOpenFile) return;
+      const line = Number(fileLink.dataset.fileLine) || undefined;
+      const endLine = Number(fileLink.dataset.fileEndLine) || undefined;
+      onOpenFile(path, line, endLine);
+      return;
+    }
     const btn = (e.target as HTMLElement).closest?.(".code-copy") as HTMLButtonElement | null;
     if (!btn) return;
     const code = btn.closest(".code-block")?.querySelector("pre code");

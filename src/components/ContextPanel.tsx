@@ -54,8 +54,8 @@ function FileRow({ name, path, dir, tag, active, onOpen }: FileRowProps) {
 interface ContextPanelProps {
   open: boolean;
   cwd: string | null;
-  /** 外部请求在右侧面板打开指定文件（如消息流末尾点击编辑过的文件） */
-  openRequest?: { path: string; cwd: string; tick: number } | null;
+  /** 外部请求在右侧面板打开指定文件（如消息流末尾点击编辑过的文件、会话里的 file:// 链接） */
+  openRequest?: { path: string; cwd: string; line?: number; endLine?: number; tick: number } | null;
   /** 收起右侧面板（保留主区左上角开关的同时，在面板内也提供收起入口） */
   onClose?: () => void;
 }
@@ -114,6 +114,8 @@ export function ContextPanel({ open, cwd, openRequest = null, onClose }: Context
   const [diffPath, setDiffPath] = useState<string | null>(null);
   /** FileViewer 的读取基准目录；null 表示跟随当前会话 cwd（打开 cwd 外的绝对路径文件时为 "/"） */
   const [viewerCwd, setViewerCwd] = useState<string | null>(null);
+  /** 需要滚动并高亮的行号范围（来自 file:// 链接的 #Lx-Ly 锚点） */
+  const [locate, setLocate] = useState<{ line: number; endLine?: number; tick: number } | null>(null);
   const viewerRef = useRef<HTMLDivElement>(null);
 
   // 切换会话/项目时重置文件面板状态，避免用新 cwd 读取上一个项目的文件
@@ -122,6 +124,7 @@ export function ContextPanel({ open, cwd, openRequest = null, onClose }: Context
     setDir("");
     setDiffPath(null);
     setDiff(null);
+    setLocate(null);
   }, [cwd]);
 
   // 外部请求：切到文件页签并打开指定文件
@@ -130,6 +133,11 @@ export function ContextPanel({ open, cwd, openRequest = null, onClose }: Context
     setTab("files");
     setDiffPath(openRequest.path);
     setViewerCwd(openRequest.cwd);
+    setLocate(
+      openRequest.line
+        ? { line: openRequest.line, endLine: openRequest.endLine, tick: openRequest.tick }
+        : null,
+    );
   }, [openRequest?.tick]);
 
   // 打开文件后把查看器滚动到可见位置
@@ -239,6 +247,7 @@ export function ContextPanel({ open, cwd, openRequest = null, onClose }: Context
     }
     setDiffPath(path);
     setViewerCwd(null);
+    setLocate(null);
     if (tab === "diff") setDiff(null);
   }
 
@@ -308,6 +317,7 @@ export function ContextPanel({ open, cwd, openRequest = null, onClose }: Context
                 onClick={() => {
                   setDiffPath(null);
                   setDiff(null);
+                  setLocate(null);
                 }}
                 title={tr("返回文件列表")}
               >
@@ -318,7 +328,7 @@ export function ContextPanel({ open, cwd, openRequest = null, onClose }: Context
             </div>
             <div ref={viewerRef} className="viewer-host">
               <Suspense fallback={<div className="empty">{tr("加载中…")}</div>}>
-                <FileViewer cwd={viewerBase ?? cwd} path={diffPath} />
+                <FileViewer cwd={viewerBase ?? cwd} path={diffPath} locate={locate} />
               </Suspense>
             </div>
           </div>
@@ -375,6 +385,7 @@ export function ContextPanel({ open, cwd, openRequest = null, onClose }: Context
                       onClick={() => {
                         setDiffPath(p);
                         setDiff(null);
+                        setLocate(null);
                       }}
                     >
                       <span className="change-code">{code}</span>

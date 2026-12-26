@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildRoundProcess, isRoundProcessCollapsed } from "../src/roundProcess.ts";
+import { buildRoundProcess, isRoundProcessCollapsed, loadRoundFold, saveRoundFold } from "../src/roundProcess.ts";
 
 const user = (key) => ({ kind: "user", key, text: "问题" });
 const thinking = (text = "思考内容") => ({ kind: "thinking", text });
@@ -55,4 +55,36 @@ test("isRoundProcessCollapsed: 手动覆盖优先；自动折叠全部收起；�
   assert.equal(isRoundProcessCollapsed(withText, true, false), false, "手动展开覆盖自动折叠");
   assert.equal(isRoundProcessCollapsed(running, false, true), true, "手动折叠覆盖默认展开");
   assert.equal(isRoundProcessCollapsed(undefined, false, undefined), false);
+});
+
+test("round fold storage: 按会话持久化手动折叠覆盖，过滤非法值并清理空映射", () => {
+  const store = new Map();
+  const prev = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => store.set(k, String(v)),
+      removeItem: (k) => store.delete(k),
+    },
+  });
+  try {
+    assert.deepEqual(loadRoundFold("s1"), {});
+    saveRoundFold("s1", { "r:u1": false, "r:u2": true });
+    saveRoundFold("s2", { "r:u9": false });
+    assert.deepEqual(loadRoundFold("s1"), { "r:u1": false, "r:u2": true }, "切回会话仍读回手动展开/折叠状态");
+    assert.deepEqual(loadRoundFold("s2"), { "r:u9": false }, "不同会话互不影响");
+    assert.deepEqual(loadRoundFold(null), {});
+
+    store.set("pi-station:round-fold:bad", "{\"a\":false,\"b\":\"yes\"}");
+    assert.deepEqual(loadRoundFold("bad"), { a: false });
+    store.set("pi-station:round-fold:broken", "not-json");
+    assert.deepEqual(loadRoundFold("broken"), {});
+
+    saveRoundFold("s1", {});
+    assert.equal(store.has("pi-station:round-fold:s1"), false);
+  } finally {
+    if (prev) Object.defineProperty(globalThis, "localStorage", prev);
+    else delete globalThis.localStorage;
+  }
 });
