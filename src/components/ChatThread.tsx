@@ -421,9 +421,10 @@ const ToolRow = memo(function ToolRow({ tool, autoCollapse = false }: { tool: To
 /** pi 的 assistant thinking 块：思考流式输出中默认展开，思考结束后自动收起，也允许手动切换 */
 const ThinkingBlock = memo(function ThinkingBlock({ text, streaming = false, autoCollapse = false }: { text: string; streaming?: boolean; autoCollapse?: boolean }) {
   const tr = useT();
-  const [open, setOpen] = useState(streaming && !autoCollapse);
+  const [open, setOpen] = useState(streaming);
   useEffect(() => {
-    setOpen(streaming && !autoCollapse);
+    // 正在流式输出的最新思考始终展开，思考结束（或自动折叠设置变化）后才折叠
+    setOpen(streaming);
   }, [streaming, autoCollapse]);
   return (
     <div className={`thinking ${open ? "open" : ""}`}>
@@ -1162,8 +1163,12 @@ const LiveStreamTail = memo(function LiveStreamTail({
   const liveDuplicate = Boolean(live.text || live.thinking) && lastPersisted?.kind === "assistant" && lastPersistedText.trim() === live.text.trim() && lastPersistedThinking.trim() === live.thinking.trim();
   const liveParts: Extract<Message, { kind: "assistant" }>["parts"] = [];
   // 已出现回复文本或开启自动折叠：思考过程与实时工具卡（如 bash）自动折叠，让回复内容成为焦点
-  const replied = Boolean(live.text.trim()) || autoCollapse;
-  if (live.thinking && !hideLiveProcess) liveParts.push({ kind: "thinking", text: live.thinking, streaming: live.thinkingActive && !replied });
+  const hasReplyText = Boolean(live.text.trim());
+  const replied = hasReplyText || autoCollapse;
+  // 开启自动折叠时，最新一段仍在输出的思考例外保持可见，思考结束后再随过程组折叠
+  if (live.thinking && !(hideLiveProcess && !live.thinkingActive)) {
+    liveParts.push({ kind: "thinking", text: live.thinking, streaming: live.thinkingActive && !hasReplyText });
+  }
   if (live.text) liveParts.push({ kind: "text", text: live.text });
   const liveMessage: Message | null = !viewingHistory && liveParts.length > 0 && !liveDuplicate ? { kind: "assistant", key: "live-assistant", parts: liveParts } : null;
 
